@@ -174,3 +174,31 @@ export function dropdown(trigger, options, { multi, onpick }) {
 export const skeleton = (n = 6) => h("div", { class: "row skel" }, Array.from({ length: n }, () => h("div", { class: "card" }, h("div", { class: "poster" }))));
 /** Empty state: a faint icon, the message, and an optional hint line underneath. */
 export const empty = (msg, hint, ic = "film") => h("div", { class: "empty" }, icon(ic, 44), h("p", null, msg), hint ? h("p", { class: "hint" }, hint) : null);
+
+/**
+ * Coverflow: a row of covers in perspective with the middle one big, reflected and ringed; the page glows with its colour.
+ * items: [{ art, title, sub, href, play? }]. Click a side cover or use ←/→ to move, Enter or the round button to open (or play) the middle one.
+ */
+export function coverflow(items, { square = false, pills = [], playLabel = "Open" } = {}) {
+  const list = items.filter((x) => x.art).slice(0, 24);
+  if (list.length < 3) return null;
+  let i = Math.min(2, list.length - 1);
+  const covers = list.map((it, n) => h("button", { class: "cf-c", tabIndex: -1, "aria-label": it.title, style: { backgroundImage: `url("${it.art}")` }, onclick: () => (n === i ? open() : set(n)) }));
+  const title = h("div", { class: "cf-t" }), sub = h("div", { class: "cf-s" });
+  const root = h("section", { class: "cflow" + (square ? " sq" : ""), tabIndex: 0, "aria-label": "Browse covers, use the left and right arrow keys" },
+    h("div", { class: "cf-stage" }, covers), title, sub,
+    h("div", { class: "cf-actions" }, h("button", { class: "cf-play", "aria-label": playLabel, onclick: () => open() }, icon("play", 30)), pills.map((p) => h("a", { class: "btn pill", href: p.href }, p.label))));
+  const open = () => { const it = list[i]; if (it.play) it.play(); else location.hash = it.href; };
+  function set(n) {
+    i = Math.max(0, Math.min(list.length - 1, n));
+    covers.forEach((c, k) => { const d = k - i; c.style.setProperty("--d", d); c.style.setProperty("--a", Math.abs(d)); c.classList.toggle("on", d === 0); c.hidden = Math.abs(d) > 4; });
+    title.textContent = list[i].title; sub.textContent = list[i].sub || "";
+    tintOf(list[i].art).then((t) => { if (t) root.style.setProperty("--tint", t); });
+  }
+  root.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowLeft") { e.preventDefault(); set(i - 1); } else if (e.key === "ArrowRight") { e.preventDefault(); set(i + 1); } else if (e.key === "Enter" && e.target === root) open();
+  });
+  root.addEventListener("wheel", (e) => { if (Math.abs(e.deltaX) > Math.abs(e.deltaY) && Math.abs(e.deltaX) > 20) { e.preventDefault(); set(i + Math.sign(e.deltaX)); } }, { passive: false });
+  set(i);
+  return root;
+}

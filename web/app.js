@@ -2,7 +2,7 @@
 import { eqState, levelingOn, setEq, setLeveling } from "./audiofx.js";
 import { BANDS, PRESETS, simpleToBands } from "./eq.js";
 import { api, bus, getToken, setToken, getProfile, setProfile, img, fmtDur, fmtBytes, fmtClock, epLabel, langName } from "./api.js";
-import { h, icon, btn, toast, card, rail, dropdown, skeleton, empty, tintOf } from "./ui.js";
+import { h, icon, btn, toast, card, rail, dropdown, skeleton, empty, tintOf, coverflow } from "./ui.js";
 import * as offline from "./offline.js";
 import { createPlayer } from "./player.js";
 import { AVATARS, AVATAR_ART, defaultAvatar } from "./avatars.js";
@@ -24,6 +24,7 @@ async function qrCode(text) {
 }
 const player = createPlayer(document.getElementById("player"));
 let heroTimer = 0;
+let chooseProfile = async () => {}; // set by profileSwitcher: the PIN-aware profile change, also used by the Who's watching page
 let leave = null; // set by a view that holds a resource (the TV preview stream) to release when the route changes
 
 const play = (item, opts) => player.start(item, opts);
@@ -131,10 +132,10 @@ function watchlistBtn(item) {
 }
 
 // Per-device display settings (localStorage; this device only).
-const DISPLAY_DEFAULT = { continue: true, recent: true, movies: true, shows: true, history: true, grouped: true, zoom: 100, thumbs: "m", autoskip: false };
+const DISPLAY_DEFAULT = { continue: true, recent: true, movies: true, shows: true, history: true, grouped: true, zoom: 100, thumbs: "m", autoskip: false, theme: "default", accent: "" };
 const display = () => { try { return { ...DISPLAY_DEFAULT, ...JSON.parse(localStorage.getItem("hmp_display") || "{}") }; } catch { return { ...DISPLAY_DEFAULT }; } };
 const saveDisplay = (d) => { try { localStorage.setItem("hmp_display", JSON.stringify(d)); } catch {} applyZoom(); };
-function applyZoom() { const d = display(); document.body.style.zoom = d.zoom / 100; document.body.dataset.thumbs = d.thumbs; }
+function applyZoom() { const d = display(); document.body.style.zoom = d.zoom / 100; document.body.dataset.thumbs = d.thumbs; document.documentElement.dataset.theme = d.theme; document.documentElement.style.setProperty("--acc", /^#[0-9a-f]{6}$/i.test(d.accent) ? d.accent : ""); }
 applyZoom();
 function displayPanel() {
   const d = display();
@@ -143,7 +144,16 @@ function displayPanel() {
   zoom.value = d.zoom;
   const thumbs = h("select", { "aria-label": "Thumbnail size", onchange: () => { d.thumbs = thumbs.value; saveDisplay(d); } }, [["s", "Small"], ["m", "Medium"], ["l", "Large"], ["xl", "Extra large"]].map(([v, n]) => h("option", { value: v }, n)));
   thumbs.value = d.thumbs;
+  const THEMES = [["default", "Nerdflix", "Charcoal with a red accent."], ["oled", "OLED", "Pure black. On an OLED screen the pixels are off."], ["light", "Light", "A light grey page, for a bright room."]];
+  const SWATCHES = ["#d6343f", "#7c4dff", "#2f7df6", "#22b8cf", "#3bb54a", "#f59f00", "#f76707", "#e64980"];
+  const pick = (k, v) => { d[k] = v; saveDisplay(d); for (const b of document.querySelectorAll(".themes [data-v], .swatches [data-v]")) b.classList.toggle("on", b.dataset.v === (b.closest(".themes") ? d.theme : d.accent)); };
+  const themes = h("div", { class: "themes" }, THEMES.map(([v, n, t]) => h("button", { class: "theme" + (d.theme === v ? " on" : ""), dataset: { v }, type: "button", onclick: () => pick("theme", v) }, h("span", { class: "tprev " + v }), h("strong", null, n), h("small", null, t))));
+  const swatches = h("div", { class: "swatches" }, SWATCHES.map((c) => h("button", { class: "sw" + (d.accent === c ? " on" : ""), dataset: { v: c }, type: "button", style: { background: c }, "aria-label": "Accent " + c, onclick: () => pick("accent", c) })),
+    h("input", { type: "color", "aria-label": "Custom accent", value: /^#[0-9a-f]{6}$/i.test(d.accent) ? d.accent : "#d6343f", onchange: (e) => pick("accent", e.target.value) }),
+    h("button", { class: "btn pill", type: "button", onclick: () => pick("accent", "") }, "Reset"));
   return h("section", { class: "panel" }, secHead("Display (this device)"),
+    h("div", { class: "setrow wrap" }, h("div", null, h("strong", null, "Theme"), h("p", { class: "note" }, "Pick how the app looks on this device.")), themes),
+    h("div", { class: "setrow wrap" }, h("div", null, h("strong", null, "Accent colour"), h("p", { class: "note" }, "Buttons, highlights and the focus ring.")), swatches),
     h("div", { class: "setrow" }, h("div", null, h("strong", null, "Home rows"), h("p", { class: "note" }, "Choose which rows show on Home.")),
       h("div", { class: "actions" }, check("continue", "Continue watching"), check("recent", "Recently added"), check("movies", "Movies"), check("shows", "Shows"), check("history", "History"))),
     h("div", { class: "setrow" }, h("div", null, h("strong", null, "Group into rows"), h("p", { class: "note" }, "Off shows everything in one list.")), h("div", { class: "actions" }, check("grouped", "Rows"))),
@@ -340,10 +350,23 @@ const views = {
       d.similar?.length ? rail("More like this", d.similar) : null, castCrew(m), studioRow(m), detailsTable(d), canManage(me) ? matchPanel(d.id, false, d.title, d.year) : null, tmdbNote());
   },
 
+  // Full-screen profile picker (admin only: other profiles cannot see the list). Same PIN rule as the menu.
+  async profiles() {
+    const me = await api("/api/me");
+    const list = me.kind === "admin" ? await api("/api/profiles").catch(() => []) : [];
+    if (list.length < 2) { location.hash = "#/"; return h("div"); }
+    const cur = getProfile() ?? "1";
+    return h("div", { class: "who" }, h("h1", null, "Who's watching?"),
+      h("div", { class: "who-row" }, list.map((p) => h("button", { class: "who-p" + (String(p.id) === cur ? " on" : ""), type: "button", onclick: async () => { location.hash = "#/"; await chooseProfile(p); } },
+        avatarEl(p), h("strong", null, p.name), p.id === 1 ? h("span", { class: "tagb" }, "ADMIN") : p.kids ? h("span", { class: "tagb kids" }, "KIDS") : null))),
+      h("a", { class: "btn pill", href: "#/settings" }, "Manage profiles"),
+      h("p", { class: "note" }, "Only the admin can add profiles. A new profile sees nothing until the admin shares libraries with it."));
+  },
+
   async music() {
     const cat = sessionStorage.getItem("hmp_cat_music") || "";
     const albums = await api("/api/music/albums" + (cat ? "?cat=" + cat : ""));
-    return h("div", null, h("h1", null, "Music"), musicTabs("music"), catChips("audio", cat, (v) => { try { sessionStorage.setItem("hmp_cat_music", v || ""); } catch { /* ignore */ } route(); }), albums.length ? h("div", { class: "grid" }, albums.map((a) =>
+    return h("div", null, h("h1", null, "Music"), musicTabs("music"), catChips("audio", cat, (v) => { try { sessionStorage.setItem("hmp_cat_music", v || ""); } catch { /* ignore */ } route(); }), coverflow(albums.map((a) => ({ art: a.art, title: a.album, sub: a.artist, href: "#/album/" + encodeURIComponent(a.key) })), { square: true }), albums.length ? h("div", { class: "grid" }, albums.map((a) =>
       h("a", { class: "card", href: "#/album/" + encodeURIComponent(a.key) }, h("div", { class: "poster sq" }, h("span", { class: "ph" }, icon("music", 40)), artImg(a.art)), h("div", { class: "ct" }, a.album), h("div", { class: "cs" }, `${a.artist} · ${a.tracks} track${a.tracks === 1 ? "" : "s"}`)))) : empty("No music yet.", "Albums appear here once a music library is added and scanned.", "music"));
   },
 
@@ -662,7 +685,7 @@ const views = {
   async books() {
     const cat = sessionStorage.getItem("hmp_cat_books") || "";
     const list = await api("/api/books" + (cat ? "?cat=" + cat : ""));
-    return h("div", null, h("h1", null, "Books"), catChips("books", cat, (v) => { try { sessionStorage.setItem("hmp_cat_books", v || ""); } catch { /* ignore */ } route(); }), list.length ? h("div", { class: "grid" }, list.map((b) =>
+    return h("div", null, h("h1", null, "Books"), catChips("books", cat, (v) => { try { sessionStorage.setItem("hmp_cat_books", v || ""); } catch { /* ignore */ } route(); }), coverflow(list.map((b) => ({ art: b.cover, title: b.title, sub: b.author, href: "#/book/" + b.id }))), list.length ? h("div", { class: "grid" }, list.map((b) =>
       h("a", { class: "card", href: "#/book/" + b.id },
         h("div", { class: "poster", style: b.cover ? { backgroundImage: `url(${b.cover})` } : {} }, b.cover ? null : h("span", { class: "ph" }, b.title), b.pct > 0 ? h("div", { class: "bar" }, h("i", { style: { width: b.pct * 100 + "%" } })) : null),
         h("div", { class: "ct" }, b.title), h("div", { class: "cs" }, [b.author, b.format.toUpperCase()].filter(Boolean).join(" · "))))) : empty("No books yet. Put .epub or .pdf files in your media folder and scan the library."));
@@ -1511,6 +1534,7 @@ async function route() {
   const [, name = "home", arg] = location.hash.replace(/^#/, "").split("/");
   const fn = views[name || "home"] || views.home;
   document.body.classList.toggle("home", !name || name === "home");
+  document.title = (name && name !== "home" ? (name === "movies" ? "Video" : name[0].toUpperCase() + name.slice(1)) + " | " : "") + "Nerdflix"; // window title, like "Movies | Nerdflix"
   document.body.classList.toggle("reading", name === "book"); // phones: the reader takes the whole screen
   document.querySelectorAll("nav a").forEach((a) => a.classList.toggle("on", a.getAttribute("href") === `#/${name === "show" || name === "shows" || name === "title" ? "movies" : ["album", "podcast", "podcasts", "radio", "musicvideos", "homevideos"].includes(name) ? "music" : ["photos", "comic", "comics", "game", "games"].includes(name) ? "photos" : name === "playlist" ? "playlists" : name === "live" ? "tv" : name === "book" ? "books" : name}` || (!name && a.getAttribute("href") === "#/")));
   const nav = document.querySelector("nav");
@@ -1544,7 +1568,7 @@ async function profileSwitcher(me) {
   const list = me.kind === "admin" ? await api("/api/profiles").catch(() => []) : [];
   if (me.kind === "admin" && !list.some((p) => String(p.id) === getProfile())) setProfile(null);
   const avatar = avatarEl;
-  const choose = async (p) => {
+  const choose = chooseProfile = async (p) => {
     // Leaving a restricted profile for the admin one asks for the PIN, when one is set (a lock for a shared browser, not real isolation).
     if (getProfile() && p.id === 1 && (await api("/api/pin").catch(() => ({}))).set) {
       const pin = prompt("Admin PIN");
@@ -1555,7 +1579,7 @@ async function profileSwitcher(me) {
   };
   const cur = list.find((p) => String(p.id) === (getProfile() ?? "1")) || list[0] || { id: 0, name: me.name || "Profile" };
   const menu = h("div", { class: "pmenu", hidden: true },
-    h("div", { class: "plinks" }, h("a", { href: "#/watchlist" }, "Watchlist"), h("a", { href: "#/history" }, "History")),
+    h("div", { class: "plinks" }, h("a", { href: "#/watchlist" }, "Watchlist"), h("a", { href: "#/history" }, "History"), list.length > 1 ? h("a", { href: "#/profiles" }, "Who's watching?") : null),
     list.length > 1 ? h("div", { class: "prow" }, list.map((p) => h("button", { class: "pitem" + (p === cur ? " on" : ""), onclick: () => choose(p) }, avatar(p), h("span", null, p.name)))) : null);
   const btnEl = h("button", { class: "pbtn", "aria-label": "Profile: " + cur.name, "aria-haspopup": "true", onclick: (e) => { e.stopPropagation(); menu.hidden = !menu.hidden; } }, avatar(cur));
   document.addEventListener("click", () => { menu.hidden = true; });

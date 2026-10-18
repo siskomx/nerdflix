@@ -1,7 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Nerdflix">
-  <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff6a4d"/><stop offset="1" stop-color="#c8202f"/></linearGradient></defs>
-  <path d="M8 58V30C8 15 19 5 32 5s24 10 24 25v28z" fill="url(#g)"/>
-  <path d="M15 58V31c0-11 7-19 17-19s17 8 17 19v27" fill="none" stroke="#fff" stroke-opacity=".35" stroke-width="2.5"/>
-  <path d="M26 24v20l17-10z" fill="#fff"/>
-  <rect x="4" y="58" width="56" height="3" rx="1.5" fill="#fff" fill-opacity=".85"/>
+  <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff5a4d"/><stop offset="1" stop-color="#b3121f"/></linearGradient></defs>
+  <rect width="64" height="64" rx="14" fill="url(#g)"/>
+  <g fill="#0d0d0d" fill-opacity=".9" stroke="#fff" stroke-width="3.6"><circle cx="20.5" cy="31" r="10.6"/><circle cx="43.5" cy="31" r="10.6"/></g>
+  <path d="M30.5 28.5h3" stroke="#fff" stroke-width="3.6" stroke-linecap="round"/>
+  <path d="M10 28 6.5 22M54 28l3.5-6" stroke="#fff" stroke-width="3.6" stroke-linecap="round"/>
+  <path d="M17.5 26v10l8-5zM40.5 26v10l8-5z" fill="#fff" stroke="#fff" stroke-width="1.4" stroke-linejoin="round"/>
+  <rect x="14" y="49" width="36" height="3.2" rx="1.6" fill="#fff" fill-opacity=".85"/>
 </svg>
