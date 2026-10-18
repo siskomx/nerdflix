@@ -16,8 +16,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.tv.material3.Button
-import androidx.tv.material3.Card
 import androidx.tv.material3.CardDefaults
 import androidx.tv.material3.Glow
 import androidx.compose.foundation.lazy.LazyListState
@@ -48,8 +46,10 @@ fun HomeScreen(onPlay: (Item) -> Unit, onShow: (String) -> Unit, onSignedOut: ()
     } }; return }
     val rails = listOf("Continue watching" to h.continueWatching, "Recently added" to h.recentlyAdded) + h.because.map { "Because you watched ${it.because}" to it.items } + listOf("Movies" to h.movies).filter { it.second.isNotEmpty() }
     LazyColumn(Modifier.fillMaxSize(), homeState, contentPadding = PaddingValues(horizontal = 48.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
-        val lead = (h.recentlyAdded + h.movies).filter { it.backdrop != null }.distinctBy { it.id }.take(5) // same picks as the web hero
-        if (lead.isNotEmpty()) item { Hero(lead, onPlay) }
+        val lead = (h.continueWatching + h.recentlyAdded + h.movies).distinctBy { it.id }.take(12)
+        if (lead.isNotEmpty()) item {
+            Coverflow(lead.map { m -> CoverItem("h${m.id}", m.label, listOfNotNull(m.year?.toString(), m.rating?.takeIf { it > 0 }?.let { "★ %.1f".format(it) }, m.duration?.takeIf { it > 0 }?.let { "${(it / 60).toInt()} min" }).joinToString(" · "), Api.image(m.poster), onPlay = { onPlay(m) }) }, "home")
+        }
         if (rails.isEmpty()) item { Text("Nothing here yet. Scan your library in the web app.") }
         items(rails) { (title, list) ->
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -76,32 +76,5 @@ private fun Poster(label: String, poster: String?, memoryKey: String, facts: Str
         }
         Text(label, fontSize = 13.sp, maxLines = 2, color = if (focused) Color.White else Color(0xFFDDDDDD))
         if (focused && facts.isNotEmpty()) Text(facts, fontSize = 11.sp, color = Color(0xFFAAAAAA), maxLines = 1)
-    }
-}
-
-/** Featured titles with their backdrops, rotating every 8 s like the web hero; OK plays (resumes if started). */
-@OptIn(ExperimentalTvMaterial3Api::class)
-@Composable
-private fun Hero(items: List<Item>, onPlay: (Item) -> Unit) {
-    var i by remember { mutableIntStateOf(0) }
-    LaunchedEffect(items) { while (items.size > 1) { delay(8000); i = (i + 1) % items.size } }
-    val item = items[i % items.size]
-    Box(Modifier.fillMaxWidth().height(260.dp)) {
-        Crossfade(item.backdrop, label = "hero") { b ->
-            val zoom = remember { androidx.compose.animation.core.Animatable(1f) } // slow push-in; no trailer source exists
-            LaunchedEffect(b) { zoom.animateTo(1.1f, androidx.compose.animation.core.tween(9000, easing = androidx.compose.animation.core.LinearEasing)) }
-            AsyncImage(Api.image(b, "w1280"), null, Modifier.fillMaxSize().graphicsLayer { scaleX = zoom.value; scaleY = zoom.value }, contentScale = ContentScale.Crop)
-        }
-        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(Color(0xE6101010), Color(0x99101010), Color.Transparent))))
-        Column(Modifier.align(Alignment.CenterStart).padding(28.dp).fillMaxWidth(0.6f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(item.label, fontSize = 30.sp, maxLines = 2)
-            val facts = listOfNotNull(item.year?.toString(), item.rating?.takeIf { it > 0 }?.let { "★ %.1f".format(it) }, item.certification?.ifBlank { null }, item.duration?.takeIf { it > 0 }?.let { "${(it / 60).toInt()} min" })
-            if (facts.isNotEmpty()) Text(facts.joinToString("  ·  "), fontSize = 13.sp, color = Color(0xFFAAAAAA))
-            if (!item.overview.isNullOrBlank()) Text(item.overview, fontSize = 13.sp, maxLines = 3, color = Color(0xFFDDDDDD))
-            Button(onClick = { onPlay(item) }) { Text(if (item.progress?.resumable == true) "Resume" else "Play") }
-        }
-        if (items.size > 1) Row(Modifier.align(Alignment.BottomEnd).padding(16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            items.indices.forEach { n -> Box(Modifier.size(8.dp).background(if (n == i % items.size) Color.White else Color(0x66FFFFFF), androidx.compose.foundation.shape.CircleShape)) }
-        }
     }
 }

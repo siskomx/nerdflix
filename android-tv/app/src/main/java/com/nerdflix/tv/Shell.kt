@@ -29,9 +29,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.tv.material3.Button
 import androidx.tv.material3.ButtonDefaults
-import androidx.tv.material3.Card
 import androidx.tv.material3.CardDefaults
 import androidx.tv.material3.Glow
 import androidx.compose.animation.Crossfade
@@ -45,6 +43,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Text
+import kotlinx.coroutines.launch
 import coil.compose.AsyncImage
 
 /** Top-level tabs; Video and Music open a second row of sections (a section name is what MainActivity switches on). */
@@ -55,7 +54,7 @@ private val RED = Color(0xFFD32F42)
 /** Same sections as the web header. Focusing a tab opens it, like hovering does on the web. */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-fun TopBar(tab: String, onTab: (String) -> Unit, onProfile: () -> Unit) {
+fun TopBar(tab: String, onTab: (String) -> Unit, onProfile: () -> Unit, nowPlaying: String? = null, onNowPlaying: () -> Unit = {}) {
     // Slim text tabs (the old pill buttons ate a fifth of the screen): selected = white + red underline, focused = red text.
     Row(Modifier.fillMaxWidth().padding(horizontal = 48.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         Image(painterResource(R.drawable.ic_launcher), "Nerdflix", Modifier.size(24.dp))
@@ -65,23 +64,32 @@ fun TopBar(tab: String, onTab: (String) -> Unit, onProfile: () -> Unit) {
             NavTab(t, if (kids != null) tab in kids else t == tab) { onTab(kids?.let { k -> if (tab in k) tab else k[0] } ?: t) }
         }
         Spacer(Modifier.weight(1f))
+        if (nowPlaying != null) {
+            var nf by remember { mutableStateOf(false) }
+            val pulse by rememberInfiniteTransition(label = "np").animateFloat(0.4f, 1f, infiniteRepeatable(tween(700), RepeatMode.Reverse), label = "dot")
+            Row(Modifier.padding(end = 12.dp).onFocusChanged { nf = it.isFocused }.clickable { onNowPlaying() }.border(3.dp, if (nf) Color.White else Color.Transparent, RoundedCornerShape(50)).background(Color(0xFF2A2A2A), RoundedCornerShape(50)).padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.size(8.dp).alpha(pulse).background(RED, CircleShape))
+                Text("Now playing", fontSize = 12.sp); Text(nowPlaying, fontSize = 12.sp, color = Color(0xFFBBBBBB), maxLines = 1, modifier = Modifier.widthIn(max = 220.dp))
+            }
+        }
         val me = Api.accounts.firstOrNull { it.token == Api.token }?.name ?: "Profile"
         var pf by remember { mutableStateOf(false) }
         var sf by remember { mutableStateOf(false) }
         var menu by remember { mutableStateOf(false) }
-        Box(Modifier.onFocusChanged { sf = it.isFocused }.clickable { onTab("Search") }.border(2.dp, if (sf) Color.White else Color.Transparent, CircleShape).padding(4.dp).size(20.dp).drawBehind {
+        Box(Modifier.onFocusChanged { sf = it.isFocused }.clickable { onTab("Search") }.border(3.dp, if (sf) Color.White else Color.Transparent, CircleShape).padding(4.dp).size(20.dp).drawBehind {
             val c = if (tab == "Search" || sf) RED else Color(0xFFBBBBBB); val w = 2.2.dp.toPx()
             drawCircle(c, size.width * 0.34f, Offset(size.width * 0.42f, size.height * 0.42f), style = Stroke(w))
             drawLine(c, Offset(size.width * 0.66f, size.height * 0.66f), Offset(size.width * 0.95f, size.height * 0.95f), w)
         })
         Spacer(Modifier.width(8.dp))
         Box {
-            Box(Modifier.onFocusChanged { pf = it.isFocused }.clickable { menu = true }.border(2.dp, if (pf) Color.White else Color.Transparent, CircleShape).padding(2.dp).size(24.dp).background(RED, CircleShape), contentAlignment = Alignment.Center) { Text(me.take(1).uppercase(), fontSize = 12.sp) }
+            Box(Modifier.onFocusChanged { pf = it.isFocused }.clickable { menu = true }.border(3.dp, if (pf) Color.White else Color.Transparent, CircleShape).padding(2.dp).size(24.dp).background(RED, CircleShape), contentAlignment = Alignment.Center) { Text(me.take(1).uppercase(), fontSize = 12.sp) }
             if (menu) Popup(alignment = Alignment.TopEnd, offset = IntOffset(0, 80), onDismissRequest = { menu = false }, properties = PopupProperties(focusable = true)) {
                 Column(Modifier.width(220.dp).background(Color(0xFF1E1E1E), RoundedCornerShape(8.dp)).padding(6.dp)) {
                     for ((label, act) in listOf<Pair<String, () -> Unit>>("Watchlist" to { onTab("Watchlist") }, "History" to { onTab("History") }, "Switch profile" to onProfile)) {
                         var f by remember { mutableStateOf(false) }
-                        Text(label, Modifier.fillMaxWidth().onFocusChanged { f = it.isFocused }.clickable { menu = false; act() }.background(if (f) Color(0xFF3A3A3A) else Color.Transparent, RoundedCornerShape(6.dp)).padding(12.dp), fontSize = 14.sp, color = if (f) RED else Color.White)
+                        Text(label, Modifier.fillMaxWidth().onFocusChanged { f = it.isFocused }.clickable { menu = false; act() }.border(3.dp, if (f) Color.White else Color.Transparent, RoundedCornerShape(6.dp)).background(if (f) Color(0xFF3A3A3A) else Color.Transparent, RoundedCornerShape(6.dp)).padding(12.dp), fontSize = 14.sp, color = if (f) RED else Color.White)
                     }
                 }
             }
@@ -96,7 +104,7 @@ fun TopBar(tab: String, onTab: (String) -> Unit, onProfile: () -> Unit) {
 @Composable
 private fun NavTab(label: String, selected: Boolean, size: Int = 14, onSelect: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
-    Column(Modifier.onFocusChanged { focused = it.isFocused; if (it.isFocused) onSelect() }.clickable { onSelect() }.padding(horizontal = 6.dp, vertical = 3.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(Modifier.onFocusChanged { focused = it.isFocused; if (it.isFocused) onSelect() }.clickable { onSelect() }.border(3.dp, if (focused) Color.White else Color.Transparent, RoundedCornerShape(50)).padding(horizontal = 10.dp, vertical = 3.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Text(label, fontSize = size.sp, color = if (focused) RED else if (selected) Color.White else Color(0xFF999999))
         Box(Modifier.padding(top = 2.dp).height(2.dp).width(18.dp).background(if (selected || focused) RED else Color.Transparent))
     }
@@ -182,7 +190,15 @@ fun Grid(cells: List<Cell>, empty: String, stateKey: String? = null) {
 
 private fun itemCells(list: List<Item>, onPlay: (Item) -> Unit) = list.map { Cell("i${it.id}", it.label, null, Api.image(it.poster)) { onPlay(it) } }
 
-@Composable fun MoviesTab(onOpen: (Item) -> Unit) = Load("movies", { Api.movies() }) { Grid(itemCells(it, onOpen), "No movies yet.", "movies") }
+/** Movies as a coverflow (Play starts it, OK opens its page); the Grid pill switches to the poster wall. */
+@Composable fun MoviesTab(onOpen: (Item) -> Unit, onPlay: (Item) -> Unit = onOpen) = Load("movies", { Api.movies() }) { list ->
+    var grid by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize()) {
+        if (grid) { Row(Modifier.padding(horizontal = 48.dp, vertical = 4.dp)) { Pill("Coverflow") { grid = false } }; Grid(itemCells(list, onOpen), "No movies yet.", "movies") }
+        else if (list.isEmpty()) Text("No movies yet.", Modifier.padding(48.dp), color = Color(0xFFAAAAAA))
+        else Coverflow(list.map { m -> CoverItem("m${m.id}", m.title, listOfNotNull(m.year?.toString(), m.rating?.takeIf { it > 0 }?.let { "★ %.1f".format(it) }, m.duration?.takeIf { it > 0 }?.let { "${(it / 60).toInt()} min" }).joinToString(" · "), Api.image(m.poster), onPlay = { onPlay(m) }, onOpen = { onOpen(m) }) }, "movies", Modifier.fillMaxWidth()) { Pill("Grid") { grid = true } }
+    }
+}
 @Composable fun WatchlistTab(onPlay: (Item) -> Unit) = Load("watchlist", { Api.items("/api/watchlist") }) { Grid(itemCells(it, onPlay), "Your watchlist is empty. Add titles from the web app.") }
 @Composable fun HistoryTab(onPlay: (Item) -> Unit) = Load("history", { Api.items("/api/history") }) { Grid(itemCells(it, onPlay), "Nothing watched yet.") }
 @Composable fun ShowsTab(onShow: (String) -> Unit) = Load("shows", { Api.shows() }) { list ->
@@ -191,15 +207,19 @@ private fun itemCells(list: List<Item>, onPlay: (Item) -> Unit) = list.map { Cel
 /** Music: albums, plus live radio (an M3U live source whose group starts with "Radio"). */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-fun MusicTab(onAlbum: (Album) -> Unit, onPlay: (Item) -> Unit) {
+fun MusicTab(onAlbum: (Album) -> Unit, onPlay: (Item) -> Unit, onTab: (String) -> Unit = {}) {
     var part by remember { mutableStateOf("Albums") }
+    val scope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.padding(horizontal = 48.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (p in listOf("Albums", "Live radio")) Button(onClick = { part = p }) { Text((if (p == part) "● " else "") + p, fontSize = 14.sp) }
-        }
         if (part == "Albums") Load("music", { Api.albums() }) { list ->
-            Grid(list.map { a -> Cell("a" + a.key, a.album, "${a.artist} · ${a.tracks} track${if (a.tracks == 1) "" else "s"}", a.art?.let { Api.absolute(it) }, square = true) { onAlbum(a) } }, "No music yet.", "albums")
-        } else RadioGrid(onPlay)
+            if (list.isEmpty()) Text("No music yet.", Modifier.padding(48.dp), color = Color(0xFFAAAAAA))
+            else Coverflow(list.map { a -> CoverItem("a" + a.key, a.album, "${a.artist} · ${a.tracks} track${if (a.tracks == 1) "" else "s"}", a.art?.let { Api.absolute(it) }, square = true, onPlay = { scope.launch { runCatching { Api.albumTracks(a.key) }.getOrNull()?.firstOrNull()?.let(onPlay) } }, onOpen = { onAlbum(a) }) }, "albums") {
+                Pill("Albums", true) {}; Pill("Live radio") { part = "Live radio" }; Pill("Playlists") { onTab("Playlists") }
+            }
+        } else {
+            Row(Modifier.padding(horizontal = 48.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) { Pill("Albums") { part = "Albums" }; Pill("Live radio", true) {} }
+            RadioGrid(onPlay)
+        }
     }
 }
 

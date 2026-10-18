@@ -28,7 +28,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.tv.material3.Button
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Text
 import coil.compose.AsyncImage
@@ -45,16 +44,20 @@ private val DIM = Color(0xFFAAAAAA)
 @Composable
 fun ReadingTab(onBook: (Int) -> Unit, onComic: (Int) -> Unit, onAlbum: (String) -> Unit) {
     var part by remember { mutableStateOf("Books") }
+    val pills: @Composable RowScope.() -> Unit = { for (p in listOf("Books", "Comics", "Photos")) Pill(p, p == part) { part = p } }
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.padding(horizontal = 48.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (p in listOf("Books", "Comics", "Photos")) Button(onClick = { part = p }) { Text((if (p == part) "● " else "") + p, fontSize = 14.sp) }
-        }
         when (part) {
-            "Comics" -> Load("comics", { Api.comics() }) { l -> Grid(l.map { c -> Cell("c${c.id}", c.title, "${c.pages} pages", c.cover?.let { Api.absolute(it) }) { onComic(c.id) } }, "No comics yet.") }
-            "Photos" -> Load("albums", { Api.photoAlbums() }) { l -> Grid(l.map { a -> Cell("a" + a.album, a.album, "${a.count} photos", Api.absolute(a.cover), square = true) { onAlbum(a.album) } }, "No photos yet.") }
-            else -> Load("books", { Api.books() }) { l -> Grid(l.map { b -> Cell("b${b.id}", b.title, b.author ?: b.format, b.cover?.let { Api.absolute(it) }) { onBook(b.id) } }, "No books yet.") }
+            "Comics" -> Load("comics", { Api.comics() }) { l -> Shelf(l.map { c -> CoverItem("c${c.id}", c.title, "${c.pages} pages", c.cover?.let { Api.absolute(it) }, onPlay = { onComic(c.id) }) }, "comics", "No comics yet.", pills) }
+            "Photos" -> Load("albums", { Api.photoAlbums() }) { l -> Shelf(l.map { a -> CoverItem("a" + a.album, a.album, "${a.count} photos", Api.absolute(a.cover), square = true, onPlay = { onAlbum(a.album) }) }, "photos", "No photos yet.", pills) }
+            else -> Load("books", { Api.books() }) { l -> Shelf(l.map { b -> CoverItem("b${b.id}", b.title, b.author ?: b.format, b.cover?.let { Api.absolute(it) }, onPlay = { onBook(b.id) }) }, "books", "No books yet.", pills) }
         }
     }
+}
+
+@Composable
+private fun Shelf(items: List<CoverItem>, key: String, empty: String, pills: @Composable RowScope.() -> Unit) {
+    if (items.isEmpty()) { Row(Modifier.padding(horizontal = 48.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), content = pills); Text(empty, Modifier.padding(48.dp), color = DIM) }
+    else Coverflow(items, key, pills = pills)
 }
 
 /** Page-turner shared by comics and photos: Left/Right (or OK for next) move, Back leaves. */

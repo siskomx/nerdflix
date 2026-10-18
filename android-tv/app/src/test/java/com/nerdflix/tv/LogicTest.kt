@@ -76,4 +76,8 @@ class LogicTest {
         assertEquals(listOf(lan), fallbacksAfterSwitch(lan, pub, listOf(pub)))
         assertEquals(listOf(pub), fallbacksAfterSwitch(lan, lan, emptyList(), listOf(lan + "/", pub, "javascript:1")))
     }
+
+    @Test fun remainingLabelPicksTheUnit() {
+        assertEquals("1h 12m left", remainingLabel(4350.0)); assertEquals("12 min left", remainingLabel(720.0)); assertEquals("40 s left", remainingLabel(40.0)); assertEquals("0 s left", remainingLabel(-5.0))
+    }
 }

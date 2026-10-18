@@ -2,6 +2,9 @@ package com.nerdflix.tv
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.ContentScale
 import coil.compose.AsyncImage
 import androidx.compose.foundation.Image
@@ -31,7 +34,6 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
-import androidx.tv.material3.Button
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Text
 import kotlinx.coroutines.delay
@@ -48,7 +50,7 @@ private object Picks { var subOff = false; var subLang: String? = null; var audi
  */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chans: List<LiveChannel> = emptyList(), onNumber: (String) -> Boolean = { false }, onPick: (LiveChannel) -> Unit = {}, pool: List<LiveChannel> = chans, favs: Set<String> = emptySet(), zapMode: String = "All", onFav: () -> Unit = {}, onZapMode: () -> Unit = {}, onNext: (Item) -> Unit = {}, queueNext: (Item) -> Item? = { null }) {
+fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chans: List<LiveChannel> = emptyList(), onNumber: (String) -> Boolean = { false }, onPick: (LiveChannel) -> Unit = {}, pool: List<LiveChannel> = chans, favs: Set<String> = emptySet(), zapMode: String = "All", onFav: () -> Unit = {}, onZapMode: () -> Unit = {}, onNext: (Item) -> Unit = {}, queueNext: (Item) -> Item? = { null }, hidden: Boolean = false, onMini: () -> Unit = {}) {
     val ctx = LocalContext.current
     var error by remember { mutableStateOf("") }
     val player = remember { ExoPlayer.Builder(ctx).setSeekBackIncrementMs(10_000).setSeekForwardIncrementMs(10_000).build() }
@@ -147,7 +149,7 @@ fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chan
     // Up next: when an episode (or track) ends, start the one the server says follows it.
     DisposableEffect(item.id) {
         val l = object : Player.Listener { override fun onPlaybackStateChanged(st: Int) {
-            if (st == Player.STATE_ENDED && !live) scope.launch { (queueNext(item) ?: runCatching { Api.next(item.id) }.getOrNull())?.let { onNext(it) } }
+            if (st == Player.STATE_ENDED && !live) scope.launch { val n = queueNext(item) ?: runCatching { Api.next(item.id) }.getOrNull(); if (n != null) onNext(n) else if (item.isAudioTrack) onExit() } // last track: the mini player goes away
         } }
         player.addListener(l); onDispose { player.removeListener(l) }
     }
@@ -200,9 +202,13 @@ fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chan
     val upDur = item.duration ?: if (player.duration > 0) player.duration / 1000.0 else 0.0
     val upLeft = (upDur - now).toInt() + 1
     val upShown = !live && upNext != null && upDur > 60 && upLeft in 1..15 // the "Up next" card is on screen
-    Box(Modifier.fillMaxSize().onPreviewKeyEvent { e ->
+    val pillFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    var pillsHasFocus by remember { mutableStateOf(false) } // the bottom pill row has focus (the controller may time out meanwhile; the row stays)
+    Box((if (hidden) Modifier.size(1.dp).clipToBounds() else Modifier.fillMaxSize()).onPreviewKeyEvent { e ->
         val digit = if (live && !menu && e.type == KeyEventType.KeyUp) (e.key.nativeKeyCode - android.view.KeyEvent.KEYCODE_0).takeIf { it in 0..9 } else null
-        if (guideOn) false
+        if (pillsHasFocus && !menu) { if (e.type == KeyEventType.KeyDown && e.key == Key.DirectionDown) { view?.requestFocus(); true } else false } // Left/Right/OK move within the pills
+        else if (!live && !hidden && !menu && ctrl && e.type == KeyEventType.KeyDown && e.key == Key.DirectionUp && view?.isControllerFullyVisible == true && !recs) { runCatching { pillFocus.requestFocus() }.isSuccess } // Up from the controls enters the pill row
+        else if (guideOn) false
         else if (live && !menu && !ctrl && e.type == KeyEventType.KeyUp && (e.key == Key.Guide || e.key == Key.DirectionLeft)) { guideOn = true; true }
         else if (live && !menu && e.type == KeyEventType.KeyUp && e.key == Key.Guide) { guideOn = true; true }
         else if (digit != null) { typed = (typed + digit).takeLast(4); true }
@@ -234,7 +240,7 @@ fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chan
                 override fun onScrubStop(t: androidx.media3.ui.TimeBar, position: Long, canceled: Boolean) { scrub = null }
             })
         } }, modifier = Modifier.fillMaxSize(), update = {
-            it.useController = !menu && !guideOn; it.resizeMode = fit
+            it.useController = !menu && !guideOn && !hidden; it.isFocusable = !hidden; it.isFocusableInTouchMode = !hidden; it.resizeMode = fit
             // Audio: the visualiser lives in the player's overlay layer, between the picture and the controls, so the controls stay visible on top of it.
             it.overlayFrameLayout?.let { ov -> if (isAudio && ov.childCount == 0) ov.addView(androidx.compose.ui.platform.ComposeView(ov.context).apply { setContent { Spectrum(player, vizStyle, Modifier.fillMaxSize()) } }) else if (!isAudio && ov.childCount > 0) ov.removeAllViews() }
              it.videoSurfaceView?.let { sv -> sv.scaleX = zoom; sv.scaleY = zoom } }) // controller off while the panel is open so it cannot steal D-pad focus
@@ -244,7 +250,7 @@ fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chan
             v?.keepScreenOn = player.isPlaying; player.addListener(l)
             onDispose { player.removeListener(l); v?.keepScreenOn = false }
         }
-        LaunchedEffect(view, menu, guideOn) { if (!menu && !guideOn) view?.let { v -> delay(150); v.requestFocus(); v.showController() } } // key events go to the controller only while the view has focus
+        LaunchedEffect(view, menu, guideOn, hidden) { if (!menu && !guideOn && !hidden) view?.let { v -> delay(150); v.requestFocus(); v.showController() } } // key events go to the controller only while the view has focus
         if (ctrl && !menu && !radio) {
             Row(Modifier.align(Alignment.TopStart).fillMaxWidth().background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color(0xCC000000), Color.Transparent))).padding(start = 48.dp, end = 48.dp, top = 24.dp, bottom = 40.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(item.title, fontSize = 24.sp, maxLines = 1, modifier = Modifier.weight(1f))
@@ -252,6 +258,14 @@ fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chan
                 if (!live && dur > 0) Text("Ends " + java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(System.currentTimeMillis() + ((dur - now) / speed * 1000).toLong())), fontSize = 16.sp, color = Color(0xFFCCCCCC))
                 Text("   Menu: audio · subtitles · speed", fontSize = 14.sp, color = Color(0xFF999999))
             }
+        }
+        // Bottom pill row: time left, then Up next / Audio & subtitles / Mini player. Up from the controls enters it, Down leaves.
+        if (!live && !hidden && !menu && (ctrl || pillsHasFocus)) Row(Modifier.align(Alignment.BottomCenter).padding(bottom = 160.dp).focusRequester(pillFocus).focusGroup().onFocusChanged { pillsHasFocus = it.hasFocus },
+            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (upDur > 0) Text(remainingLabel((upDur - now) / speed), fontSize = 14.sp, color = Color(0xFFDDDDDD), modifier = Modifier.padding(end = 6.dp))
+            upNext?.let { n -> Pill("Up next · " + n.label.take(26)) { onNext(n) } }
+            Pill(if (isAudio) "Visualiser" else "Audio & subtitles") { menu = true }
+            if (isAudio) { Pill("Mini player") { onMini() }; Pill("Stop") { onExit() } }
         }
         if (radio) Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(item.title, fontSize = 28.sp)
@@ -401,7 +415,7 @@ private fun ChannelList(chans: List<LiveChannel>, currentId: Int, modifier: Modi
     androidx.compose.foundation.lazy.LazyColumn(modifier.fillMaxHeight().width(400.dp).background(androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color(0xEE000000), Color(0xEE000000), Color.Transparent))).padding(start = 48.dp, end = 24.dp, top = 24.dp, bottom = 24.dp), state, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         items(chans.size, key = { chans[it].id }) { i ->
             val c = chans[i]
-            androidx.tv.material3.Button(onClick = { onPick(c) }, modifier = if (i == ci) Modifier.fillMaxWidth().focusRequester(fr) else Modifier.fillMaxWidth()) {
+            Button(onClick = { onPick(c) }, modifier = if (i == ci) Modifier.fillMaxWidth().focusRequester(fr) else Modifier.fillMaxWidth()) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (c.logo != null) AsyncImage(c.logo, null, Modifier.size(32.dp), contentScale = ContentScale.Fit)
                     Text(c.label.ifEmpty { c.number.toString() }, fontSize = 13.sp, color = Color(0xFFBBBBBB), modifier = Modifier.width(36.dp))

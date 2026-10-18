@@ -11,7 +11,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.tv.material3.Card
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Text
 
@@ -30,13 +29,13 @@ fun ShowScreen(key: String, onPlay: (Item) -> Unit, onPerson: (Person) -> Unit) 
         item {
             Text(d.title, fontSize = 32.sp)
             if (!d.overview.isNullOrBlank()) Text(d.overview, fontSize = 14.sp, maxLines = 3, color = Color(0xFFBBBBBB), modifier = Modifier.padding(top = 8.dp))
-            showTarget(d.seasons)?.let { t -> androidx.tv.material3.Button(onClick = { onPlay(t.episode) }, modifier = Modifier.padding(top = 12.dp)) { Text("${t.action}  S${t.episode.season}·E${t.episode.episode}") } }
+            showTarget(d.seasons)?.let { t -> Button(onClick = { onPlay(t.episode) }, modifier = Modifier.padding(top = 12.dp)) { Text("${t.action}  S${t.episode.season}·E${t.episode.episode}") } }
         }
         item { CastCrew(d.meta, onPerson) }
         if (d.seasons.size > 1) item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(d.seasons, key = { it.season }) { s ->
-                    androidx.tv.material3.Button(onClick = { tab = s.season }, colors = androidx.tv.material3.ButtonDefaults.colors(containerColor = if (tab == s.season) Color(0xFFD32F42) else Color(0xFF2A2A2A))) { Text("Season ${s.season}") }
+                    Button(onClick = { tab = s.season }, colors = androidx.tv.material3.ButtonDefaults.colors(containerColor = if (tab == s.season) Color(0xFFD32F42) else Color(0xFF2A2A2A))) { Text("Season ${s.season}") }
                 }
             }
         }
@@ -104,7 +103,7 @@ fun MovieScreen(item: Item, onPlay: (Item) -> Unit, onPerson: (Person) -> Unit, 
             if (facts.isNotEmpty()) Text(facts.joinToString("  ·  "), fontSize = 13.sp, color = Color(0xFFAAAAAA))
             val ov = d?.overview ?: item.overview
             if (!ov.isNullOrBlank()) Text(ov, fontSize = 14.sp, maxLines = 5, color = Color(0xFFBBBBBB), modifier = Modifier.padding(top = 8.dp))
-            androidx.tv.material3.Button(onClick = { onPlay(item) }, modifier = Modifier.padding(top = 12.dp)) { Text(if (item.progress?.resumable == true) "Resume" else "Play") }
+            Button(onClick = { onPlay(item) }, modifier = Modifier.padding(top = 12.dp)) { Text(if (item.progress?.resumable == true) "Resume" else "Play") }
         }
         item { CastCrew(d?.meta, onPerson) }
         d?.similar?.takeIf { it.isNotEmpty() }?.let { sim -> item {

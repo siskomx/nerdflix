@@ -1,6 +1,8 @@
 package com.nerdflix.tv
 
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -23,7 +25,6 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.tv.material3.Button
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Text
 import androidx.compose.foundation.Canvas
@@ -79,27 +80,33 @@ fun PairScreen(onPaired: () -> Unit) {
         } catch (e: Exception) { error = "Can't reach the server (${e.message}). Check the address."; pairing = null }
     }
 
-    Column(Modifier.fillMaxSize().padding(64.dp), Arrangement.spacedBy(20.dp), Alignment.CenterHorizontally) {
-        if (pairing == null) {
+    Row(Modifier.fillMaxSize().padding(64.dp), Arrangement.spacedBy(48.dp), Alignment.CenterVertically) {
+        Column(Modifier.weight(1f), Arrangement.spacedBy(16.dp)) {
             Text("Nerdflix", fontSize = 36.sp)
-            Text("Server address, e.g. 192.168.1.20:8080 or your tailnet name", color = Color(0xFFAAAAAA))
-        }
-        Box(Modifier.background(Color(0xFF222222)).padding(16.dp)) {
-            BasicTextField(address, { address = it }, singleLine = true, modifier = Modifier.onPreviewKeyEvent { if (it.type == KeyEventType.KeyDown && it.key == Key.DirectionDown) { focus.moveFocus(FocusDirection.Down); true } else false }, textStyle = TextStyle(color = Color.White, fontSize = 24.sp),
-                cursorBrush = SolidColor(Color.White), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go), keyboardActions = KeyboardActions(onGo = { if (address.isNotBlank()) attempt++ }))
+            val p = pairing
+            if (p == null) {
+                Text("Type the server address (digits and dots with the keypad, or a tailnet name with the keyboard)", color = Color(0xFFAAAAAA))
+                Box(Modifier.background(Color(0xFF222222), RoundedCornerShape(8.dp)).padding(16.dp)) {
+                    BasicTextField(address, { address = it }, singleLine = true, modifier = Modifier.onPreviewKeyEvent { if (it.type == KeyEventType.KeyDown && it.key == Key.DirectionDown) { focus.moveFocus(FocusDirection.Down); true } else false }, textStyle = TextStyle(color = Color.White, fontSize = 24.sp),
+                        cursorBrush = SolidColor(Color.White), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go), keyboardActions = KeyboardActions(onGo = { if (address.isNotBlank()) attempt++ }))
+                }
+                Text(if (searching) "Looking for your computer on this network…" else if (found.isEmpty()) "No computer found automatically. Type its address above." else "Found ${found.size} computer${if (found.size == 1) "" else "s"}", color = Color(0xFFAAAAAA))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { found.forEach { f -> Pill(f, f == address) { address = f } } }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Pill("Pair this TV", true) { if (address.isNotBlank()) attempt++ }
+                    if (!searching) Pill("Find again") { search++ }
+                }
+            } else {
+                Text("Scan with your phone to approve, or enter this code under Settings, Devices in the web app", color = Color(0xFFAAAAAA))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { for (c in p.code) Text("$c", fontSize = 40.sp, modifier = Modifier.background(Color(0xFF222222), RoundedCornerShape(8.dp)).padding(horizontal = 14.dp, vertical = 8.dp)) }
+            }
+            if (error.isNotEmpty()) Text(error, color = Color(0xFFFF8A80))
         }
         val p = pairing
-        if (p == null) {
-            Text(if (searching) "Looking for your server on this network…" else if (found.isEmpty()) "No server found automatically. Type its address above." else if (found.size == 1) "Found ${found[0]}" else "Found ${found.size} servers, pick one:", color = Color(0xFFAAAAAA))
-            if (found.size > 1) found.forEach { f -> Button(onClick = { address = f }) { Text(f) } }
-            Button(onClick = { if (address.isNotBlank()) attempt++ }) { Text("Pair this TV") }
-            if (!searching) Button(onClick = { search++ }) { Text("Find my server again") }
+        if (p != null) QrCode("${Api.base}/#/approve/${p.code}", 240.dp)
+        else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (row in listOf("123", "456", "789", ".0:")) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { for (k in row) Button({ address += k }, Modifier.size(64.dp), shape = CircleShape, contentPadding = PaddingValues(0.dp)) { Text("$k", fontSize = 24.sp) } }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { Pill("⌫ Delete") { address = address.dropLast(1) }; Pill("Clear") { address = "" } }
         }
-        else {
-            Text("Scan with your phone to approve, or enter the code under Settings, Devices", color = Color(0xFFAAAAAA))
-            QrCode("${Api.base}/#/approve/${p.code}", 200.dp)
-            Text(p.code.chunked(3).joinToString(" "), fontSize = 40.sp)
-        }
-        if (error.isNotEmpty()) Text(error, color = Color(0xFFFF8A80))
     }
 }

@@ -57,3 +57,12 @@ fun autoVizStyle(ms: Long, extra: List<String> = emptyList()): String = (BASE_VI
 /** Fallback addresses after the TV switched from [old] to [good]: everything known except the one now in use, no duplicates. */
 fun fallbacksAfterSwitch(old: String, good: String, alt: List<String>, known: List<String> = emptyList()): List<String> =
     (listOf(old) + alt + known).filter { it.startsWith("http://") || it.startsWith("https://") }.map { it.trimEnd('/') }.distinct().filter { it != good.trimEnd('/') }
+
+/** Audio item (a track or an uploaded audio file): can keep playing in the mini player. */
+val Item.isAudioTrack get() = type == "audio" || type == "track"
+
+/** "1h 12m left", "12 min left", "40 s left" for the player's bottom row. */
+fun remainingLabel(sec: Double): String {
+    val s = sec.toInt().coerceAtLeast(0)
+    return if (s >= 3600) "${s / 3600}h ${s % 3600 / 60}m left" else if (s >= 60) "${(s + 30) / 60} min left" else "$s s left"
+}
