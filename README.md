@@ -1,0 +1,117 @@
+# Nerdflix
+
+Self-hosted music + video server with a web/desktop client. Original code; design notes in [docs/spec.md](docs/spec.md), task list in [docs/tasks.md](docs/tasks.md).
+
+## Run (Docker)
+
+```bash
+cp .env.example .env     # edit MEDIA_DIR at least
+docker compose up -d --build
+docker compose logs server   # first run prints the admin token once
+```
+
+Open http://127.0.0.1:8080 and paste the admin token. Other devices pair with a 6-digit code (Settings > Devices on the admin browser approves it).
+
+Run without Docker (Node 22 + ffmpeg on PATH):
+
+```bash
+cd server && npm ci
+MEDIA_ROOT=/path/to/media DATA_DIR=./data WEB_DIR=../web npx tsx src/index.ts
+npm test
+```
+
+## Settings (`.env` / environment)
+
+| Var | Meaning |
+|---|---|
+| `MEDIA_DIR` | Host folder mounted read-only at `/media`. Prefer a WSL/Linux path on Windows; `C:\` bind mounts are slow. |
+
+Several folders under it can be added as separate libraries (Movies, Anime, Music, Books or your own categories) in Settings > Library. Remote shares: see [docs/external-libraries.md](docs/external-libraries.md).
+| `PORT`, `BIND` | Host port and bind address. Default `127.0.0.1`. |
+| `TMDB_API_KEY` | Your own TMDB key, for posters and metadata. |
+| `BACKUP_COPY_DIR` | A folder (mounted NAS/cloud share) that also receives each nightly database backup. |
+| `BACKUP_PUT_URL` | WebDAV-style URL that each nightly backup is PUT to; `https://user:pass@host/dir` works. |
+| `HEARTBEAT_URL` | A dead-man's-switch URL (healthchecks.io, Uptime Kuma push) pinged every 5 minutes while healthy; the monitor alerts you when pings stop. |
+| `HW_ENCODER` | `auto` (default), `off`, `h264_nvenc`, `h264_qsv`, `h264_amf`. Docker Desktop on Windows only supports NVIDIA (NVIDIA Container Toolkit); otherwise it falls back to libx264. |
+| `ADMIN_TOKEN` | Optional fixed admin token. Default: generated on first run, only its hash is stored. |
+| `TRUST_PROXY` | Set `1` behind a reverse proxy/tunnel so rate limits see the real client IP. |
+| `LIVE_MAX_PER_SOURCE` | Default simultaneous live streams per source (default 2; Xtream providers report their own cap). |
+| `TS_AUTHKEY` | Tailscale auth key for the sidecar. |
+| `CLOUDFLARED_TOKEN` | Tunnel token for the optional `public` profile. |
+
+## Remote access
+
+- **Tailscale (default, private):** set `TS_AUTHKEY`, `docker compose up -d`. The sidecar publishes the server over tailnet HTTPS (`tailscale/serve.json`).
+- **Tailscale from Settings (admin):** Settings, Remote, Tailscale, Connect. The image runs `tailscaled` in userspace mode (no extra privileges); open the sign-in link it shows (or paste an auth key, used once and not kept) and the server joins your tailnet as `nerdflix`, published at its `https://…ts.net` name (needs HTTPS enabled for the tailnet, otherwise plain http). The node state is kept in the data volume. The `tailscale` compose sidecar still works as an alternative.
+- **From Settings (admin):** Settings, Remote shows a button to start a quick tunnel (shows the address) or to start one from a Cloudflare tunnel token you paste. The server image includes `cloudflared`; the choice survives restarts. The token is stored on the server and never shown again.
+- **Quick public URL (no account):** `docker compose --profile quick up -d`, then `docker compose logs cloudflared-quick` and look for `https://<random>.trycloudflare.com`. It needs no Cloudflare login or token, but the address changes on every restart and comes with no uptime promise. Use it for trying things out; set `TRUST_PROXY=1` and keep your devices paired by token. Verified on Docker Desktop with the real `cloudflared-quick` service: health 200, API without token 401, with token 200, an HLS transcode segment streamed through the tunnel.
+- **Public tunnel (optional):** `docker compose --profile public up -d` with `CLOUDFLARED_TOKEN`. Every API route already requires a token, but also set `TRUST_PROXY=1`. Check Cloudflare's terms before streaming video through it.
+
+The server image and `cloudflared-quick` have run end to end on Docker Desktop (build, healthy, scan, ffmpeg HLS transcode, public URL). The Tailscale sidecar (needs `TS_AUTHKEY`) and the token tunnel (needs `CLOUDFLARED_TOKEN`) are config-validated only.
+
+## Casting
+
+Chromecast/Google TV receivers fetch media from the server themselves, so it must be reachable on the LAN: set `BIND=0.0.0.0` and `PUBLIC_URL=http://<this-pc-LAN-ip>:8080`. Stream URLs are HMAC-signed and short-lived. Not yet tested on a real receiver.
+
+## Naming files
+
+Folders do not matter; the file name does.
+
+- Movies: `Title (2019).mkv`, `Title.2019.1080p.BluRay.x264.mkv`
+- Episodes: `Show Name S02E05.mkv` or `Show Name 2x05.mkv`
+- Music: tags are read with ffprobe; untagged files fall back to the file name.
+- Quality tags (`1080p`, `x265`, `HDR`, ...) after the title/year are ignored.
+
+Subtitles are read from tracks embedded in the video file (text formats only; sidecar files are not scanned). Chapters named like "Intro" or "Credits" become skip markers; edit them by hand in the player if missing.
+
+## Books
+
+Put `.epub` or `.pdf` files anywhere in the media folder and scan. Books appear under **Books**. EPUBs open in a built-in reader (chapter list, text size, dark/sepia/light, position saved per profile; arrow keys change chapter). PDFs open in the browser's own viewer without saved position. Book markup is untrusted: it is served without scripts or outside requests. Kids profiles do not see books. DRM-protected files and EPUBs over 4 GB (zip64) cannot be read.
+
+## Live TV
+
+Admin > Settings > Live sources. Live channels appear on the TV page next to channels made from your library (filter "My channels"). Three types:
+
+- **HDHomeRun:** enter the box's IP. Auto-discovery (UDP) does not cross Docker Desktop's NAT, so type the IP. The guide comes from SiliconDust's cloud (`api.hdhomerun.com`), asked with the device's own guide key, so the server needs internet; nothing else is sent. Guide fetch is untested against the real service.
+- **IPTV (Xtream Codes):** server URL, username, password. The provider's connection limit is respected.
+- **M3U:** URL or pasted list; guide comes from the list's `x-tvg-url` or an XMLTV URL you set.
+
+Streams are transcoded to HLS by the server; provider URLs and credentials are never sent to clients. Private addresses are refused unless they are the source's own host. Kids profiles never see Live TV. Untested on real HDHomeRun/IPTV hardware.
+
+## Known gaps
+
+Android TV client, backup of channels/live sources/extra profiles. See [docs/tasks.md](docs/tasks.md).
+
+Direct access can be swapped for a Pangolin tunnel, see [docs/pangolin.md](docs/pangolin.md).
+
+## License
+
+MIT, see [LICENSE](LICENSE). Third-party components and data sources: see [LICENSES.md](LICENSES.md) (hls.js Apache-2.0; metadata from TMDB, not endorsed by TMDB).
+
+## API
+
+Everything the web client does goes through the HTTP API. Use the stable `/api/v1/...` prefix in your own scripts (`/api/...` is the same thing). The OpenAPI description is at `/api/openapi.json`, generated from the server's routes. Authenticate with `Authorization: Bearer <admin or device token>`.
+
+## Webhooks
+
+Admin API: `POST /api/webhooks` with `{"url": "https://...", "events": ["item.added", "playback.start", "playback.stop"]}` (events optional = all) returns an `id` and a `secret` shown once. Each event is a JSON POST `{event, time, data}` with `X-HMP-Signature`, the hex HMAC-SHA256 of the body using the secret. Only public hosts are allowed (no localhost or LAN addresses). One attempt per event; `GET /api/webhooks` shows the last status. `playback.stop` is sent when a player stops reporting, so it can lag by a couple of minutes.
+
+## Retro games
+
+Add a library with the **Games** category (ROM files you own; supported: NES, SNES, Game Boy/Color/Advance, Mega Drive, Master System, Game Gear, N64, DS, PC Engine, Atari 2600). Games run in the browser with [EmulatorJS](https://emulatorjs.org) and its emulator cores. The emulator is not part of this project and is not shipped: download an EmulatorJS release and unpack its `data` folder to `web/vendor/emulatorjs/data/` (or mount it at that path). The cores are LGPL/GPL and carry their own licenses; check them before redistributing an image that contains them.
+
+No ROMs or console BIOS files are provided. Only use games and BIOS dumps you are legally entitled to. Save states made in the emulator's menu are stored on the server per profile and game, and loaded when the game starts. Kids profiles cannot open Games.
+
+## CD ripping
+
+Admin API, Linux host with an optical drive. Set `RIP_DIR` (a writable folder, add it as a library to play the files) and optionally `RIP_DEVICE` (default `/dev/cdrom`), and pass the drive into the container with `devices: ["/dev/sr0:/dev/cdrom"]`. `GET /api/rip/disc` reads the disc and looks up track names on MusicBrainz; `POST /api/rip` rips every track to `RIP_DIR/Artist/Album/NN Title.flac` and `GET /api/rip/disc` shows progress in `status`. Unknown discs are named `Track N`.
+
+## Desktop app
+
+`desktop/` is a thin Electron window around the web client: tray icon (closing the window keeps playback going), single instance, and OS media keys (play/pause, next, previous) through the page's Media Session handlers.
+
+```bash
+cd desktop && npm install && npm start     # first run asks for the server address
+npm run dist                               # unpacked build in desktop/dist
+```
+Set `HMP_SERVER=http://host:8080` to skip the address page.

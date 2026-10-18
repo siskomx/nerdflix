@@ -1,0 +1,34 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Nerdflix</title>
+<style>
+  body { font: 16px system-ui; background: #14161a; color: #eee; display: grid; place-items: center; height: 100vh; margin: 0 }
+  form { width: min(420px, 90vw); display: grid; gap: 12px }
+  input, button { font: inherit; padding: 10px 12px; border-radius: 8px; border: 1px solid #444; background: #1f2229; color: inherit }
+  button { background: #3b82f6; border-color: #3b82f6; cursor: pointer }
+  p { margin: 0; color: #9aa } .err { color: #f87171 }
+</style>
+<form id="f">
+  <h2 style="margin:0">Connect to your server</h2>
+  <p>Address of the Nerdflix server, for example http://192.168.1.20:8080 or your Tailscale name.</p>
+  <input id="u" type="url" required placeholder="http://server:8080" autofocus>
+  <p id="e" class="err"></p>
+  <button>Connect</button>
+  <button type="button" id="findbtn" style="background:#1f2229">Find my server on this network</button>
+  <div id="found"></div>
+</form>
+<script>
+  findbtn.onclick = async () => {
+    findbtn.disabled = true; found.textContent = "Searching…";
+    const list = await window.hmp.discover();
+    findbtn.disabled = false; found.replaceChildren();
+    if (!list.length) { found.textContent = "None found. Check the server is on and on this network."; return; }
+    for (const url of list) { const b = Object.assign(document.createElement("button"), { type: "button", textContent: url }); b.onclick = () => { u.value = url; f.requestSubmit(); }; found.append(b, " "); }
+  };
+  f.onsubmit = async (ev) => {
+    ev.preventDefault();
+    e.textContent = "";
+    const err = await window.hmp.connect(u.value.trim());
+    if (err) e.textContent = err;
+  };
+</script>

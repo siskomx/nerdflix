@@ -1,0 +1,96 @@
+services:
+  server:
+    # Published image (see docs/release.md) or build from this checkout; the web client is baked in, ./web below overrides it for development.
+    image: ${HMP_IMAGE:-nerdflix-server}
+    build: { context: ., dockerfile: server/Dockerfile }
+    environment:
+      TMDB_API_KEY: ${TMDB_API_KEY:-}
+      BACKUP_COPY_DIR: ${BACKUP_COPY_DIR:-}
+      BACKUP_PUT_URL: ${BACKUP_PUT_URL:-}
+      HEARTBEAT_URL: ${HEARTBEAT_URL:-}
+      DIRECT_HOSTNAME: ${DIRECT_HOSTNAME:-}
+      DIRECT_CF_TOKEN: ${DIRECT_CF_TOKEN:-}
+      DIRECT_PORT: ${DIRECT_PORT:-8443}
+      DIRECT_PUBLIC_PORT: ${DIRECT_PUBLIC_PORT:-443}
+      DIRECT_GATEWAY: ${DIRECT_GATEWAY:-}
+      DIRECT_PORTMAP: ${DIRECT_PORTMAP:-}
+      DIRECT_ACME_STAGING: ${DIRECT_ACME_STAGING:-}
+      PANGOLIN_API: ${PANGOLIN_API:-}
+      PANGOLIN_ENDPOINT: ${PANGOLIN_ENDPOINT:-}
+      DB_PATH: /data/library.db
+      DATA_DIR: /data
+      MEDIA_ROOT: /media
+      WEB_DIR: /web
+      # URL a TV on your LAN uses to reach this server (needed for Cast). Leave empty to auto-detect.
+      PUBLIC_URL: ${PUBLIC_URL:-}
+      # auto | off | h264_nvenc | h264_qsv | h264_amf. Each is test-encoded at start; falls back to software.
+      HW_ENCODER: ${HW_ENCODER:-auto}
+      # Where transcode segments go (default: the container /tmp). Point at a bind mount on SSD if the Docker image is small.
+      HLS_DIR: ${HLS_DIR:-}
+    volumes:
+      - db:/data
+      - ./web:/web:ro
+      - ${MEDIA_DIR:?set MEDIA_DIR in .env}:/media:${MEDIA_MODE:-ro}
+    ports:
+      # Localhost only by default; tailnet access goes through the tailscale sidecar.
+      # For Cast set BIND=0.0.0.0 in .env so a TV on your LAN can fetch the stream.
+      - "${BIND:-127.0.0.1}:${PORT:-8080}:8080"
+      # Direct access (docs/direct-access.md): host port 443 by default (if taken, set DIRECT_PUBLIC_PORT). Nothing listens until you turn it on in Settings.
+      - "${DIRECT_BIND:-0.0.0.0}:${DIRECT_PUBLIC_PORT:-443}:${DIRECT_PORT:-8443}"
+    # Remote shares (SMB, SFTP, FTP, WebDAV, S3) are mounted inside the container with rclone, which needs FUSE.
+    cap_add: [SYS_ADMIN]
+    devices: ["/dev/fuse:/dev/fuse"]
+    security_opt: ["apparmor:unconfined"]
+    mem_limit: ${SERVER_MEM:-2g} # a leak gets this container killed and restarted, not the host
+    restart: unless-stopped
+
+  tailscale:
+    image: tailscale/tailscale:stable
+    hostname: nerdflix
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY:-}
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_SERVE_CONFIG: /config/serve.json
+    volumes:
+      - ts:/var/lib/tailscale
+      - ./tailscale:/config:ro
+    cap_add: [NET_ADMIN]
+    devices: ["/dev/net/tun"]
+    restart: unless-stopped
+
+  # Optional public tunnel: `docker compose --profile public up`. Server MUST enforce auth first.
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    profiles: [public]
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARED_TOKEN:-}
+    restart: unless-stopped
+
+  # Optional Pangolin tunnel (site connector; free tier at app.pangolin.net, or your own Pangolin): `docker compose --profile pangolin up -d`. See docs/pangolin.md.
+  pangolin-site:
+    image: fosrl/pangolin-cli
+    profiles: [pangolin]
+    entrypoint: ["/bin/sh", "/pangolin/run.sh"]
+    volumes:
+      - ./pangolin:/pangolin:ro
+      - db:/data:ro
+    environment:
+      PANGOLIN_ENDPOINT: ${PANGOLIN_ENDPOINT:-https://app.pangolin.net}
+      SITE_ID: ${SITE_ID:-}
+      SITE_SECRET: ${SITE_SECRET:-}
+    depends_on: [server]
+    restart: unless-stopped
+
+  # Zero-setup public URL, no Cloudflare account: `docker compose --profile quick up -d`, then `docker compose logs cloudflared-quick`
+  # shows a random https://....trycloudflare.com address (new on every restart). Auth is still required for every API call.
+  cloudflared-quick:
+    image: cloudflare/cloudflared:latest
+    profiles: [quick]
+    command: tunnel --no-autoupdate --url http://server:8080
+    depends_on: [server]
+    restart: unless-stopped
+
+volumes:
+  db:
+  ts:

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Nerdflix">
+  <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff6a4d"/><stop offset="1" stop-color="#c8202f"/></linearGradient></defs>
+  <path d="M8 58V30C8 15 19 5 32 5s24 10 24 25v28z" fill="url(#g)"/>
+  <path d="M15 58V31c0-11 7-19 17-19s17 8 17 19v27" fill="none" stroke="#fff" stroke-opacity=".35" stroke-width="2.5"/>
+  <path d="M26 24v20l17-10z" fill="#fff"/>
+  <rect x="4" y="58" width="56" height="3" rx="1.5" fill="#fff" fill-opacity=".85"/>
+</svg>

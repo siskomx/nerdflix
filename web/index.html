@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Nerdflix</title>
+<link rel="icon" href="logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="app.css">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="theme-color" content="#0d0d0d">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+</head>
+<body>
+<header>
+  <a class="logo" href="#/" aria-label="Nerdflix" title="Nerdflix"><img src="logo.svg" alt="" width="34" height="34"></a>
+  <nav>
+    <a href="#/">Home</a><a href="#/movies">Video</a><a href="#/music">Music</a><a class="sec" href="#/playlists">Playlists</a><a class="sec navp" href="#/books">Books</a><a class="sec" href="#/photos">Library</a><a class="sec" href="#/downloads">Downloads</a><a class="sec navp" href="#/youtube">YouTube</a><a href="#/tv">TV</a><a class="sec" href="#/recordings">Recordings</a>
+    <a class="sec" href="#/settings">Settings</a>
+    <a class="more" href="#/more">More</a>
+  </nav>
+  <input id="search" type="search" placeholder="Search" aria-label="Search">
+</header>
+<main id="view"></main>
+<div id="player"></div>
+<div id="login" hidden></div>
+<div id="toasts" aria-live="polite"></div>
+<script>if (window.HmpAndroid && HmpAndroid.openBrowser) document.querySelector("nav").insertBefore(Object.assign(document.createElement("a"), { className: "sec navp", href: "hmp-browser:", textContent: "Browser" }), document.querySelector("nav a.more")); // phone app 0.5+ only (older builds would crash on the link): opens its built-in browser</script>
+<script src="vendor/hls.min.js"></script>
+<script type="module" src="app.js"></script>
+<script>if ("serviceWorker" in navigator) addEventListener("load", () => { const had = navigator.serviceWorker.controller; navigator.serviceWorker.addEventListener("controllerchange", () => { if (had) location.reload(); }); navigator.serviceWorker.register("sw.js").catch(() => {}); });</script>
+</body>
+</html>

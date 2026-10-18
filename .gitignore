@@ -1,0 +1,11 @@
+node_modules/
+.env
+*.db
+build/
+.gradle/
+data/
+*.db-shm
+*.db-wal
+.localtest/
+desktop/release/
+desktop/dist/

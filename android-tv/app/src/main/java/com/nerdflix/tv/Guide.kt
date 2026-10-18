@@ -1,0 +1,200 @@
+package com.nerdflix.tv
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.ContentScale
+import coil.compose.AsyncImage
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.MediaItem
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import androidx.tv.material3.Button
+import androidx.tv.material3.ExperimentalTvMaterial3Api
+import androidx.tv.material3.Text
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+private val DIM = Color(0xFFAAAAAA)
+
+private class Prog(val title: String, val start: Long, val end: Long, val text: String, val art: String? = null)
+private class Row(val key: String, val label: String, val name: String, val progs: List<Prog>, val tune: () -> Unit) {
+    /** Favourites use the web app's keys (l<id> live, t<id> library) so both clients share one list. */
+    val chId get() = key.substring(1).toIntOrNull()
+    val fav get() = (if (key.startsWith("v")) "l" else "t") + key.substring(1)
+}
+
+private fun clock(ms: Long) = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(ms))
+
+/**
+ * Same shape as the web guide: time chips (Now, +3 h ... Tomorrow), a preview strip on top (programme under focus), a row per channel with what is on and next; OK tunes in.
+ * Menu toggles a favourite (kept per profile on the server); favourites list first. Live channels use negative item ids (see PlayerScreen).
+ */
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+fun TvTab(onPlay: (Item) -> Unit) {
+    var shift by remember { mutableIntStateOf(0) }
+    var recs by remember { mutableStateOf(false) }
+    var q by remember { mutableStateOf("") }
+    var kind by remember { mutableStateOf("All") } // All, Favourites, Live TV, My channels
+    val at = if (shift == 0) null else (System.currentTimeMillis() + shift * 3_600_000L).let { it - it % 1_800_000L }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.padding(horizontal = 48.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(0 to "Now", 3 to "+3 h", 6 to "+6 h", 12 to "+12 h", 24 to "Tomorrow").forEach { (h, l) ->
+                Button(onClick = { shift = h; recs = false }) { Text((if (shift == h && !recs) "✓ " else "") + l, fontSize = 14.sp) }
+            }
+            Button(onClick = { kind = when (kind) { "All" -> "Favourites"; "Favourites" -> "Live TV"; "Live TV" -> "My channels"; else -> "All" }; recs = false }) { Text("Show: $kind", fontSize = 14.sp) }
+            BasicTextField(q, { q = it; recs = false }, Modifier.width(260.dp).background(Color(0xFF222222)).padding(10.dp),
+                textStyle = TextStyle(color = Color.White, fontSize = 16.sp), cursorBrush = SolidColor(Color.White), singleLine = true,
+                decorationBox = { inner -> if (q.isEmpty()) Text("Search channels / shows…", color = DIM, fontSize = 16.sp); inner() })
+            Button(onClick = { recs = true }) { Text((if (recs) "✓ " else "") + "Recordings", fontSize = 14.sp) }
+        }
+        Box(Modifier.weight(1f)) { if (recs) RecordingsList() else GuideBody(shift, at, q.trim().lowercase(), kind, onPlay) }
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun GuideBody(shift: Int, at: Long?, q: String, kind: String, onPlay: (Item) -> Unit) {
+    val scope = rememberCoroutineScope()
+    Load("tv$shift", { Triple(Api.liveGuide(at), runCatching { Api.libraryGuide(at) }.getOrDefault(emptyList()), runCatching { Api.favs() }.getOrDefault(emptyList())) }) { (live, lib, saved) ->
+        val now = at ?: System.currentTimeMillis()
+        val favs = remember { mutableStateListOf<String>().also { it.addAll(saved) } }
+        val rows = remember {
+            (lib.map { c ->
+                val progs = c.slots.mapNotNull { s -> s.item?.let { Prog(it.label, s.start, s.end, it.overview ?: "", it.backdrop ?: it.poster) } }
+                val join = c.now.item.copy(progress = Progress(pos = c.now.offset, duration = c.now.item.duration ?: 0.0, resumable = c.now.offset > 1)) // join the schedule mid-programme
+                Row("l${c.id}", "${c.number}", c.name, progs.ifEmpty { listOf(Prog(c.now.item.label, c.now.start, c.now.end, c.now.item.overview ?: "", c.now.item.backdrop ?: c.now.item.poster)) }) { onPlay(join) }
+            } + live.map { c ->
+                Row("v${c.id}", c.label.ifEmpty { "${c.number}" }, c.name, c.slots.map { Prog(it.title, it.start, it.stop, it.desc) }) { onPlay(c.asItem()) }
+            }).sortedByDescending { it.fav in saved } // sorted once, so a row does not move while it has focus
+        }
+        if (rows.isEmpty()) { Text("No channels yet. Add a live source or build a channel in the web app.", Modifier.padding(48.dp), color = DIM); return@Load }
+        var sel by remember { mutableStateOf(rows.first()) }
+        val shown = rows.filter { r ->
+            (when (kind) { "Favourites" -> r.fav in favs; "Live TV" -> r.key.startsWith("v"); "My channels" -> r.key.startsWith("l"); else -> true }) &&
+                (q.isEmpty() || r.name.lowercase().contains(q) || r.label.lowercase() == q || r.progs.any { it.end > now && it.title.lowercase().contains(q) })
+        }
+        val cur = sel.progs.firstOrNull { it.start <= now && now < it.end }
+        var note by remember { mutableStateOf("") }
+        Column(Modifier.fillMaxSize().onPreviewKeyEvent { e ->
+            if (e.type == KeyEventType.KeyUp && e.key == Key.ProgramRed) {
+                val ch = sel.chId; val p = cur
+                if (!sel.key.startsWith("v") || ch == null || p == null) note = "Recording works on live channels with guide data."
+                else scope.launch { note = runCatching { Api.record(ch, p.title, p.start, p.end); "Scheduled: ${p.title}" }.getOrElse { "Could not schedule (${it.message}; needs an admin profile)" } }
+                true
+            } else if (e.type == KeyEventType.KeyUp && e.key == Key.Menu) {
+                val k = sel.fav
+                if (k in favs) favs.remove(k) else favs.add(k)
+                scope.launch { runCatching { Api.saveFavs(favs.toList()) } }
+                true
+            } else false
+        }) {
+            val ctx = LocalContext.current
+            val pv = remember { ExoPlayer.Builder(ctx).build().also { it.volume = 0f } }
+            var pvOn by remember { mutableStateOf(false) }
+            var pvSid by remember { mutableStateOf<String?>(null) }
+            DisposableEffect(Unit) { onDispose { pv.release(); pvSid?.let { s -> Thread { runCatching { kotlinx.coroutines.runBlocking { Api.stopSession(s) } } }.start() } } }
+            // Live preview follows the channel you rest on (after a pause, so a quick sweep does not churn tuners); muted.
+            LaunchedEffect(sel.key) {
+                val ch = sel.chId
+                if (!sel.key.startsWith("v") || ch == null || at != null) { pv.stop(); pvOn = false; pvSid?.let { s -> pvSid = null; runCatching { Api.stopSession(s) } }; return@LaunchedEffect }
+                delay(1500)
+                runCatching {
+                    val p = Api.livePlayback(ch, pvSid)
+                    pvSid = p.sid
+                    pv.setMediaItem(MediaItem.fromUri(Api.absolute(p.url))); pv.prepare(); pv.playWhenReady = true; pvOn = true
+                }.onFailure { pvOn = false } // all tuners busy: just no preview
+            }
+            // Full-width banner like the web guide: programme art behind a dark fade, text on the left, the muted live preview on the right.
+            Box(Modifier.fillMaxWidth().padding(horizontal = 48.dp, vertical = 8.dp).height(176.dp).background(Color(0xFF1A1A1A))) {
+            cur?.art?.let { AsyncImage(Api.image(it, "w780"), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+            Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color(0xF0101010), Color(0xBB101010), Color(0x55101010)))))
+            Row(Modifier.fillMaxSize().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(cur?.title ?: sel.name, fontSize = 22.sp, maxLines = 1)
+                Text("${sel.label} ${sel.name}" + (cur?.let { " · ${clock(it.start)}–${clock(it.end)} · " + (if (at == null) "on now" else "then") } ?: " · no guide data") + "  ·  Menu: " + (if (sel.fav in favs) "remove favourite" else "favourite"), fontSize = 13.sp, color = DIM, maxLines = 1)
+                if (note.isNotEmpty()) Text(note, fontSize = 14.sp, color = Color(0xFFFFCC80))
+                if (!cur?.text.isNullOrEmpty()) Text(cur!!.text, fontSize = 14.sp, maxLines = 2, color = Color(0xFFCCCCCC), modifier = Modifier.padding(top = 4.dp))
+            }
+            if (pvOn) AndroidView(factory = { c -> PlayerView(c).apply { player = pv; useController = false } }, modifier = Modifier.width(256.dp).height(144.dp))
+            }
+            }
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 48.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (shown.isEmpty()) item { Text("No channel matches.", color = DIM) }
+                items(shown, key = { it.key }) { r ->
+                    val ps = r.progs.filter { it.end > now }.take(2)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text((if (r.fav in favs) "★ " else "") + "${r.label}  ${r.name}", Modifier.width(220.dp), fontSize = 15.sp, maxLines = 1, color = DIM)
+                        if (ps.isEmpty()) Button(onClick = r.tune, modifier = Modifier.weight(1f).onFocusChanged { if (it.isFocused) sel = r }) { Text("Watch live", fontSize = 15.sp) }
+                        ps.forEachIndexed { i, p ->
+                            Button(onClick = r.tune, modifier = Modifier.weight(if (i == 0) 1.4f else 1f).onFocusChanged { if (it.isFocused) sel = r }) {
+                                Text("${clock(p.start)}  ${p.title}", fontSize = 15.sp, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Type with the on-screen keyboard; results follow after a short pause. */
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+fun SearchTab(onPlay: (Item) -> Unit, onShow: (String) -> Unit) {
+    var q by remember { mutableStateOf("") }
+    var found by remember { mutableStateOf(Found()) }
+    var error by remember { mutableStateOf("") }
+    LaunchedEffect(q) {
+        if (q.trim().length < 2) { found = Found(); return@LaunchedEffect }
+        delay(350)
+        try { found = Api.search(q.trim()); error = "" }
+        catch (e: Api.Unauthorized) { Api.onSignedOut?.invoke() }
+        catch (e: Exception) { error = "Search failed (${e.message})." }
+    }
+    Column(Modifier.fillMaxSize()) {
+        BasicTextField(q, { q = it }, Modifier.padding(horizontal = 48.dp, vertical = 8.dp).fillMaxWidth().background(Color(0xFF222222)).padding(14.dp),
+            textStyle = TextStyle(color = Color.White, fontSize = 20.sp), cursorBrush = SolidColor(Color.White), singleLine = true,
+            decorationBox = { inner -> if (q.isEmpty()) Text("Search movies, shows, music…", color = DIM, fontSize = 20.sp); inner() })
+        if (error.isNotEmpty()) Text(error, Modifier.padding(horizontal = 48.dp), color = DIM)
+        val cells = found.shows.map { s -> Cell("s" + s.key, s.title, "show", Api.image(s.poster)) { onShow(s.key) } } +
+            found.items.map { i -> Cell("i${i.id}", i.label, null, if (i.type == "track") i.art?.let { Api.absolute(it) } else Api.image(i.poster), square = i.type == "track") { onPlay(i) } }
+        Grid(cells, if (q.trim().length < 2) "Type at least two letters." else "Nothing found.")
+    }
+}
+
+/** Scheduled and finished recordings (admin profile); OK removes or cancels the entry. Finished videos stay in the library. */
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun RecordingsList() {
+    var rev by remember { mutableIntStateOf(0) }
+    val scope = rememberCoroutineScope()
+    Load(rev, { Api.recordings() }) { list ->
+        if (list.isEmpty()) { Text("No recordings. In the guide, press the red button on a live programme.", Modifier.padding(48.dp), color = DIM); return@Load }
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 48.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(list, key = { it.id }) { r ->
+                Button(onClick = { scope.launch { runCatching { Api.deleteRecording(r.id) }; rev++ } }, modifier = Modifier.fillMaxWidth()) {
+                    Text("${clock(r.start)}  ${r.title}  ·  ${r.channel ?: ""}  ·  ${r.status}${r.error?.let { " ($it)" } ?: ""}   [OK = ${if (r.status == "scheduled" || r.status == "recording") "cancel" else "remove"}]", fontSize = 15.sp, maxLines = 1)
+                }
+            }
+        }
+    }
+}

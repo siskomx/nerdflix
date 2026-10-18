@@ -1,0 +1,5 @@
+# GPU transcoding on Linux (AMD or Intel iGPU, VAAPI). Not in the base file so hosts without /dev/dri still start.
+#   docker compose -f docker-compose.yml -f docker-compose.vaapi.yml up -d
+services:
+  server:
+    devices: ["/dev/dri:/dev/dri"]   # added to the base list (/dev/fuse)

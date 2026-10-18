@@ -1,0 +1,618 @@
+// Persistent player: full overlay or mini bar, direct play / HLS (hls.js), subtitles, audio, quality, skip markers,
+// auto-next, progress saving and Cast (Remote Playback API).
+import { urlFor } from "./offline.js";
+import { api, fmtClock, epLabel, img } from "./api.js";
+import { h, icon, toast } from "./ui.js";
+import { setTrackGain } from "./audiofx.js";
+import { createViz, vizOn, setViz, STYLES, vizStyle, setVizStyle } from "./viz.js";
+import { zapIndexes, channelByNumber, loadGuard } from "./zap.js";
+
+const SAVE_EVERY_MS = 10_000;
+const QUALITIES = [["Auto", 0], ["1080p", 1080], ["720p", 720], ["480p", 480]];
+const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
+
+function deviceCaps() {
+  const v = document.createElement("video");
+  const ok = (t) => !!v.canPlayType(t);
+  const caps = { containers: ["mp4"], video: ["h264"], audio: ["aac", "mp3"] };
+  if (ok('video/webm; codecs="vp9"')) { caps.containers.push("webm"); caps.video.push("vp9", "vp8"); }
+  if (ok('video/mp4; codecs="av01.0.05M.08"')) caps.video.push("av1");
+  if (ok('video/mp4; codecs="hvc1.1.6.L93.B0"')) caps.video.push("hevc");
+  if (ok('audio/webm; codecs="opus"')) caps.audio.push("opus");
+  if (ok("audio/flac")) caps.audio.push("flac");
+  if (ok('audio/mp4; codecs="ac-3"')) caps.audio.push("ac3");
+  if (ok('audio/mp4; codecs="ec-3"')) caps.audio.push("eac3");
+  caps.containers.push("mp3", "flac", "ogg", "aac", "wav");
+  return caps;
+}
+
+export function createPlayer(root) {
+  const S = { item: null, queue: [], qi: 0, pb: null, base: 0, hls: null, maxHeight: 0, subIdx: -1, saveTimer: 0, lastSave: 0, markers: [], mode: "hidden", cast: null, hideTimer: 0, resumeAt: 0, next: null, speed: 1, channel: null, chapters: [], sleep: null };
+  const video = h("video", { playsInline: true, preload: "auto", crossOrigin: "anonymous" });
+  const castVid = h("video", { hidden: true, crossOrigin: "anonymous" });
+  let active = video;
+
+  // ---- DOM ------------------------------------------------------------------
+  const title = h("div", { class: "pl-title" });
+  const sub = h("div", { class: "pl-sub" });
+  const seekBar = h("input", { type: "range", class: "seek", min: 0, max: 1000, value: 0, "aria-label": "Seek" });
+  const cur = h("span", { class: "tm" }, "0:00");
+  const dur = h("span", { class: "tm" }, "0:00");
+  const playBtn = h("button", { class: "ib", title: "Play/Pause (space)", onclick: () => toggle() }, icon("play", 26));
+  const volBtn = h("button", { class: "ib nophone", title: "Mute (m)", onclick: () => { video.muted = !video.muted; syncVol(); } }, icon("vol"));
+  const vol = h("input", { type: "range", class: "vol", min: 0, max: 1, step: 0.05, value: 1, "aria-label": "Volume", oninput: () => { video.volume = +vol.value; video.muted = false; syncVol(); } });
+  const gear = h("button", { class: "ib", title: "Settings", onclick: () => { panel.hidden = !panel.hidden; if (!panel.hidden) renderPanel(); } }, icon("gear"));
+  const startOverBtn = h("button", { class: "ib txt", title: "Play this programme from the start", onclick: () => startOver() }, "Start over");
+  // Favourites are shared with the TV guide (server, per profile): "l<id>" live channel, "t<id>" library channel. "Favs only" makes CH+/CH- and the neighbour chips skip the rest.
+  const favBtn = h("button", { class: "ib txt", title: "Favourite this channel (V)", onclick: () => favToggle() }, "★");
+  const zapBtn = h("button", { class: "ib txt", title: "Zap through favourites only (Z)", onclick: () => zapToggle() }, "Zap: all");
+  const chBtns = h("span", { class: "chbtns", hidden: true },
+    h("button", { class: "ib txt", title: "Previous channel (Page Down)", onclick: () => chStep(-1) }, "CH−"),
+    h("button", { class: "ib txt", title: "Next channel (Page Up)", onclick: () => chStep(1) }, "CH+"),
+    h("button", { class: "ib txt", title: "Last channel (Backspace)", onclick: () => lastCh() }, "Last"),
+    h("button", { class: "ib txt", title: "Channel list (G)", onclick: () => toggleGuide() }, "Guide"),
+    favBtn, zapBtn,
+    startOverBtn);
+  const canCast = "remote" in HTMLMediaElement.prototype;
+  const castBtn = h("button", { class: "ib", title: "Cast to TV", hidden: !canCast, onclick: () => startCast() }, icon("cast"));
+  // Hands what is playing to another paired device (e.g. the TV app, which polls for it) and stops here.
+  const tvBtn = h("button", { class: "ib txt", title: "Continue on another device", onclick: async () => {
+    const it = S.item; if (!it || it.type === "live") return;
+    const ds = await api("/api/devices").catch(() => []);
+    const d = ds.length === 1 ? ds[0] : ds[Number(prompt("Send to which device?\n" + ds.map((x, i) => `${i + 1}. ${x.name}`).join("\n"), "1")) - 1];
+    if (!d) return toast("No device chosen");
+    await api("/api/handoff", { method: "POST", body: { deviceId: d.id, itemId: it.id, pos: pos() } });
+    toast("Sent to " + d.name); active.pause();
+  } }, "TV");
+  const skipBtn = h("button", { class: "btn primary skip", hidden: true });
+  const nextCard = h("div", { class: "nextcard", hidden: true });
+  const spinner = h("div", { class: "spin", hidden: true });
+  const errBox = h("div", { class: "perr", hidden: true });
+  const panel = h("div", { class: "spanel", hidden: true });
+  const toolbar = h("div", { class: "pl-top" },
+    h("button", { class: "ib", title: "Minimise (Esc)", onclick: () => setMode("mini") }, icon("expand")),
+    h("div", { class: "pl-ttl" }, title, sub),
+    h("button", { class: "ib", title: "Close", onclick: () => close() }, icon("close")));
+  const tip = h("div", { class: "seektip", hidden: true }, h("div", { class: "tpimg" }), h("span"));
+  const bar = h("div", { class: "pl-bar" }, tip, seekBar,
+    h("div", { class: "pl-row" }, playBtn,
+      h("button", { class: "ib", title: "Back 10s (←)", onclick: () => seekTo(pos() - 10) }, icon("back10")),
+      h("button", { class: "ib", title: "Forward 10s (→)", onclick: () => seekTo(pos() + 10) }, icon("fwd10")),
+      volBtn, vol, h("span", { class: "tms" }, cur, " / ", dur), chBtns, h("span", { class: "grow" }),
+      castBtn, tvBtn, h("button", { class: "ib nophone", title: "Picture in picture", onclick: () => (document.pictureInPictureElement ? document.exitPictureInPicture() : video.requestPictureInPicture?.().catch(() => {})) }, icon("pip")),
+      gear, h("button", { class: "ib", title: "Fullscreen (f)", onclick: () => toggleFull() }, icon("full"))));
+  const miniBar = h("div", { class: "mini-bar" },
+    h("button", { class: "ib", onclick: (e) => { e.stopPropagation(); toggle(); } }, icon("play")),
+    h("div", { class: "mini-t" }), h("button", { class: "ib", onclick: (e) => { e.stopPropagation(); close(); } }, icon("close")),
+    h("div", { class: "mini-prog" }, h("i")));
+  const recs = h("div", { class: "recs", hidden: true });
+  const chStrip = h("div", { class: "chstrip", hidden: true });
+  const chNum = h("div", { class: "chnum", hidden: true });
+  const chInfo = h("div", { class: "chinfo", "aria-live": "polite" });
+  const gde = h("div", { class: "miniguide", hidden: true });
+  const lyr = h("div", { class: "lyrics", hidden: true });
+  const viz = createViz(video, () => S.mode === "full" && root.classList.contains("audio") && vizOn() && !video.paused);
+  video.addEventListener("play", viz.poke);
+  root.append(video, castVid, viz.canvas, lyr, toolbar, bar, chStrip, chNum, chInfo, gde, skipBtn, nextCard, spinner, errBox, panel, recs, miniBar);
+  root.classList.add("player");
+  root.hidden = true;
+
+  const miniTitle = miniBar.querySelector(".mini-t");
+  const miniPlay = miniBar.querySelector("button"), miniProg = miniBar.querySelector(".mini-prog i");
+  const setPlayIcon = (playing) => { for (const [b, s] of [[playBtn, 26], [miniPlay, 20]]) b.replaceChildren(icon(playing ? "pause" : "play", s)); };
+  const syncVol = () => volBtn.replaceChildren(icon(video.muted || video.volume === 0 ? "mute" : "vol"));
+
+  function setMode(m) {
+    S.mode = m;
+    root.hidden = m === "hidden";
+    root.classList.toggle("mini", m === "mini");
+    document.body.classList.toggle("playing", m === "full");
+    if (m !== "full") { panel.hidden = true; gde.hidden = true; }
+    if (m !== "full") hideRecs();
+    viz.poke();
+  }
+  root.addEventListener("click", (e) => { if (S.mode === "mini" && !e.target.closest("button")) setMode("full"); else if (S.mode === "full" && e.target === video) { if (S.tapWake) S.tapWake = false; else toggle(); } }); // first touch only reveals the controls
+  root.addEventListener("dblclick", (e) => { // phone: double-tap the left/right half to jump 10 s; desktop: double-click for fullscreen
+    if (S.mode !== "full" || e.target !== video) return;
+    if (matchMedia("(hover: none)").matches) seekTo(pos() + (e.offsetX < video.clientWidth / 2 ? -10 : 10)); else toggleFull();
+  });
+  root.addEventListener("mousemove", wake);
+  root.addEventListener("touchstart", () => { S.tapWake = !root.classList.contains("awake"); wake(); }, { passive: true });
+  function wake() { root.classList.add("awake"); clearTimeout(S.hideTimer); S.hideTimer = setTimeout(() => { if (!active.paused && panel.hidden) root.classList.remove("awake"); }, 3000); }
+
+  // Touch: swipe down on the full player to minimise it (keep browsing), swipe sideways on the mini player to dismiss it.
+  let sw = null;
+  root.addEventListener("touchstart", (e) => { sw = e.touches.length === 1 && !e.target.closest("input,button,.recs,.spanel") ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null; }, { passive: true });
+  root.addEventListener("touchend", (e) => {
+    if (!sw) return;
+    const dx = e.changedTouches[0].clientX - sw.x, dy = e.changedTouches[0].clientY - sw.y; sw = null;
+    if (S.mode === "full" && dy > 90 && Math.abs(dx) < dy / 2) setMode("mini");
+    else if (S.mode === "mini" && Math.abs(dx) > 80 && Math.abs(dy) < Math.abs(dx) / 2) close();
+  }, { passive: true });
+
+  // YouTube-style: pause a film or episode for a moment (or finish one with nothing queued) and "More like this" appears over the picture.
+  let recTimer = 0;
+  function hideRecs() { clearTimeout(recTimer); recs.hidden = true; }
+  function showRecs() {
+    if (S.mode !== "full" || S.channel || !S.item || S.item.type === "track" || !S.similar?.length) return;
+    recs.replaceChildren(h("div", { class: "recs-h" }, "More like this"),
+      h("div", { class: "recs-row" }, S.similar.slice(0, 12).map((s) => h("button", { class: "rec", onclick: () => start(s, { fresh: true }) },
+        s.poster ? h("img", { src: img(s.poster, "w342"), alt: "", loading: "lazy" }) : h("span", { class: "rec-n" }, s.title.slice(0, 1)),
+        h("span", null, s.title), s.year ? h("small", null, s.year) : null))));
+    recs.hidden = false;
+  }
+
+  // ---- position / seeking ----------------------------------------------------
+  const total = () => (S.channel?.live ? 0 : S.pb?.duration || active.duration || 0);
+  const pos = () => { const p = S.base + (active.currentTime || 0), d = total(); return d ? Math.min(p, d) : p; }; // HLS timestamps can run a hair past the probed duration
+
+  function toggle() { if (active.paused) active.play().catch(() => {}); else active.pause(); }
+
+  function seekTo(t) {
+    if (!S.pb || S.channel?.live) return;
+    t = Math.max(0, Math.min(t, Math.max(0, total() - 1)));
+    const rel = t - S.base;
+    if (S.pb.mode === "direct") { video.currentTime = t; return; }
+    if (S.cast) { restartAt(t); return; }
+    const end = active.seekable.length ? active.seekable.end(active.seekable.length - 1) : 0;
+    if (rel >= 0 && rel <= end - 2) active.currentTime = rel; // inside the part ffmpeg already produced
+    else restartAt(t); // new HLS session starting at t
+  }
+
+  // ---- loading a title ---------------------------------------------------------
+  async function load(start, opts = {}) {
+    const it = S.item;
+    spinner.hidden = false; errBox.hidden = true;
+    const old = S.pb?.sid;
+    teardownMedia();
+    // A newer load (quick channel zaps, a seek during a slow tune) wins: the older answer is dropped and its session stopped so it cannot hold a tuner.
+    const guard = loadGuard(S, (p) => { if (p?.sid) api(`/api/hls/${p.sid}`, { method: "DELETE", keepalive: true }).catch(() => {}); });
+    const stale = guard.stale;
+    try {
+      if (S.channel?.live) {
+        // SAP / extra audio and picture subtitles: the server lists the stream's tracks; picking one restarts the tuner with it
+        const pb = await api(`/api/live/channels/${S.channel.id}/playback`, { method: "POST", body: { replace: old, audio: opts.audioIndex ?? S.audioIndex, sub: S.burn } });
+        if (stale(pb)) return;
+        setTrackGain(video, null); // no loudness data for live, but a previous track's gain must not carry over
+        const lab = (t, i, what) => (t.lang ? t.lang.toUpperCase() : what + " " + (i + 1)) + " · " + t.codec;
+        S.pb = { ...pb, subtitles: [], audio: (pb.audioTracks || []).map((t, i) => ({ index: t.index, label: lab(t, i, "Audio") })), bitmapSubtitles: (pb.subTracks || []).map((t, i) => ({ index: t.index, label: lab(t, i, "Subtitle") })), plan: { reasons: ["live"] } }; S.base = 0; S.audioIndex = pb.audioSel ?? undefined;
+        attach(S.pb, 0); dur.textContent = ""; return;
+      }
+      if (it.offline) { // saved file: no server round trip, no transcode
+        if (S.blob) URL.revokeObjectURL(S.blob);
+        S.blob = await urlFor(it.id);
+        if (!guard.current()) return;
+        setTrackGain(video, null);
+        S.pb = { mode: "direct", url: S.blob, subtitles: [], audio: [], bitmapSubtitles: [], plan: { reasons: [] }, gain: null }; S.base = 0; S.audioIndex = undefined;
+        attach(S.pb, start); return;
+      }
+      const pb = await api(`/api/media/${it.id}/playback`, { method: "POST", body: { caps: deviceCaps(), start, maxHeight: S.maxHeight || undefined, audioIndex: opts.audioIndex ?? S.audioIndex, cast: !!opts.cast, castBase: opts.cast && location.protocol === "https:" ? location.origin : undefined, burnSub: S.burn, replace: old } });
+      if (stale(pb)) return;
+      S.pb = pb; setTrackGain(video, pb.gain ?? null); S.base = pb.mode === "hls" ? pb.start : 0; S.audioIndex = pb.audioIndex;
+      if (S.subIdx === undefined) S.subIdx = pb.subtitleIndex ?? -1; // server suggestion from the language settings, until the viewer picks
+      attach(pb, start);
+    } catch (e) { showError(e.message); }
+  }
+  const restartAt = (t, opts) => { const was = !active.paused; S.wasPlaying = was; return load(t, opts); };
+
+  function attach(pb, start) {
+    const el = S.cast ? castVid : video;
+    active = el;
+    el.querySelectorAll("track").forEach((t) => t.remove());
+    if (pb.mode === "hls") {
+      if (!S.cast && window.Hls?.isSupported()) {
+        S.hls = new window.Hls({ enableWorker: true, maxBufferLength: 30, manifestLoadingMaxRetry: 6 });
+        S.hls.on(window.Hls.Events.ERROR, (_, d) => { if (!d.fatal) return;
+          const h = S.hls; S.recover = (S.recover || 0) + 1;
+          if (S.recover <= 3 && d.type === window.Hls.ErrorTypes.NETWORK_ERROR) h.startLoad(); // a hiccup or a segment not written yet: try again
+          else if (S.recover <= 3 && d.type === window.Hls.ErrorTypes.MEDIA_ERROR) h.recoverMediaError();
+          else showError(`Playback failed (${d.type}: ${d.details})`);
+        });
+        S.recover = 0;
+        S.hls.loadSource(pb.url); S.hls.attachMedia(el);
+      } else el.src = pb.url; // Safari / cast receivers play HLS natively
+    } else el.src = pb.url;
+    if (!S.cast) for (const s of pb.subtitles) {
+      // Cues are in media time; an HLS session starting at `base` has a video clock that starts at 0, so shift them.
+      const t = h("track", { kind: "subtitles", label: s.label, srclang: s.lang || "und", src: s.url, dataset: { idx: s.index } });
+      const base = S.base;
+      if (base) t.addEventListener("load", () => { for (const c of t.track.cues || []) { c.startTime -= base; c.endTime -= base; } }, { once: true });
+      el.append(t);
+      t.track.mode = "hidden"; // forces the cues to load now so the shift above runs
+    }
+    el.playbackRate = S.speed;
+    const go = () => {
+      spinner.hidden = true;
+      if (pb.mode === "direct" && start > 1) el.currentTime = start;
+      applySub();
+      if (S.wasPlaying !== false) el.play().catch(() => {});
+      S.wasPlaying = undefined;
+    };
+    el.addEventListener("loadedmetadata", go, { once: true });
+    dur.textContent = fmtClock(pb.duration);
+  }
+
+  function teardownMedia() {
+    S.hls?.destroy(); S.hls = null;
+    for (const v of [video, castVid]) { v.removeAttribute("src"); v.load(); }
+  }
+
+  function showError(msg) {
+    spinner.hidden = true; errBox.hidden = false;
+    errBox.replaceChildren(h("strong", null, "Can't play this right now."), h("p", null, S.channel?.live ? "The channel did not start. All tuners or connections may be in use, or the signal is down." : "Check that the file is reachable and try again."),
+      h("details", null, h("summary", null, "Technical details"), h("code", null, msg)),
+      h("button", { class: "btn", onclick: () => load(pos()) }, "Retry"));
+  }
+
+  // ---- subtitles ----------------------------------------------------------------
+  function applySub() {
+    for (const t of video.textTracks) t.mode = "disabled";
+    if (S.subIdx < 0) return;
+    const el = [...video.querySelectorAll("track")].find((e) => +e.dataset.idx === S.subIdx);
+    if (el?.track) el.track.mode = "showing";
+  }
+
+  // Burned-in (image) subtitles are part of the transcode; picking anything else drops them.
+  const unburn = () => { if (S.burn != null) { S.burn = undefined; restartAt(pos()); } };
+
+  // Remember the last subtitle pick for the "learn from what I pick" mode (language code, or "off").
+  const learnSub = (lang) => { const l = lang === "off" ? "off" : (lang || "").slice(0, 3); if (l) api("/api/settings", { method: "PUT", body: { subLearned: l } }).catch(() => {}); };
+
+  // ---- sleep timer: pauses after N minutes, or at the end of the current chapter (-1) ----
+  const fmtT = (t) => { t = Math.floor(t); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`; };
+  function setSleep(min) {
+    clearTimeout(S.sleepT); S.sleepT = 0; S.sleep = null;
+    if (!min) return;
+    S.sleep = { min };
+    const stop = () => { active.pause(); S.sleep = null; toast("Sleep timer: paused"); };
+    if (min > 0) S.sleepT = setTimeout(stop, min * 60_000);
+    else { // ponytail: polls once a second; fine for one timer
+      const end = S.chapters.find((c) => pos() >= c.start && pos() < c.end)?.end;
+      const iv = setInterval(() => { if (!S.sleep || S.sleep.min !== -1) return clearInterval(iv); if (end == null || pos() >= end - 0.5) { clearInterval(iv); stop(); } }, 1000);
+    }
+  }
+
+  // ---- settings panel --------------------------------------------------------------
+  let tab = "main";
+  function renderPanel() {
+    const pb = S.pb;
+    const row = (label, value, to) => h("button", { class: "mi", onclick: () => { tab = to; renderPanel(); } }, label, h("span", { class: "grow" }), h("small", null, value));
+    const opt = (label, on, fn) => h("button", { class: "mi" + (on ? " on" : ""), onclick: () => { fn(); tab = "main"; renderPanel(); } }, on ? icon("check", 14) : h("span", { class: "sp" }), label);
+    const back = h("button", { class: "mi back", onclick: () => { tab = "main"; renderPanel(); } }, "‹ Back");
+    let kids;
+    if (tab === "quality") kids = [back, ...QUALITIES.map(([l, v]) => opt(l, S.maxHeight === v, () => { S.maxHeight = v; restartAt(pos()); }))];
+    else if (tab === "subs") kids = [back, opt("Off", S.subIdx < 0 && S.burn == null, () => { S.subIdx = -1; applySub(); learnSub("off"); unburn(); }), ...(pb?.subtitles || []).map((s) => opt(s.label, S.subIdx === s.index, () => { S.subIdx = s.index; applySub(); learnSub(s.lang); unburn(); })),
+      ...(pb?.bitmapSubtitles || []).map((s) => opt(s.label + " (image, burned in)", S.burn === s.index, () => { S.subIdx = -1; applySub(); S.burn = s.index; restartAt(pos()); }))];
+    else if (tab === "audio") kids = [back, ...(pb?.audio || []).map((a) => opt(a.label, S.audioIndex === a.index, () => { S.audioIndex = a.index; restartAt(pos(), { audioIndex: a.index }); }))];
+    else if (tab === "chapters") kids = [back, ...S.chapters.map((c) => opt(c.title || fmtT(c.start), pos() >= c.start && pos() < c.end, () => seekTo(c.start)))];
+    else if (tab === "sleep") kids = [back, opt("Off", !S.sleep, () => setSleep(0)), ...[15, 30, 45, 60].map((m) => opt(m + " min", S.sleep?.min === m, () => setSleep(m))), S.chapters.length ? opt("End of chapter", S.sleep?.min === -1, () => setSleep(-1)) : null];
+    else if (tab === "viz") kids = [back, opt("Off", !vizOn(), () => setViz(false)), ...STYLES.map((n) => opt(n[0].toUpperCase() + n.slice(1), vizOn() && vizStyle() === n, () => { setViz(true); setVizStyle(n); viz.poke(); }))];
+    else if (tab === "speed") kids = [back, ...SPEEDS.map((v) => opt(v === 1 ? "Normal" : v + "×", S.speed === v, () => { S.speed = v; active.playbackRate = v; }))];
+    else kids = [row("Quality", S.maxHeight ? S.maxHeight + "p" : pb?.mode === "direct" ? "Original" : "Auto", "quality"),
+      row("Subtitles", S.subIdx < 0 ? "Off" : pb?.subtitles.find((s) => s.index === S.subIdx)?.label ?? "", "subs"),
+      (pb?.audio.length ?? 0) > 1 ? row("Audio", pb.audio.find((a) => a.index === S.audioIndex)?.label ?? "", "audio") : null,
+      S.chapters.length ? row("Chapters", S.chapters.find((c) => pos() >= c.start && pos() < c.end)?.title ?? "", "chapters") : null,
+      S.item?.type === "track" ? row("Sleep timer", S.sleep ? (S.sleep.min < 0 ? "End of chapter" : S.sleep.min + " min") : "Off", "sleep") : null,
+      root.classList.contains("audio") ? row("Visualiser", vizOn() ? vizStyle()[0].toUpperCase() + vizStyle().slice(1) : "Off", "viz") : null,
+      row("Speed", S.speed === 1 ? "Normal" : S.speed + "×", "speed"),
+      pb ? h("p", { class: "note" }, pb.mode === "direct" ? "Direct play" : `Transcoding: ${pb.plan.reasons.join(", ") || "compat"}${pb.encoder ? " · " + pb.encoder : ""}`) : null];
+    panel.replaceChildren(...kids.filter(Boolean));
+  }
+
+  // ---- skip intro / credits / auto-next ------------------------------------------------
+  let nextTimer = 0;
+  const upNext = () => (S.channel ? null : S.queue[S.qi + 1] || S.next); // next in the queue, else the next episode of the show
+  // Lyrics for tracks: synced lines highlight in a block above the controls (click a line to seek); unsynced text just scrolls as plain lines.
+  let lyrIdx = -2;
+  function showLyric(t) {
+    const L = S.lyrics;
+    if (!L?.lines.length) { lyr.hidden = true; return; }
+    lyr.hidden = false;
+    if (!L.synced) { if (lyrIdx !== -1) { lyrIdx = -1; lyr.replaceChildren(...L.lines.map((l) => h("p", null, l.text))); } return; }
+    let i = -1; while (i + 1 < L.lines.length && L.lines[i + 1].t <= t + 0.2) i++;
+    if (i === lyrIdx) return;
+    lyrIdx = i;
+    const at = (k) => L.lines[k]?.text ?? "";
+    lyr.replaceChildren(h("p", { class: "dim" }, at(i - 1)), h("p", { class: "cur", onclick: () => seekTo(L.lines[i]?.t ?? 0) }, at(i) || "♪"), h("p", { class: "dim" }, at(i + 1)));
+  }
+  const autoSkip = () => { try { return !!JSON.parse(localStorage.getItem("hmp_display") || "{}").autoskip; } catch { return false; } };
+  function tick() {
+    if (S.channel?.live) { cur.textContent = "● LIVE"; miniTitle.textContent = S.item.title + " · LIVE"; return; }
+    const t = pos();
+    miniProg.style.width = total() ? Math.min(100, (t / total()) * 100) + "%" : "0";
+    const m = S.markers.find((x) => t >= x.start && t < x.end - 1);
+    if (m && !S.cast) {
+      skipBtn.hidden = false;
+      skipBtn.textContent = m.kind === "intro" ? "Skip intro" : "Skip credits";
+      skipBtn.onclick = () => (m.kind === "credits" && upNext() ? playNext() : seekTo(m.end));
+      if (!m.auto && autoSkip()) { m.auto = true; skipBtn.onclick(); } // Settings > Display > auto-skip: once per marker, so seeking back is not fought
+    } else skipBtn.hidden = true;
+    showLyric(t);
+    seekBar.value = total() ? Math.round((t / total()) * 1000) : 0;
+    cur.textContent = fmtClock(t);
+    miniTitle.textContent = `${S.item?.title ?? ""} · ${fmtClock(t)}`;
+    const left = total() - t;
+    if (upNext() && left > 0 && left <= 15 && !active.paused && nextCard.hidden) showNextCard();
+    if (left > 15 && !nextCard.hidden) { nextCard.hidden = true; clearTimeout(nextTimer); }
+    if (Date.now() - S.lastSave > SAVE_EVERY_MS) saveProgress();
+  }
+  function showNextCard() {
+    const n = upNext();
+    nextCard.hidden = false;
+    let s = 8;
+    const label = h("small", null), fill = h("i");
+    const art = n.backdrop || n.poster;
+    const upd = () => { label.textContent = `Up next in ${s}s`; fill.style.width = ((8 - s) / 8) * 100 + "%"; };
+    upd();
+    nextCard.replaceChildren(art ? h("img", { src: img(art, "w342"), alt: "" }) : null,
+      h("div", { class: "nx" }, label, h("strong", null, n.title + (n.season != null ? " · " + epLabel(n) : "")),
+        h("div", { class: "nbtn" }, h("button", { class: "btn primary", onclick: () => playNext() }, "Play now"), h("button", { class: "btn", onclick: () => { clearInterval(nextTimer); nextCard.hidden = true; S.next = null; S.queue = []; } }, "Cancel"))),
+      h("div", { class: "nbar" }, fill));
+    clearInterval(nextTimer);
+    nextTimer = setInterval(() => { if (--s <= 0) playNext(); else upd(); }, 1000);
+  }
+  async function playNext() {
+    clearInterval(nextTimer); nextCard.hidden = true;
+    if (S.qi + 1 < S.queue.length) return start(S.queue[S.qi + 1], { queue: S.queue, index: S.qi + 1, fresh: true });
+    if (S.next) return start(S.next, { fresh: true });
+  }
+
+  // ---- scrobbling: count real listening time (seeks do not add), report once the track has played long enough ----
+  let scrob = null;
+  function countListen() {
+    if (!scrob || scrob.sent || S.item?.type !== "track" || active.paused) { if (scrob) scrob.last = null; return; }
+    const t = active.currentTime, d = total();
+    if (scrob.last != null && t - scrob.last > 0 && t - scrob.last < 2) scrob.played += t - scrob.last;
+    scrob.last = t;
+    if (d >= 30 && scrob.played >= Math.min(240, d / 2)) {
+      scrob.sent = true; // same rule as the server; it checks again before submitting
+      api("/api/scrobble", { method: "POST", body: { id: S.item.id, startedAt: scrob.startedAt, playedSec: scrob.played } }).catch(() => {});
+    }
+  }
+
+  // ---- progress ---------------------------------------------------------------------------
+  function saveProgress(final) {
+    S.lastSave = Date.now();
+    const d = total();
+    if (!S.item || S.channel || !d || (pos() < 1 && !final)) return; // channel viewing is not watch history
+    api(`/api/media/${S.item.id}/progress`, { method: "PUT", body: { pos: Math.min(pos(), d), duration: d }, keepalive: true }).catch(() => {});
+  }
+
+  // ---- video events -----------------------------------------------------------------------
+  for (const v of [video, castVid]) {
+    v.addEventListener("timeupdate", () => { if (v === active) { tick(); countListen(); } });
+    v.addEventListener("play", () => { if (v === active) { setPlayIcon(true); hideRecs(); } });
+    v.addEventListener("pause", () => { if (v === active) { setPlayIcon(false); root.classList.add("awake"); saveProgress(); clearTimeout(recTimer); if (!v.ended) recTimer = setTimeout(() => v.paused && showRecs(), 1500); } });
+    v.addEventListener("waiting", () => v === active && (spinner.hidden = false));
+    v.addEventListener("playing", () => (spinner.hidden = true));
+    // Phone app: tell the native shell when something is playing so it can keep the app alive in the background.
+    for (const ev of ["play", "pause", "ended"]) v.addEventListener(ev, () => { if (v === active) try { window.HmpAndroid?.playing(!v.paused && !v.ended); } catch { /* not the phone app */ } });
+    v.addEventListener("ended", () => { if (v !== active) return; if (S.channel?.live) return load(0); if (S.channel) return tune(S.channel.id, S.channel.ids); saveProgress(true); if (upNext()) playNext(); else { setPlayIcon(false); showRecs(); } });
+  }
+  // seek-bar preview: hover/drag shows the sprite-sheet frame for that time (server builds the sheet on first ask; no sheet = time only)
+  const showTip = (e) => {
+    const r = seekBar.getBoundingClientRect(), f = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), t = f * total(), tp = S.trick;
+    tip.hidden = !total(); if (tip.hidden) return;
+    tip.lastChild.textContent = fmtClock(t);
+    const img = tip.firstChild; img.hidden = !tp;
+    if (tp) {
+      const i = Math.min(tp.count - 1, Math.floor(t / tp.interval));
+      Object.assign(img.style, { width: tp.w + "px", height: tp.h + "px", backgroundImage: `url(${tp.url})`, backgroundPosition: `-${(i % tp.cols) * tp.w}px -${Math.floor(i / tp.cols) * tp.h}px` });
+    }
+    const half = tip.offsetWidth / 2, bx = bar.getBoundingClientRect().left;
+    tip.style.left = Math.min(bar.clientWidth - half, Math.max(half, e.clientX - bx)) + "px";
+  };
+  seekBar.addEventListener("pointermove", showTip);
+  seekBar.addEventListener("pointerleave", () => { tip.hidden = true; });
+  const loadTrick = async (item, tries = 0) => {
+    try {
+      const t = await api(`/api/media/${item.id}/trickplay`);
+      if (S.item?.id !== item.id) return;
+      if (t.status === "ready") S.trick = t; else if (t.status === "pending" && tries < 60) setTimeout(() => loadTrick(item, tries + 1), 5000);
+    } catch {}
+  };
+  seekBar.addEventListener("input", () => { cur.textContent = fmtClock((seekBar.value / 1000) * total()); });
+  seekBar.addEventListener("change", () => seekTo((seekBar.value / 1000) * total()));
+  video.addEventListener("volumechange", syncVol);
+  window.addEventListener("pagehide", () => { saveProgress(); const sid = S.pb?.sid; if (sid && S.item) api(`/api/hls/${sid}`, { method: "DELETE", keepalive: true }).catch(() => {}); }); // frees the tuner/transcode when the tab closes
+  document.addEventListener("keydown", (e) => {
+    if (S.mode !== "full" || /input|textarea|select/i.test(e.target.tagName) && e.target.type !== "range") return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return; // browser shortcuts (Ctrl+L, Alt+Left, Ctrl+F) stay the browser's
+    const k = e.key;
+    if (k === " " || k === "k") toggle(); else if (k === "ArrowLeft") seekTo(pos() - 10); else if (k === "ArrowRight") seekTo(pos() + 10);
+    else if (S.channel && (k === "PageUp" || k === "PageDown")) chStep(k === "PageUp" ? 1 : -1);
+    else if (S.channel && (k === "Backspace" || k === "l")) lastCh(); else if (S.channel && (k === "i" || k === "I")) showInfo(); else if (S.channel && (k === "g" || k === "G")) toggleGuide(); else if (S.channel && (k === "v" || k === "V")) favToggle(); else if (S.channel && (k === "z" || k === "Z")) zapToggle();
+    else if (S.channel && /^\d$/.test(k)) numKey(k); else if (S.channel && nbuf && k === "Enter") numDone();
+    else if (k === "f") toggleFull(); else if (k === "m") { video.muted = !video.muted; } else if (k === "Escape" && !document.fullscreenElement) setMode("mini");
+    else return;
+    e.preventDefault(); wake();
+  });
+  // OS media keys, lock-screen and the desktop shell's keys all arrive through the Media Session API.
+  if ("mediaSession" in navigator) {
+    const ms = navigator.mediaSession, on = (a, f) => { try { ms.setActionHandler(a, f); } catch { /* action not supported */ } };
+    on("play", () => active.play().catch(() => {})); on("pause", () => active.pause());
+    on("nexttrack", () => playNext());
+    on("seekbackward", (d) => !S.channel?.live && seekTo(Math.max(0, pos() - (d.seekOffset || 10))));
+    on("seekforward", (d) => !S.channel?.live && seekTo(pos() + (d.seekOffset || 10)));
+    on("seekto", (d) => !S.channel?.live && seekTo(d.seekTime));
+    on("previoustrack", () => (S.qi > 0 ? start(S.queue[S.qi - 1], { queue: S.queue, index: S.qi - 1, fresh: true }) : seekTo(0)));
+  }
+  const toggleFull = () => (document.fullscreenElement ? document.exitFullscreen() : root.requestFullscreen?.());
+  // Phones: a film in fullscreen turns the screen to landscape (where the browser allows it); leaving fullscreen frees it again.
+  document.addEventListener("fullscreenchange", () => {
+    if (!matchMedia("(hover: none)").matches) return;
+    if (document.fullscreenElement) { if (S.item?.type !== "track") screen.orientation?.lock?.("landscape").catch(() => {}); } else screen.orientation?.unlock?.();
+  });
+
+  // ---- cast ------------------------------------------------------------------------------------
+  // Chrome only opens the device picker while the tap that asked for it is still "fresh" (~5 s), and the cast stream has to be requested first.
+  // So the first tap prepares the stream; if the picker is refused, the stream stays ready and a second tap opens it at once.
+  async function startCast() {
+    if (!S.item) return;
+    const prompt = () => castVid.remote.prompt();
+    try {
+      if (S.cast && castVid.src) { await prompt(); return; } // stream already prepared by the previous tap
+      const at = pos();
+      S.cast = true;
+      S.wasPlaying = !active.paused;
+      video.pause();
+      castVid.remote.addEventListener("connect", () => toast("Casting"), { once: true });
+      castVid.remote.addEventListener("disconnect", () => endCast(), { once: true });
+      await load(at, { cast: true });
+      await prompt();
+    } catch (e) {
+      if (S.cast && castVid.src && e?.name === "NotAllowedError") { toast("Cast is ready: tap the cast button again"); return; }
+      S.cast = false; active = video;
+      toast(e?.name === "NotSupportedError" || e?.name === "InvalidStateError" ? "This browser cannot cast this video. Use Chrome on Android or desktop, on the same network as the TV." : "Cast failed: " + (e?.message || e));
+      await load(pos());
+    }
+  }
+  async function endCast() {
+    const at = pos();
+    S.cast = false; castVid.pause(); active = video;
+    S.wasPlaying = false;
+    await load(at);
+  }
+
+  // ---- public ------------------------------------------------------------------------------------
+  async function start(item, { queue = [], index = 0, fresh = false, from, channel = null } = {}) {
+    if (S.item) saveProgress(true);
+    clearInterval(nextTimer); nextCard.hidden = true; hideRecs(); S.similar = [];
+    if (channel && S.channel && channel !== S.channel) channel.prev = S.channel.id !== channel.id ? S.channel.id : S.channel.prev; // remembered for the Last button
+    S.channel = channel; chBtns.hidden = !channel; if (channel && !S.favs && !S.favsLoading) { S.favsLoading = true; api("/api/tv/favs").then((f) => { S.favs = new Set(f); syncFav(); }).catch(() => { S.favsLoading = false; }); } drawStrip(); showInfo(); syncFav(); startOverBtn.hidden = !!channel?.live; castBtn.hidden = !canCast || !!channel?.live; seekBar.disabled = !!channel?.live; S.item = item; S.queue = queue; S.qi = index; S.subIdx = undefined; S.burn = undefined; S.audioIndex = undefined; S.next = null; S.markers = []; S.cast = false; active = video;
+    scrob = { startedAt: Date.now(), played: 0, last: null, sent: false };
+    title.textContent = item.title;
+    sub.textContent = channel ? channel.label : item.type === "episode" ? epLabel(item) : item.type === "track" ? [item.artist, item.album].filter(Boolean).join(" — ") : item.year ?? "";
+    root.classList.toggle("audio", item.type === "track" || !!channel?.radio); viz.poke();
+    root.style.setProperty("--bd", item.backdrop || item.poster ? `url(/api/img/w780/${(item.backdrop || item.poster).replace(/^\//, "")})` : "none");
+    setMode("full"); wake();
+    if ("mediaSession" in navigator && window.MediaMetadata) {
+      const art = item.poster || item.backdrop;
+      navigator.mediaSession.metadata = new MediaMetadata({ title: item.title, artist: item.artist || "", album: item.album || "", artwork: art ? [{ src: `/api/img/w780/${art.replace(/^\//, "")}` }] : [] });
+    }
+    S.wasPlaying = true;
+    setSleep(0); S.chapters = []; S.trick = null; S.lyrics = null; lyrIdx = -2; lyr.hidden = true;
+    if (item.type === "track") api(`/api/media/${item.id}/lyrics`).then((l) => { if (S.item?.id === item.id) S.lyrics = l; }).catch(() => {});
+    if (item.type !== "track" && !channel) loadTrick(item);
+    if (item.type === "track") api(`/api/media/${item.id}/chapters`).then((c) => { if (S.item?.id === item.id) S.chapters = c; }).catch(() => {});
+    if (!channel?.live) api(`/api/media/${item.id}`).then((d) => { if (S.item?.id === item.id) S.markers = d.markers; S.similar = d.similar ?? []; }).catch(() => {});
+    if (item.type === "episode" && !queue.length) api(`/api/media/${item.id}/next`).then((n) => { if (S.item?.id === item.id) S.next = n; }).catch(() => {});
+    const resume = from ?? (!fresh && item.progress?.resumable ? item.progress.pos : 0);
+    await load(resume);
+  }
+
+  // ---- previous / next channel strip (full view of live TV, radio and library channels): logo, number and what is on now ----
+  // Info banner on a channel change (and the I key): logo, number, now with a progress bar, next, clock; fades after 4 s.
+  let itimer = 0;
+  function showInfo() {
+    clearTimeout(itimer); chInfo.classList.remove("on");
+    const c = S.channel, x = c?.list?.[c.ids.indexOf(c.id)];
+    if (!x) return;
+    const t = Date.now(), sl = (x.slots || []).map((s) => ({ a: s.start, b: s.stop ?? s.end, n: s.title ?? s.item?.title ?? "" }));
+    const now = sl.find((s) => s.a <= t && t < s.b), next = sl.find((s) => s.a >= (now ? now.b : t)), hm = (ms) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    chInfo.replaceChildren(
+      x.logo ? h("img", { src: x.logo, alt: "", referrerPolicy: "no-referrer" }) : h("span", { class: "lg" }, (x.name || "?").slice(0, 1)),
+      h("div", { class: "ci" }, h("small", null, `CH ${x.label || x.number || ""} · ${x.name || ""}`),
+        h("strong", null, now?.n || x.group || "Live"),
+        now ? h("div", { class: "cbar" }, h("i", { style: { width: Math.min(100, ((t - now.a) / (now.b - now.a)) * 100) + "%" } })) : null,
+        now ? h("small", null, `${hm(now.a)} – ${hm(now.b)}`) : null,
+        next ? h("em", null, `Next ${hm(next.a)}  ${next.n}`) : null),
+      h("time", null, hm(t)));
+    requestAnimationFrame(() => chInfo.classList.add("on"));
+    itimer = setTimeout(() => chInfo.classList.remove("on"), 4000);
+  }
+  const songs = new Map(); // radio station id -> song title (ICY), probed only for the two neighbours
+  const chNow = (x) => { const t = Date.now(), s = x.slots?.find((s) => s.start <= t && t < (s.stop ?? s.end)); return songs.get(x.id) || s?.title || s?.item?.title || x.group || ""; };
+  function drawStrip() {
+    const c = S.channel, n = c?.list?.length || 0;
+    chStrip.hidden = n < 2;
+    if (chStrip.hidden) return;
+    const L = zapList(), p = L.indexOf(c.ids.indexOf(c.id));
+    chStrip.replaceChildren(...[-1, 1].map((d) => {
+      const x = c.list[L[(p + d + L.length) % L.length]];
+      if (/^radio/i.test(x.group || "") && !songs.has(x.id)) { songs.set(x.id, ""); api(`/api/live/channels/${x.id}/nowplaying`).then((r) => { if (r?.title) { songs.set(x.id, r.title); if (S.channel === c) drawStrip(); } }).catch(() => {}); }
+      return h("button", { class: "chn " + (d < 0 ? "prev" : "next"), title: d < 0 ? "Previous channel (Page Down)" : "Next channel (Page Up)", onclick: () => chStep(d) },
+        d < 0 ? h("span", { class: "ar" }, "‹") : null,
+        x.logo ? h("img", { src: x.logo, alt: "", referrerPolicy: "no-referrer" }) : h("span", { class: "lg" }, (x.name || "?").slice(0, 1)),
+        h("span", { class: "ct" }, h("small", null, `CH ${x.number ?? ""}`.trim()), h("strong", null, x.name || ""), h("em", null, chNow(x))),
+        d > 0 ? h("span", { class: "ar" }, "›") : null);
+    }));
+  }
+
+  // ---- live channel: join the schedule at the current offset; when a programme ends, join again (stays in sync with the clock) ----
+  async function tune(id, ids) {
+    try {
+      const n = await api(`/api/tv/now/${id}`);
+      const channel = { id, ids, label: `CH ${n.channel.number} · ${n.channel.name}` };
+      await start(n.now.item, { from: n.now.offset, fresh: true, channel });
+      const g = await api(`/api/tv/guide?at=${Date.now()}&hours=1`).catch(() => []), by = new Map(g.map((r) => [r.id, r]));
+      if (S.channel === channel) { channel.list = ids.map((i) => by.get(i) || { id: i }); drawStrip(); showInfo(); }
+    } catch (e) { errBox.hidden = false; errBox.textContent = e.message; }
+  }
+  // ---- live TV (HDHomeRun / IPTV): no seeking, no history; `list` is the channel list CH+/CH- walks through ----
+  const tuneLive = (ch, list) => start({ id: "live" + ch.id, title: ch.name, type: "live" }, { from: 0, fresh: true, channel: { id: ch.id, ids: list.map((c) => c.id), list, live: true, label: `CH ${ch.number} · LIVE`, radio: /^radio/i.test(ch.group || "") } });
+  const chGo = (i) => { const c = S.channel; if (c.live) tuneLive(c.list[i], c.list); else tune(c.ids[i], c.ids); };
+  const chStep = (d) => {
+    const c = S.channel; if (!c || !c.ids.length) return;
+    const L = zapList(), p = L.indexOf(c.ids.indexOf(c.id));
+    chGo(L[(p + d + L.length) % L.length]);
+  };
+  const chKey = (c, i) => (c.live ? "l" : "t") + c.ids[i];
+  const zapList = () => {
+    const c = S.channel;
+    return zapIndexes(c.ids, c.id, (i) => chKey(c, i), S.favs, S.zapFav);
+  };
+  const syncFav = () => { const c = S.channel; favBtn.classList.toggle("on", !!(c && S.favs?.has(chKey(c, c.ids.indexOf(c.id))))); zapBtn.textContent = S.zapFav ? "Zap: favs" : "Zap: all"; };
+  function favToggle() {
+    const c = S.channel; if (!c || !S.favs) return;
+    const k = chKey(c, c.ids.indexOf(c.id)), on = !S.favs.has(k);
+    on ? S.favs.add(k) : S.favs.delete(k);
+    api("/api/tv/favs", { method: "PUT", body: [...S.favs] }).catch(() => {});
+    syncFav(); toast(on ? "Added to favourites" : "Removed from favourites");
+  }
+  function zapToggle() {
+    if (!S.favs?.size) { toast("No favourites yet. Press ★ on a channel first"); return; }
+    S.zapFav = !S.zapFav; syncFav(); drawStrip(); toast(S.zapFav ? "CH+/CH- now skips to favourites" : "CH+/CH- go through all channels");
+  }
+  // Channel list over the video while watching (Guide button / G): arrows move, Enter tunes, Esc closes.
+  function toggleGuide(open = gde.hidden) {
+    const c = S.channel;
+    if (!open || !c?.list) { gde.hidden = true; return; }
+    const t = Date.now();
+    gde.replaceChildren(h("h3", null, "Channels"), ...c.list.map((x, i) => {
+      const sl = (x.slots || []).find((s) => s.start <= t && t < (s.stop ?? s.end));
+      return h("button", { class: "mg" + (c.ids[i] === c.id ? " cur" : ""), onclick: () => { gde.hidden = true; if (c.ids[i] !== c.id) chGo(i); } },
+        x.logo ? h("img", { src: x.logo, alt: "", loading: "lazy", referrerPolicy: "no-referrer" }) : h("span", { class: "lg" }, (x.name || "?").slice(0, 1)),
+        h("span", { class: "mn" }, x.label || x.number || ""), h("span", { class: "mt" }, h("strong", null, x.name || ""), h("em", null, songs.get(x.id) || sl?.title || sl?.item?.title || x.group || "")));
+    }));
+    gde.hidden = false; const cur = gde.querySelector(".cur") || gde.querySelector("button"); cur?.focus(); cur?.scrollIntoView({ block: "center" });
+  }
+  gde.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { const b = [...gde.querySelectorAll("button")], i = b.indexOf(document.activeElement); b[(i + (e.key === "ArrowDown" ? 1 : -1) + b.length) % b.length]?.focus(); }
+    else if (e.key === "Escape" || e.key === "g" || e.key === "G") toggleGuide(false); else return;
+    e.preventDefault(); e.stopPropagation();
+  });
+  const lastCh = () => { const c = S.channel, i = c?.prev != null ? c.ids.indexOf(c.prev) : -1; if (i >= 0) chGo(i); };
+  // Number keys: type 2 4 1 (or 2 . 1) and the channel numbered 241 (or labelled 2.1) is tuned after a short pause; Enter tunes at once.
+  let nbuf = "", ntimer = 0;
+  const numDone = () => {
+    clearTimeout(ntimer); const b = nbuf; nbuf = ""; chNum.hidden = true;
+    const c = S.channel, i = channelByNumber(c?.list, b);
+    if (i >= 0 && c.ids[i] !== c.id) chGo(i); else if (b) { chNum.textContent = "No channel " + b; chNum.hidden = false; ntimer = setTimeout(() => { chNum.hidden = true; }, 1200); }
+  };
+  const numKey = (d) => { nbuf = (nbuf + d).slice(-4); chNum.textContent = nbuf; chNum.hidden = false; clearTimeout(ntimer); ntimer = setTimeout(numDone, 1500); };
+  const startOver = () => S.channel && S.item && start(S.item, { from: 0, fresh: true, channel: S.channel });
+
+  function close() {
+    saveProgress(true);
+    clearInterval(nextTimer);
+    const sid = S.pb?.sid;
+    if (sid) api(`/api/hls/${sid}`, { method: "DELETE", keepalive: true }).catch(() => {});
+    teardownMedia();
+    if (document.fullscreenElement) document.exitFullscreen();
+    S.item = null; S.pb = null; S.cast = false; active = video;
+    setMode("hidden");
+  }
+
+  return { start, tune, tuneLive, close, setMode, get item() { return S.item; }, get mode() { return S.mode; }, get pos() { return S.item ? pos() : 0; } };
+}
