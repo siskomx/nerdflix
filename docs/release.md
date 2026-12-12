@@ -1,7 +1,9 @@
 # Releasing and running a published image
 
 - **CI** (`.github/workflows/ci.yml`): type-check and `npm test` on every push and pull request.
-- **Release** (`.github/workflows/release.yml`): push a tag such as `v0.1.0` and GitHub builds `ghcr.io/<owner>/<repo>-server:0.1.0` and `:latest` for amd64 and arm64. The web client is baked into the image.
+- **Release** (`.github/workflows/release.yml`): push a tag such as `v0.1.0`. After the tests pass, GitHub builds `ghcr.io/<owner>/<repo>-server:0.1.0` and `:latest` for amd64 and arm64 (web client baked in), the Windows installer, and the signed TV and phone APKs, then creates a GitHub release with the installer and APKs attached.
+- **Before a release:** bump `version` in `desktop/package.json` and `versionCode`/`versionName` in both `app/build.gradle.kts` files, or installed apps will not offer the update.
+- **APK signing:** repo secrets `ANDROID_KEYSTORE_B64` (base64 of `release.keystore`) and `ANDROID_KEYSTORE_PASSWORD`; alias `nerdflix`. Every release must use the same key, or installed apps cannot update. Local release builds read `keystore.properties` (git-ignored) in each Android folder.
 - **Use it:** in `.env` set `HMP_IMAGE=ghcr.io/<owner>/<repo>-server:0.1.0`, then `docker compose pull server && docker compose up -d`. Without `HMP_IMAGE`, `docker compose up -d --build` builds from the checkout as before.
 - The compose file still mounts `./web` over the baked copy; remove that line when running purely from the published image (for example on Unraid without the repo).
-- Not run on GitHub yet: the workflows have never executed.
+- The first image push creates a private package on ghcr.io; set it to public once in the package settings.

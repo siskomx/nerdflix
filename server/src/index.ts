@@ -9,7 +9,7 @@ import { tmdbFetcher } from "./jobs.js";
 import { existsSync } from "node:fs";
 import { Mounts } from "./remotes.js";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { backupDb } from "./dbbackup.js";
 import { copyOffsite, heartbeat } from "./offsite.js";
 import { createDirectController } from "./directctl.js";
@@ -55,7 +55,7 @@ const tailscale = new Tailscale(PORT, DATA_DIR);
   mounts,
   db,
   mediaRoot: process.env.MEDIA_ROOT ?? "/media",
-  webDir: process.env.WEB_DIR ?? "/web",
+  webDir: resolve(process.env.WEB_DIR ?? "/web"), // @fastify/static refuses relative roots
   dataDir: DATA_DIR,
   adminToken: process.env.ADMIN_TOKEN,
   adminTokenHash,

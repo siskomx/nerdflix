@@ -114,7 +114,7 @@ test("videoArgs / buildHlsArgs", () => {
 test("pickLanAddress skips virtual, link-local and Tailscale adapters", () => {
   const nic = (address: string, internal = false) => ({ name: "", address, family: "IPv4", internal });
   assert.equal(pickLanAddress({
-    "vEthernet (WSL)": [nic("172.24.48.1")],
+    "vEthernet (WSL)": [nic("172.18.0.1")],
     "Ethernet": [nic("169.254.3.4")],
     "Tailscale": [nic("100.101.102.103")],
     "Wi-Fi": [nic("192.168.1.20")],

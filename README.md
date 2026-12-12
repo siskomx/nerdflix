@@ -20,6 +20,18 @@ MEDIA_ROOT=/path/to/media DATA_DIR=./data WEB_DIR=../web npx tsx src/index.ts
 npm test
 ```
 
+### Windows without Docker
+
+Install Node 22 or newer and ffmpeg (`winget install OpenJS.NodeJS.LTS Gyan.FFmpeg`), then in PowerShell:
+
+```powershell
+cd server; npm ci
+$env:MEDIA_ROOT="D:\Media"; $env:DATA_DIR="$PWD\data"; $env:WEB_DIR="..\web"
+npx tsx src/index.ts
+```
+
+Run natively, the server listens on every network interface (other devices on the LAN can reach it; the admin token still guards every API route). Not available on Windows: remote shares (rclone mounts need Linux FUSE) and CD ripping (needs `cdparanoia`). For Tailscale, install the normal Windows Tailscale client.
+
 ## Settings (`.env` / environment)
 
 | Var | Meaning |

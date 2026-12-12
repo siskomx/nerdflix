@@ -1,10 +1,12 @@
-# Push a tag like v0.1.0 to publish ghcr.io/<owner>/<repo>-server:0.1.0 and :latest (amd64 + arm64).
+# Push a tag like v0.1.0 to publish ghcr.io/<owner>/<repo>-server:0.1.0 and :latest (amd64 + arm64),
+# and a GitHub release with the Windows installer and the signed TV + phone APKs attached.
+# APK signing needs repo secrets ANDROID_KEYSTORE_B64 (base64 of release.keystore) and ANDROID_KEYSTORE_PASSWORD.
 name: release
 on:
   push: { tags: ["v*"] }
 permissions: { contents: write, packages: write }
 jobs:
-  # A tag only publishes an image when the type check and the whole test suite pass.
+  # A tag only publishes anything when the type check and the whole test suite pass.
   test:
     runs-on: ubuntu-latest
     defaults: { run: { working-directory: server } }
@@ -41,5 +43,48 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: APP_VERSION=${{ steps.meta.outputs.version }}
-      - run: gh release create "$GITHUB_REF_NAME" --generate-notes
+  desktop:
+    needs: test
+    runs-on: windows-latest
+    defaults: { run: { working-directory: desktop } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: desktop/package-lock.json }
+      - run: npm ci
+      - run: npm run installer
+        env: { CSC_IDENTITY_AUTO_DISCOVERY: "false" } # ponytail: unsigned installer (SmartScreen warns); add a code-signing cert when one exists
+      - uses: actions/upload-artifact@v4
+        with: { name: desktop, path: "desktop/release/*.exe" }
+  android:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17, cache: gradle }
+      - name: Signing config
+        env: { KS: "${{ secrets.ANDROID_KEYSTORE_B64 }}", PW: "${{ secrets.ANDROID_KEYSTORE_PASSWORD }}" }
+        run: |
+          test -n "$KS" || { echo "ANDROID_KEYSTORE_B64 secret missing"; exit 1; }
+          echo "$KS" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          for d in android-tv android-mobile; do
+            printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=nerdflix\nkeyPassword=%s\n' "$RUNNER_TEMP/release.keystore" "$PW" "$PW" > $d/keystore.properties
+          done
+      - run: cd android-tv && bash ./gradlew --no-daemon assembleRelease
+      - run: cd android-mobile && bash ./gradlew --no-daemon assembleRelease
+      - run: |
+          mkdir out
+          cp android-tv/app/build/outputs/apk/release/app-release.apk out/nerdflix-tv.apk
+          cp android-mobile/app/build/outputs/apk/release/app-release.apk out/nerdflix-phone.apk
+      - uses: actions/upload-artifact@v4
+        with: { name: android, path: out/*.apk }
+  release:
+    needs: [image, desktop, android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: dist, merge-multiple: true }
+      - run: gh release create "$GITHUB_REF_NAME" --generate-notes dist/*
         env: { GH_TOKEN: "${{ github.token }}" }
