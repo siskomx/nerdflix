@@ -84,7 +84,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # By name: build-push-action also uploads a build-record artifact that must not be fetched here.
       - uses: actions/download-artifact@v4
-        with: { path: dist, merge-multiple: true }
+        with: { name: desktop, path: dist }
+      - uses: actions/download-artifact@v4
+        with: { name: android, path: dist }
       - run: gh release create "$GITHUB_REF_NAME" --generate-notes dist/*
         env: { GH_TOKEN: "${{ github.token }}" }
