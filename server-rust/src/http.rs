@@ -1,0 +1,602 @@
+use std::{
+    collections::HashMap,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use axum::{
+    Json, Router,
+    body::{Body, HttpBody},
+    extract::{ConnectInfo, MatchedPath, Request, State},
+    http::{HeaderMap, HeaderValue, Method, StatusCode},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::MethodRouter,
+};
+use rusqlite::Connection;
+use serde_json::{Map, Value, json};
+use tokio_util::io::ReaderStream;
+use tower_http::services::ServeDir;
+
+use crate::{
+    account,
+    auth::{Auth, Role},
+    catalog, playback,
+};
+
+pub type Shared = Arc<AppState>;
+pub type ApiResult<T = Json<Value>> = Result<T, ApiError>;
+
+pub struct AppState {
+    pub db: Mutex<Connection>,
+    pub auth: Auth,
+    pub media_root: String,
+    pub data_dir: PathBuf,
+    pub scan_lock: tokio::sync::Mutex<()>,
+    pub scans: crate::scanner::Scans,
+    pub metadata_lock: tokio::sync::Mutex<()>,
+    pub recorder: crate::recordings::Recorder,
+    pub extras: crate::extras::Runtime,
+    pub assets: crate::assets::Builder,
+    pub agents: crate::agents::Hub,
+    pub mounts: crate::remotes::Mounts,
+    pub remote: crate::remote_access::Runtime,
+    pub direct: crate::direct::Runtime,
+    pub rip: crate::ripping::Rip,
+    pub playback: playback::Playback,
+    pub public_url: Option<String>,
+    pub port: u16,
+    pub trust_proxy: bool,
+    pub limits: Mutex<Limits>,
+}
+
+impl AppState {
+    pub fn lan_url(&self) -> String {
+        self.public_url
+            .clone()
+            .unwrap_or_else(|| format!("http://{}:{}", lan_ip(), self.port))
+    }
+}
+
+fn lan_ip() -> Ipv4Addr {
+    let mut best = (0, Ipv4Addr::LOCALHOST);
+    for interface in if_addrs::get_if_addrs().unwrap_or_default() {
+        let name = interface.name.to_ascii_lowercase();
+        if [
+            "vethernet",
+            "wsl",
+            "docker",
+            "virtualbox",
+            "vmware",
+            "hyper-v",
+            "tailscale",
+            "loopback",
+            "vboxnet",
+            "br-",
+            "veth",
+        ]
+        .iter()
+        .any(|part| name.contains(part))
+        {
+            continue;
+        }
+        let IpAddr::V4(address) = interface.ip() else {
+            continue;
+        };
+        let score = match address.octets() {
+            [192, 168, ..] => 3,
+            [10, ..] => 2,
+            [172, 16..=31, ..] => 1,
+            _ => 0,
+        };
+        if score > best.0 {
+            best = (score, address);
+        }
+    }
+    best.1
+}
+
+pub async fn with_db<T: Send + 'static>(
+    state: Shared,
+    f: impl FnOnce(&mut Connection, &AppState) -> ApiResult<T> + Send + 'static,
+) -> ApiResult<T> {
+    tokio::task::spawn_blocking(move || {
+        let mut db = state.db.lock().map_err(ApiError::internal)?;
+        f(&mut db, &state)
+    })
+    .await
+    .map_err(ApiError::internal)?
+}
+
+#[derive(Clone, Debug)]
+pub struct ApiError(StatusCode, Option<String>);
+
+impl ApiError {
+    pub fn bad(message: impl Into<String>) -> Self {
+        Self(StatusCode::BAD_REQUEST, Some(message.into()))
+    }
+    pub fn unauthorized() -> Self {
+        Self(StatusCode::UNAUTHORIZED, Some("unauthorized".into()))
+    }
+    pub fn forbidden(message: impl Into<String>) -> Self {
+        Self(StatusCode::FORBIDDEN, Some(message.into()))
+    }
+    pub fn missing() -> Self {
+        Self(StatusCode::NOT_FOUND, None)
+    }
+    pub fn not_found(message: impl Into<String>) -> Self {
+        Self(StatusCode::NOT_FOUND, Some(message.into()))
+    }
+    pub fn rate(message: impl Into<String>) -> Self {
+        Self(StatusCode::TOO_MANY_REQUESTS, Some(message.into()))
+    }
+
+    pub fn upstream(message: impl Into<String>) -> Self {
+        Self(StatusCode::BAD_GATEWAY, Some(message.into()))
+    }
+    pub fn internal(error: impl std::fmt::Display) -> Self {
+        eprintln!("Nerdflix request failed: {error}");
+        Self(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Some("internal server error".into()),
+        )
+    }
+}
+
+impl From<rusqlite::Error> for ApiError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::internal(error)
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        match self.1 {
+            Some(error) => (self.0, Json(json!({ "error": error }))).into_response(),
+            None => self.0.into_response(),
+        }
+    }
+}
+
+pub fn ok() -> Json<Value> {
+    Json(json!({ "ok": true }))
+}
+
+pub async fn local_file(path: &std::path::Path, kind: &str) -> ApiResult<Response> {
+    let file = tokio::fs::File::open(path)
+        .await
+        .map_err(|_| ApiError::missing())?;
+    let metadata = file.metadata().await.map_err(|_| ApiError::missing())?;
+    if !metadata.is_file() {
+        return Err(ApiError::missing());
+    }
+    Response::builder()
+        .header("content-type", kind)
+        .header("content-length", metadata.len())
+        .body(Body::from_stream(ReaderStream::new(file)))
+        .map_err(ApiError::internal)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Limit {
+    BadAuth,
+    PairStart,
+    PairPoll,
+    Invite,
+    Pin,
+}
+
+impl Limit {
+    fn max(self) -> u16 {
+        match self {
+            Self::BadAuth => 30,
+            Self::PairStart | Self::Invite => 10,
+            Self::PairPoll => 90,
+            Self::Pin => 5,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Limits(HashMap<(Limit, IpAddr), (u16, Instant)>);
+
+impl Limits {
+    pub fn hit(&mut self, limit: Limit, ip: IpAddr) -> bool {
+        let now = Instant::now();
+        if self.0.len() >= 10_000 {
+            self.0.retain(|_, (_, expires)| *expires > now);
+        }
+        if self.0.len() >= 10_000 && !self.0.contains_key(&(limit, ip)) {
+            return false;
+        }
+        let entry = self.0.entry((limit, ip)).or_insert((0, now));
+        if entry.1 <= now {
+            *entry = (0, now + Duration::from_secs(60));
+        }
+        entry.0 = entry.0.saturating_add(1);
+        entry.0 <= limit.max()
+    }
+
+    pub fn blocked(&self, limit: Limit, ip: IpAddr) -> bool {
+        self.0
+            .get(&(limit, ip))
+            .is_some_and(|(count, expires)| *expires > Instant::now() && *count > limit.max())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    Public,
+    Profile,
+    Adults,
+}
+
+#[derive(Clone)]
+struct Policy {
+    methods: HashMap<(String, Method), Access>,
+    spec: Arc<Value>,
+}
+
+pub struct Api {
+    router: Router<Shared>,
+    methods: HashMap<(String, Method), Access>,
+}
+
+impl Api {
+    pub fn route(
+        &mut self,
+        path: &str,
+        method: Method,
+        access: Access,
+        handler: MethodRouter<Shared>,
+    ) {
+        self.router = std::mem::take(&mut self.router).route(path, handler);
+        assert!(self.methods.insert((path.into(), method), access).is_none());
+    }
+
+    fn spec(&self) -> Value {
+        let mut paths = Map::new();
+        for ((path, method), access) in &self.methods {
+            // Fastify describes the trailing wildcard in the path only.
+            let named = path.split("/{*").next().unwrap_or(path);
+            let params: Vec<_> = named.split('/').filter_map(|part| part.strip_prefix('{')?.strip_suffix('}'))
+                .map(|name| json!({"name": name, "in": "path", "required": true, "schema": {"type": "string"}})).collect();
+            let mut operation_id = method.to_string();
+            for part in named.split('/').filter(|part| !part.is_empty()) {
+                operation_id.push('_');
+                operation_id.extend(
+                    part.trim_matches(['{', '}'])
+                        .chars()
+                        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' }),
+                );
+            }
+            let mut operation = json!({
+                "tags": [path.split('/').nth(1).unwrap_or("api")],
+                "operationId": operation_id.replacen('_', "_api_", 1),
+                "security": if *access == Access::Public { json!([]) } else { json!([{"bearer": []}]) },
+                "responses": {"200": {"description": "OK"}, "401": {"description": "Missing or invalid token"}, "403": {"description": "Not allowed for this token or profile"}},
+            });
+            if !params.is_empty() {
+                operation["parameters"] = json!(params);
+            }
+            paths
+                .entry(format!("/api/v1{}", path.replace("{*", "{")))
+                .or_insert_with(|| json!({}))[method.as_str().to_ascii_lowercase()] = operation;
+        }
+        json!({
+            "openapi": "3.0.3",
+            "info": {
+                "title": "Nerdflix API", "version": "1",
+                "description": "Generated from the server's routes. Send `Authorization: Bearer <token>` (admin token or a paired device token); admin tokens may add `X-Profile: <id>` to act as another profile. Request and response bodies are JSON unless noted; see the web client (`web/api.js`) for usage."
+            },
+            "components": {"securitySchemes": {"bearer": {"type": "http", "scheme": "bearer"}}},
+            "security": [{"bearer": []}],
+            "paths": paths,
+        })
+    }
+}
+
+pub fn start_background(state: &Shared) {
+    crate::admin::start_backups(state);
+    crate::live::start_refresh(state);
+    crate::recordings::start(state);
+    crate::remotes::start(state);
+    crate::remote_access::start(state);
+    crate::direct::start(state);
+    let playback_state = Arc::downgrade(state);
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(15));
+        loop {
+            interval.tick().await;
+            let Some(state) = playback_state.upgrade() else {
+                break;
+            };
+            state.playback.sweep();
+            crate::webhooks::expired(&state).await;
+        }
+    });
+}
+
+pub fn router(state: Shared, web: PathBuf) -> Router {
+    use axum::routing::get;
+    let mut api = Api {
+        router: Router::new(),
+        methods: HashMap::new(),
+    };
+    api.route(
+        "/health",
+        Method::GET,
+        Access::Public,
+        get(|| async { ok() }),
+    );
+    api.route(
+        "/openapi.json",
+        Method::GET,
+        Access::Public,
+        get(
+            |axum::Extension(policy): axum::Extension<Policy>| async move {
+                Json((*policy.spec).clone())
+            },
+        ),
+    );
+    api.route(
+        "/endpoints",
+        Method::GET,
+        Access::Profile,
+        get(|State(state): State<Shared>| async move {
+            Json(json!({ "lan": state.lan_url(), "direct": state.direct.endpoint() }))
+        }),
+    );
+    account::routes(&mut api);
+    crate::agents::routes(&mut api);
+    crate::books::routes(&mut api);
+    crate::admin::routes(&mut api);
+    crate::assets::routes(&mut api);
+    crate::backup::routes(&mut api);
+    crate::extras::routes(&mut api);
+    crate::file_ops::routes(&mut api);
+    catalog::routes(&mut api);
+    crate::content::routes(&mut api);
+    crate::direct::routes(&mut api);
+    crate::lists::routes(&mut api);
+    crate::live::routes(&mut api);
+    crate::metadata::routes(&mut api);
+    crate::markers::routes(&mut api);
+    playback::routes(&mut api);
+    crate::podcasts::routes(&mut api);
+    crate::recordings::routes(&mut api);
+    crate::remotes::routes(&mut api);
+    crate::ripping::routes(&mut api);
+    crate::remote_access::routes(&mut api);
+    crate::scanner::routes(&mut api);
+    crate::tv::routes(&mut api);
+    crate::webhooks::routes(&mut api);
+    let policy = Policy {
+        spec: Arc::new(api.spec()),
+        methods: api.methods,
+    };
+    let api = api
+        .router
+        .layer(middleware::from_fn(check_json_body))
+        .fallback(api_not_found);
+    Router::new()
+        .route(
+            "/agent-relay/{key}/{id}/{*asset}",
+            get(crate::agents::relay),
+        )
+        .nest("/api", api.clone())
+        .nest("/api/v1", api)
+        .fallback_service(ServeDir::new(web))
+        .layer(middleware::from_fn_with_state(state.clone(), authorize))
+        .layer(axum::Extension(policy))
+        .layer(middleware::from_fn(headers))
+        .with_state(state)
+}
+
+// Fastify rejects an explicitly JSON-typed empty request before invoking the
+// handler, including DELETE handlers that would otherwise ignore the body.
+async fn check_json_body(req: Request, next: Next) -> Response {
+    if matches!(
+        *req.method(),
+        Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+    ) && req.body().size_hint().exact() == Some(0)
+        && req
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| {
+                v.split(';')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .eq_ignore_ascii_case("application/json")
+            })
+    {
+        return (StatusCode::BAD_REQUEST, [("content-type", "application/json; charset=utf-8")],
+            r#"{"statusCode":400,"code":"FST_ERR_CTP_EMPTY_JSON_BODY","error":"Bad Request","message":"Body cannot be empty when content-type is set to 'application/json'"}"#).into_response();
+    }
+    next.run(req).await
+}
+
+fn api_path(path: &str) -> Option<&str> {
+    for prefix in ["/api/v1", "/api"] {
+        if let Some(rest) = path
+            .strip_prefix(prefix)
+            .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+        {
+            return Some(rest);
+        }
+    }
+    None
+}
+
+pub fn client_ip(req: &Request, state: &AppState) -> IpAddr {
+    let peer = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map_or(IpAddr::V4(Ipv4Addr::LOCALHOST), |info| info.0.ip());
+    if (state.trust_proxy || peer.is_loopback())
+        && let Some(forwarded) = req
+            .headers()
+            .get("x-forwarded-for")
+            .and_then(|value| value.to_str().ok())
+    {
+        if state.trust_proxy {
+            return forwarded
+                .split(',')
+                .find_map(|address| address.trim().parse().ok())
+                .unwrap_or(peer);
+        }
+        return forwarded
+            .rsplit(',')
+            .filter_map(|address| address.trim().parse::<IpAddr>().ok())
+            .find(|address| !address.is_loopback())
+            .unwrap_or(peer);
+    }
+    peer
+}
+
+pub fn bearer(headers: &HeaderMap) -> &str {
+    headers
+        .get("authorization")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .unwrap_or("")
+}
+
+pub fn rate_hit(state: &AppState, limit: Limit, ip: IpAddr) -> ApiResult<()> {
+    if state.limits.lock().unwrap().hit(limit, ip) {
+        Ok(())
+    } else {
+        Err(ApiError::rate("too many requests, slow down"))
+    }
+}
+
+async fn authorize(
+    State(state): State<Shared>,
+    mut req: Request,
+    next: Next,
+) -> ApiResult<Response> {
+    if req
+        .extensions()
+        .get::<crate::direct::ConnectionClass>()
+        .is_some()
+        && state.auth.is_root(bearer(req.headers()))
+    {
+        return Err(ApiError::forbidden(
+            "the admin token is not accepted on the direct listener; use an admin device",
+        ));
+    }
+    if api_path(req.uri().path()).is_none() {
+        let path = req.uri().path().to_ascii_lowercase();
+        if api_path(&path).is_none() {
+            return Ok(next.run(req).await);
+        }
+    }
+    let ip = client_ip(&req, &state);
+    let matched = req
+        .extensions()
+        .get::<MatchedPath>()
+        .and_then(|path| api_path(path.as_str()));
+    let method = if req.method() == Method::HEAD {
+        Method::GET
+    } else {
+        req.method().clone()
+    };
+    let access = matched
+        .and_then(|path| {
+            req.extensions()
+                .get::<Policy>()?
+                .methods
+                .get(&(path.to_owned(), method))
+        })
+        .copied()
+        .unwrap_or(Access::Adults);
+    match matched {
+        Some("/pair/start") => rate_hit(&state, Limit::PairStart, ip)?,
+        Some("/pair/poll") => rate_hit(&state, Limit::PairPoll, ip)?,
+        Some("/invites/redeem") => rate_hit(&state, Limit::Invite, ip)?,
+        _ => {}
+    }
+    req.extensions_mut().insert(ip);
+    if access == Access::Public {
+        return Ok(next.run(req).await);
+    }
+    if state.limits.lock().unwrap().blocked(Limit::BadAuth, ip) {
+        return Err(ApiError::rate("too many requests, slow down"));
+    }
+    let token = bearer(req.headers()).to_owned();
+    let as_profile = req
+        .headers()
+        .get("x-profile")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<i64>().ok())
+        .filter(|id| *id > 1);
+    let principal = with_db(state.clone(), move |db, state| {
+        let Some(mut principal) = state.auth.authenticate(db, &token)? else {
+            return Ok(None);
+        };
+        if let Some(id) = as_profile.filter(|_| principal.role == Role::Admin)
+            && account::profile_exists(db, id)?
+        {
+            principal.profile = id;
+        }
+        let kids = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM profiles WHERE id = ? AND kids <> 0)",
+            [principal.profile],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if access == Access::Adults && kids {
+            return Err(ApiError::forbidden("not allowed for this profile"));
+        }
+        Ok(Some(principal))
+    })
+    .await?;
+    let Some(principal) = principal else {
+        state.limits.lock().unwrap().hit(Limit::BadAuth, ip);
+        return Err(ApiError::unauthorized());
+    };
+    req.extensions_mut().insert(principal);
+    Ok(next.run(req).await)
+}
+
+async fn api_not_found(req: Request) -> Response {
+    let message = format!("Route {}:{} not found", req.method(), req.uri());
+    (
+        StatusCode::NOT_FOUND,
+        Json(json!({ "message": message, "error": "Not Found", "statusCode": 404 })),
+    )
+        .into_response()
+}
+
+async fn headers(req: Request, next: Next) -> Response {
+    let secure = req
+        .extensions()
+        .get::<crate::direct::ConnectionClass>()
+        .is_some()
+        || req
+            .headers()
+            .get("x-forwarded-proto")
+            .is_some_and(|value| value == "https");
+    let is_static = api_path(req.uri().path()).is_none();
+    let mut response = next.run(req).await;
+    let headers = response.headers_mut();
+    headers.insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert("x-frame-options", HeaderValue::from_static("SAMEORIGIN"));
+    headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+    if secure {
+        headers.insert(
+            "strict-transport-security",
+            HeaderValue::from_static("max-age=15552000"),
+        );
+    }
+    if is_static {
+        headers.insert("cache-control", HeaderValue::from_static("no-cache"));
+    }
+    response
+}

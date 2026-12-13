@@ -1,0 +1,80 @@
+# Nerdflix Rust server
+
+See the [release checklist](../docs/rust-port/release.md) for the packaged checks, deployment sequence and rollback procedure. The [verification ledger](../docs/rust-port/progress.md) records the tested platforms and remaining environment checks.
+
+The Rust binary serves the existing web client and API and opens the existing Nerdflix SQLite database. The compatibility suite runs both servers against copies of the same SQLite fixture. The published image and default Compose file still select the TypeScript server. The Rust Compose override selects the native binary.
+
+## Run locally
+
+Install a stable Rust toolchain with a C linker, FFmpeg, and FFprobe. From the repository root, choose a scratch database and media directory.
+
+```powershell
+$env:DB_PATH = ".localtest/nerdflix-rust.db"
+$env:DATA_DIR = ".localtest/rust-data"
+$env:WEB_DIR = "web"
+$env:MEDIA_ROOT = "C:/Media"
+$env:BIND = "127.0.0.1"
+$env:PORT = "8090"
+New-Item -ItemType Directory -Force .localtest | Out-Null
+cargo run --locked --manifest-path server-rust/Cargo.toml
+```
+
+Open [Nerdflix on port 8090](http://127.0.0.1:8090). The binary prints an admin token on first run unless `ADMIN_TOKEN` is set. For migration testing, use a standalone SQLite backup of an existing installation and run the binary against that copy. Profile IDs, paired device credentials, and watch history use the existing database schema.
+
+For an isolated Docker run, execute these commands from the repository root and replace the example media path.
+
+```sh
+docker build -f server-rust/Dockerfile -t nerdflix-rust .
+docker run --rm -p 127.0.0.1:8090:8080 -v nerdflix-rust-preview:/data \
+  --mount type=bind,src=/path/to/media,dst=/media,readonly nerdflix-rust
+```
+
+With `MEDIA_DIR` configured as for the existing Compose setup, use the override to test the full configuration. The distinct project name gives the test server its own data volume.
+
+```sh
+PORT=8090 DIRECT_PUBLIC_PORT=8444 docker compose -p nerdflix-rust-preview \
+  -f docker-compose.yml -f docker-compose.rust.yml up -d --build server
+```
+
+## Coverage
+
+- Versioned API aliases, static web assets, health, and OpenAPI for the registered routes.
+- Pairing, invites, roles, profile restrictions, and PINs compatible with the TypeScript server.
+- Local movie, show, and music scanning, library and category management, search and browsing, playlists, collections, watch history, and resume positions.
+- Signed direct playback with byte ranges, HLS through FFmpeg, subtitle extraction, and album art. Hardware encoding is selected by a short FFmpeg test and falls back to software when unavailable.
+- EPUB and PDF books, photo albums, CBZ comics, and game ROMs with per-profile save states.
+- Local SQLite snapshots, offsite backup configuration, JSON backup and restore, storage information, cache maintenance, and sideloaded app downloads.
+- TMDB lookup and edits, linear library TV, M3U, HDHomeRun and Xtream providers, XMLTV guides, DVR, and RSS podcasts.
+- Sharing agent polling and range relay, remote mounts through rclone and FUSE, and remote-access settings for Cloudflare, Tailscale, Pangolin, and Direct HTTPS.
+- Media downloads, trickplay and intro detection, ListenBrainz, webhooks, and CD ripping.
+
+Refresh any signed podcast, photo, comic, ROM, download, or trickplay URLs issued before a switch. Both servers store the same device credentials and signing secret. The Rust server uses separate signature scopes for those resources.
+
+The compatibility suite exercises live TV with a local provider and records media using FFmpeg. Real tuner and optical drives, GPU transcoding, internet tunnels, ACME certificate issuance, and router port mapping depend on the deployment environment. Direct HTTPS supports PCP, NAT-PMP, UPnP, and manual forwarding.
+
+## Verify
+
+```sh
+cargo test --locked --manifest-path server-rust/Cargo.toml
+cargo build --locked --manifest-path server-rust/Cargo.toml
+cd server
+npm ci
+node --import tsx scripts/rust-parity.ts
+node scripts/rust-replay.mjs
+```
+
+The replay check uses Rust Anything 5.3.1 on PATH or the absolute executable path in `RUST_ANYTHING_BIN`. It records deterministic HTTP cases on temporary TypeScript fixtures, replays them against the reference and Rust, then removes the temporary recordings. The parity script separately verifies stateful operations and restarts TypeScript on both the Rust-written database and a restored startup snapshot. All databases used by these scripts are disposable.
+
+Node is used by the compatibility suite. The server runtime uses the Rust binary, web assets, SQLite, FFmpeg, and FFprobe. Optional integrations invoke the relevant tools from the image or the host's `PATH`.
+
+## Local benchmark
+
+From the repository root with the reference dependencies installed, run
+
+```sh
+cargo build --release --locked --manifest-path server-rust/Cargo.toml
+cd server
+node --import tsx scripts/rust-bench.ts
+```
+
+This compares three fresh processes per server, using identical copies of a pre-indexed library with 1,000 empty media entries and one generated video. Each trial measures launch through health, idle server process memory, 50 sequential searches after five warmups, one rescan and time through the first downloaded HLS segment. The TypeScript fixture starts buildApp with software encoding. Rust starts the production binary with hardware encoding disabled. Memory excludes child processes. The test covers local metadata and basic playback. It cannot predict GPU throughput, cold probing, network storage or concurrent viewer capacity.

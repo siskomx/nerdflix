@@ -4,6 +4,8 @@ Self-hosted music + video server with a web/desktop client. Original code; desig
 
 ## Run (Docker)
 
+The [Rust server](server-rust/README.md) can run natively or through a Compose override for compatibility testing alongside the main release.
+
 ```bash
 cp .env.example .env     # edit MEDIA_DIR at least
 docker compose up -d --build

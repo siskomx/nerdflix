@@ -14,6 +14,49 @@ jobs:
       - run: npm ci
       - run: npx tsc --noEmit
       - run: npm test
+  server-rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: server/package-lock.json }
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - run: rustup update stable && rustup default stable
+      - run: cargo fmt --manifest-path server-rust/Cargo.toml --check
+      - run: cargo clippy --locked --manifest-path server-rust/Cargo.toml --all-targets --all-features -- -D warnings
+      - run: cargo test --locked --manifest-path server-rust/Cargo.toml
+      - run: cargo build --locked --manifest-path server-rust/Cargo.toml
+      - run: npm ci
+        working-directory: server
+      - run: node --import tsx scripts/rust-parity.ts
+        working-directory: server
+      - name: Compare deterministic requests with Rust Anything
+        run: |
+          archive=rust-anything-v5.3.1-x86_64-unknown-linux-gnu.tar.gz
+          tool=$(mktemp -d)
+          curl -fsSL --retry 3 "https://github.com/erkamyaman/rust-anything/releases/download/v5.3.1/$archive" -o "$tool/$archive"
+          echo "65ac50b4a4b54017cf87c229e91946745cf5f8a5fedd94775e8b6b249ac3b8cc  $tool/$archive" | sha256sum -c -
+          tar -xzf "$tool/$archive" -C "$tool"
+          export RUST_ANYTHING_BIN="$(find "$tool" -type f -name rust-anything -print -quit)"
+          test -x "$RUST_ANYTHING_BIN"
+          echo "RUST_ANYTHING_BIN=$RUST_ANYTHING_BIN" >> "$GITHUB_ENV"
+          node server/scripts/rust-replay.mjs
+      - name: Check browser playback and resume on the native server
+        run: |
+          npm install --ignore-scripts --no-audit --no-fund --prefix "$RUNNER_TEMP/browser" playwright-core@1.66.0
+          NODE_PATH="$RUNNER_TEMP/browser/node_modules" NERDFLIX_TEST_WEB=only node server/scripts/rust-load.mjs
+        env:
+          NERDFLIX_RUST_BIN: server-rust/target/debug/nerdflix-server
+      - name: Check packaged streaming, restart and WebDAV mounts
+        run: |
+          docker build -f server-rust/Dockerfile -t nerdflix-server-rust .
+          NERDFLIX_TEST_IMAGE=nerdflix-server-rust node server/scripts/rust-replay.mjs
+          docker run --rm -i --network none --entrypoint sh nerdflix-server-rust < server/scripts/rust-providers.sh
+          NERDFLIX_TEST_IMAGE=nerdflix-server-rust NERDFLIX_TEST_FUSE=1 node server/scripts/rust-load.mjs
+      - name: Rehearse Docker rollback on disposable volumes
+        run: |
+          docker build -f server/Dockerfile -t nerdflix-server-original .
+          NERDFLIX_TEST_IMAGE=nerdflix-server-rust NERDFLIX_NODE_IMAGE=nerdflix-server-original node server/scripts/rust-rollback.mjs
   # Mounts a real WebDAV share (disposable rclone container) through rclone + FUSE and reads a file back.
   rclone:
     runs-on: ubuntu-latest

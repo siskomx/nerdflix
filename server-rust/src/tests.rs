@@ -1,0 +1,460 @@
+use std::{path::PathBuf, sync::Mutex};
+
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::{Request, StatusCode},
+    response::Response,
+};
+use rusqlite::{Connection, params};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tower::ServiceExt;
+
+use crate::{
+    auth::Auth,
+    db,
+    http::{self, AppState, Limits},
+    playback::Playback,
+};
+
+fn app(work: &TempDir) -> Router {
+    let mut connection = db::open(&work.path().join("library.db")).unwrap();
+    let (auth, _) = Auth::init(&mut connection, Some("test-admin".into())).unwrap();
+    let media = work.path().join("test.mp4");
+    std::fs::write(&media, b"0123456789").unwrap();
+    connection.execute(
+        "INSERT INTO media (id, path, title, kind, size, duration, probed, width, height, vcodec, acodec, certification)
+         VALUES (1, ?, 'The Fixture', 'video', 10, 100, 1, 1920, 1080, 'h264', 'aac', 'R')",
+        params![media.to_str().unwrap()],
+    ).unwrap();
+    http::router(
+        std::sync::Arc::new(AppState {
+            db: Mutex::new(connection),
+            auth,
+            public_url: None,
+            port: 8080,
+            trust_proxy: false,
+            limits: Mutex::new(Limits::default()),
+            media_root: work.path().to_str().unwrap().into(),
+            data_dir: work.path().into(),
+            scan_lock: tokio::sync::Mutex::new(()),
+            scans: Default::default(),
+            metadata_lock: tokio::sync::Mutex::new(()),
+            recorder: crate::recordings::Recorder::default(),
+            extras: crate::extras::Runtime::default(),
+            assets: crate::assets::Builder::default(),
+            agents: crate::agents::Hub::default(),
+            mounts: crate::remotes::Mounts::default(),
+            remote: crate::remote_access::Runtime::default(),
+            rip: crate::ripping::Rip::default(),
+            direct: crate::direct::Runtime::new(
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../web"),
+            ),
+            playback: Playback::new("ffmpeg".into(), "ffprobe".into(), work.path().into()).unwrap(),
+        }),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../web"),
+    )
+}
+
+async fn request(
+    router: &Router,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    body: Option<Value>,
+) -> Response {
+    let mut request = Request::builder().method(method).uri(path);
+    if let Some(token) = token {
+        request = request.header("authorization", format!("Bearer {token}"));
+    }
+    if body.is_some() {
+        request = request.header("content-type", "application/json");
+    }
+    router
+        .clone()
+        .oneshot(
+            request
+                .body(body.map_or_else(Body::empty, |value| Body::from(value.to_string())))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
+async fn json_body(response: Response, status: StatusCode) -> Value {
+    let actual = response.status();
+    let bytes = to_bytes(response.into_body(), 4 << 20).await.unwrap();
+    assert_eq!(actual, status, "{}", String::from_utf8_lossy(&bytes));
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+#[tokio::test]
+async fn protected_operations_require_a_session_on_both_prefixes() {
+    let work = TempDir::new().unwrap();
+    let router = app(&work);
+    let spec = json_body(
+        request(&router, "GET", "/api/openapi.json", None, None).await,
+        StatusCode::OK,
+    )
+    .await;
+    let mut cases = vec![];
+    for (template, methods) in spec["paths"].as_object().unwrap() {
+        let path = template
+            .split('/')
+            .map(|s| if s.starts_with('{') { "1" } else { s })
+            .collect::<Vec<_>>()
+            .join("/");
+        for (method, operation) in methods.as_object().unwrap() {
+            if operation["security"] == json!([]) {
+                continue;
+            }
+            assert_eq!(operation["security"], json!([{"bearer":[]}]));
+            for url in [path.clone(), path.replacen("/api/v1/", "/api/", 1)] {
+                cases.push((method.to_uppercase(), url));
+            }
+        }
+    }
+    assert!(cases.len() >= 360);
+    // Use fresh app fixtures to test authorization independently of rate limiting.
+    for chunk in cases.chunks(24) {
+        let fixture = TempDir::new().unwrap();
+        let instance = app(&fixture);
+        for (method, path) in chunk {
+            let response = request(&instance, method, path, None, None).await;
+            assert_eq!(
+                response.status(),
+                StatusCode::UNAUTHORIZED,
+                "{method} {path}"
+            );
+            assert_eq!(
+                json_body(response, StatusCode::UNAUTHORIZED).await,
+                json!({"error":"unauthorized"})
+            );
+        }
+    }
+    println!(
+        "Verified {} protected method/path combinations",
+        cases.len()
+    );
+}
+
+#[tokio::test]
+async fn alias_and_static_requests_use_the_same_api_policies() {
+    let work = TempDir::new().unwrap();
+    let router = app(&work);
+    for prefix in ["/api", "/api/v1"] {
+        let health = request(&router, "GET", &format!("{prefix}/health"), None, None).await;
+        assert_eq!(health.headers()["x-frame-options"], "SAMEORIGIN");
+        assert_eq!(json_body(health, StatusCode::OK).await, json!({"ok": true}));
+        assert_eq!(
+            request(&router, "GET", &format!("{prefix}/me"), None, None)
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let admin = request(
+            &router,
+            "GET",
+            &format!("{prefix}/me"),
+            Some("test-admin"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            json_body(admin, StatusCode::OK).await,
+            json!({"kind": "admin", "profile": 1, "root": true, "profileName": "Admin", "locked": false})
+        );
+        assert_eq!(
+            request(
+                &router,
+                "GET",
+                &format!("{prefix}/unregistered"),
+                None,
+                None
+            )
+            .await
+            .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            request(
+                &router,
+                "GET",
+                &format!("{prefix}/unregistered"),
+                Some("test-admin"),
+                None
+            )
+            .await
+            .status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+    for path in ["/", "/api.js"] {
+        let response = request(&router, "GET", path, None, None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["cache-control"], "no-cache");
+    }
+}
+
+#[tokio::test]
+async fn direct_listener_rejects_root_credentials_but_allows_health() {
+    let work = TempDir::new().unwrap();
+    let router = app(&work).layer(axum::Extension(crate::direct::ConnectionClass));
+    let denied = request(&router, "GET", "/api/v1/me", Some("test-admin"), None).await;
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    let health = request(&router, "GET", "/api/health", None, None).await;
+    assert_eq!(json_body(health, StatusCode::OK).await, json!({"ok": true}));
+}
+
+#[tokio::test]
+async fn partial_mp4_detection_handles_standard_and_extended_box_sizes() {
+    let work = TempDir::new().unwrap();
+    let file = work.path().join("clip.mp4");
+    std::fs::write(&file, b"\0\0\0\x08ftyp\0\0\0\x14mdat").unwrap();
+    assert!(crate::playback::is_partial(&file).await);
+    std::fs::write(&file, b"\0\0\0\x01mdat\0\0\0\0\0\0\0\x10").unwrap();
+    assert!(!crate::playback::is_partial(&file).await);
+    std::fs::write(&file, b"\0\0\0\0mdat").unwrap();
+    assert!(!crate::playback::is_partial(&file).await);
+}
+
+#[tokio::test]
+async fn pairing_enforces_poll_secret_and_persists_a_restricted_device() {
+    let work = TempDir::new().unwrap();
+    let router = app(&work);
+    let profile = json_body(
+        request(
+            &router,
+            "POST",
+            "/api/profiles",
+            Some("test-admin"),
+            Some(json!({"name": "Kids", "kids": true, "maxRating": "PG"})),
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    let pair = json_body(
+        request(
+            &router,
+            "POST",
+            "/api/v1/pair/start",
+            None,
+            Some(json!({"name": "TV"})),
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    let code = &pair["code"];
+    let secret = &pair["pollSecret"];
+    assert_eq!(
+        json_body(
+            request(
+                &router,
+                "POST",
+                "/api/pair/poll",
+                None,
+                Some(json!({"code": code, "pollSecret": "wrong"}))
+            )
+            .await,
+            StatusCode::OK
+        )
+        .await["status"],
+        "expired"
+    );
+    assert_eq!(
+        json_body(
+            request(
+                &router,
+                "POST",
+                "/api/pair/approve",
+                Some("test-admin"),
+                Some(json!({"code": code, "profileId": profile["id"]}))
+            )
+            .await,
+            StatusCode::OK
+        )
+        .await["name"],
+        "TV"
+    );
+    let poll = || {
+        request(
+            &router,
+            "POST",
+            "/api/pair/poll",
+            None,
+            Some(json!({"code": code, "pollSecret": secret})),
+        )
+    };
+    let result = json_body(poll().await, StatusCode::OK).await;
+    let token = result["token"].as_str().unwrap();
+    assert_eq!(
+        json_body(poll().await, StatusCode::OK).await["status"],
+        "expired"
+    );
+    let me = json_body(
+        request(&router, "GET", "/api/v1/me", Some(token), None).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(me["profileName"], "Kids");
+    assert_eq!(
+        request(&router, "GET", "/api/devices", Some(token), None)
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        request(&router, "POST", "/api/media/1/playback", Some(token), None)
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        request(&router, "GET", "/api/stream/1", Some(token), None)
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    let db = Connection::open(work.path().join("library.db")).unwrap();
+    let stored: String = db
+        .query_row("SELECT token_hash FROM devices", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(stored, hex::encode(crate::auth::sha(token)));
+}
+
+#[tokio::test]
+async fn signed_playback_and_ranges_work_without_an_auth_header() {
+    let work = TempDir::new().unwrap();
+    let router = app(&work);
+    let playback = json_body(
+        request(
+            &router,
+            "POST",
+            "/api/media/1/playback",
+            Some("test-admin"),
+            None,
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(playback["mode"], "direct");
+    let url = playback["url"].as_str().unwrap();
+    let response = router
+        .clone()
+        .oneshot(
+            Request::get(url)
+                .header("range", "bytes=2-4")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(response.headers()["content-range"], "bytes 2-4/10");
+    assert_eq!(
+        &to_bytes(response.into_body(), 100).await.unwrap()[..],
+        b"234"
+    );
+    assert_eq!(
+        request(&router, "GET", &format!("{url}x"), None, None)
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        json_body(
+            request(
+                &router,
+                "PUT",
+                "/api/media/1/progress",
+                Some("test-admin"),
+                Some(json!({"pos": 30, "duration": 100}))
+            )
+            .await,
+            StatusCode::OK
+        )
+        .await,
+        json!({"ok": true})
+    );
+    let history = json_body(
+        request(&router, "GET", "/api/history", Some("test-admin"), None).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        history[0]["progress"],
+        json!({"pos": 30.0, "duration": 100.0, "watched": false, "resumable": true})
+    );
+}
+
+#[test]
+fn pre_profile_installations_keep_history_and_device_credentials() {
+    let work = TempDir::new().unwrap();
+    let path = work.path().join("library.db");
+    let old = Connection::open(&path).unwrap();
+    old.execute_batch(
+        "CREATE TABLE media (id INTEGER PRIMARY KEY, path TEXT UNIQUE NOT NULL, title TEXT NOT NULL, kind TEXT NOT NULL, size INTEGER NOT NULL);
+         INSERT INTO media VALUES (2, '/media/f.mp4', 'Fixture', 'video', 10);
+         CREATE TABLE progress (media_id INTEGER PRIMARY KEY, pos REAL, duration REAL, watched INTEGER, updated INTEGER);
+         INSERT INTO progress VALUES (2, 30, 100, 0, 1);
+         CREATE TABLE watchlist (media_id INTEGER PRIMARY KEY, added INTEGER);
+         INSERT INTO watchlist VALUES (2, 1);
+         CREATE TABLE devices (id INTEGER PRIMARY KEY, name TEXT NOT NULL, token_hash TEXT UNIQUE NOT NULL, created_at INTEGER NOT NULL, last_seen INTEGER);
+         CREATE TABLE settings (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+         INSERT INTO settings VALUES ('admin_token', 'old-admin'), ('stream_key', 'stream-seed');"
+    ).unwrap();
+    old.execute(
+        "INSERT INTO devices VALUES (1, 'old TV', ?, 1, NULL)",
+        [hex::encode(crate::auth::sha("old-device"))],
+    )
+    .unwrap();
+    old.close().unwrap();
+    let mut migrated = db::open(&path).unwrap();
+    let (auth, first_run) = Auth::init(&mut migrated, None).unwrap();
+    assert!(first_run.is_none());
+    assert_eq!(
+        auth.authenticate(&migrated, "old-admin")
+            .unwrap()
+            .unwrap()
+            .root,
+        Some(true)
+    );
+    assert_eq!(
+        auth.authenticate(&migrated, "old-device")
+            .unwrap()
+            .unwrap()
+            .id,
+        Some(1)
+    );
+    assert_eq!(db::setting(&migrated, "admin_token").unwrap(), None);
+    assert_eq!(
+        db::setting(&migrated, "stream_key").unwrap().as_deref(),
+        Some("stream-seed")
+    );
+    let history = db::rows(
+        &migrated,
+        "SELECT profile_id, media_id, pos FROM progress",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        history,
+        vec![json!({"profile_id": 1, "media_id": 2, "pos": 30.0})]
+    );
+    let watchlist = db::rows(&migrated, "SELECT profile_id, media_id FROM watchlist", []).unwrap();
+    assert_eq!(watchlist, vec![json!({"profile_id": 1, "media_id": 2})]);
+    drop(migrated);
+    assert_eq!(
+        db::rows(
+            &db::open(&path).unwrap(),
+            "SELECT profile_id, media_id, pos FROM progress",
+            []
+        )
+        .unwrap(),
+        history
+    );
+}
