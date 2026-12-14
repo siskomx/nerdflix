@@ -30,3 +30,4 @@ $stripArgs = @("--strip-debug", "-o", (Join-Path $jni 'libnerdflix_server_androi
 if (Get-Command rtk -ErrorAction SilentlyContinue) { rtk proxy $strip @stripArgs }
 else { & $strip @stripArgs }
 if($LASTEXITCODE -ne 0){ exit $LASTEXITCODE }
+& (Join-Path $repo 'library-core/jni/prepare.ps1') -Abi $Abi -Ndk (Join-Path $sdk 'ndk/29.0.14206865')

@@ -59,7 +59,7 @@ internal object HostSession {
     val mutex = Mutex()
     var credentials: Pair<String, String>? = null
     fun publish(status: LocalHostStatus) {
-        HostEntry.rememberAddresses(status.address, status.lan)
+        HostEntry.rememberAddresses(status.address, status.lan, status.hostId)
         updates.value = status
     }
 

@@ -40,7 +40,7 @@ export default function librarySession() {
     return (Array.isArray(rows) ? rows : []).filter(i => i && typeof i.key === "string")
       .map(i => ({ type: "show", key: i.key, title: i.title, poster: i.poster, year: i.year }));
   }
-  return async function request(command, signal) {
+  async function request(command, signal) {
     try {
       const read = path => get(path, "GET", signal);
       const me = await read("/api/me");
@@ -55,7 +55,9 @@ export default function librarySession() {
       owner = me.profile;
       const { op, id, key, query, saved } = command;
       let data;
-      if (op === "home") {
+      if (op === "authorize") {
+        data = {};
+      } else if (op === "home") {
         await globalThis.nerdflixProgressPending;
         const h = await read("/api/home");
         data = { resume: items(h.continueWatching), recent: items(h.recentlyAdded),
@@ -77,5 +79,7 @@ export default function librarySession() {
     } catch (error) {
       return { error: error.message === "Sign in again" ? error.message : "Unavailable" };
     }
-  };
+  }
+  request.authorized = () => !!current() && owner !== undefined;
+  return request;
 }

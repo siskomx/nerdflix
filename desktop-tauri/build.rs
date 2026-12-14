@@ -27,6 +27,7 @@ fn main() {
         "remembered_servers",
         "combined_library",
         "combined_batch",
+        "combined_sources",
         "manage_saved_library",
         "local_library",
         "host_settings",

@@ -12,14 +12,16 @@ import kotlinx.coroutines.flow.asStateFlow
 
 object HostEntry {
     @Volatile private var lanAddress: String? = null
-    private val origins = MutableStateFlow<String?>(null)
-    internal val runningOrigin = origins.asStateFlow()
-    internal val loopbackOrigin: String? get() = origins.value
+    internal data class RunningHost(val id: String, val origin: String)
+    private val hosts = MutableStateFlow<RunningHost?>(null)
+    internal val runningHost = hosts.asStateFlow()
+    internal val loopbackOrigin: String? get() = hosts.value?.origin
     @Volatile internal var mode = LOCAL
 
-    internal fun rememberAddresses(address: String?, lan: String?) {
-        origins.value = address?.let { "http://$it" }
-        if (address == null) mode = LOCAL
+    internal fun rememberAddresses(address: String?, lan: String?, hostId: String?) {
+        val active = if (address != null && !hostId.isNullOrBlank()) RunningHost("local:$hostId", "http://$address") else null
+        if (active != hosts.value) mode = LOCAL
+        hosts.value = active
         lanAddress = lan
     }
 
@@ -50,9 +52,10 @@ object HostEntry {
         return when (result?.getStringExtra(MODE)) {
             CLIENT -> Selection.Client
             LOCAL, MESH -> {
-                val address = result.getStringExtra(ADDRESS)?.takeIf { it == loopbackOrigin } ?: return null
+                val running = hosts.value ?: return null
+                val address = result.getStringExtra(ADDRESS)?.takeIf { it == running.origin } ?: return null
                 val device = result.getStringExtra(DEVICE)?.takeIf { it.isNotBlank() } ?: return null
-                val hostId = result.getStringExtra(HOST_ID)?.takeIf { it.isNotBlank() } ?: return null
+                val hostId = result.getStringExtra(HOST_ID)?.takeIf { "local:$it" == running.id } ?: return null
                 Selection.Local(address, device, hostId, result.getStringExtra(MODE) == MESH)
             }
             else -> null

@@ -61,7 +61,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           rustup target add aarch64-linux-android x86_64-linux-android armv7-linux-androideabi
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ./library-core/jni/prepare.ps1 -Ndk "$env:ANDROID_HOME/ndk/29.0.14206865"
           foreach ($abi in 'arm64-v8a', 'armeabi-v7a', 'x86_64') {
             ./server-android/prepare.ps1 -Abi $abi
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

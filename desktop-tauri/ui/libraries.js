@@ -4,80 +4,132 @@ const invoke = window.__TAURI__.core.invoke;
 const toggle = document.querySelector("#all-libraries");
 const root = document.querySelector("#combined");
 const settings = document.querySelector("#connection-settings");
-let view;
+const getChoices = (requested = []) => invoke("combined_sources", { requested });
+const localOrigin = choices => choices.find(library => library.id === "local")?.origin ?? null;
+let active;
 let opening = false;
-async function available() {
-  const libs = await invoke("remembered_servers");
-  if (await invoke("local_library", { action: "status" })) {
-    libs.unshift({ id: "local", label: "This device", origin: "" });
-  }
-  return libs;
+
+function close() {
+  active?.view.dispose();
+  active = null;
+  root.replaceChildren();
+  root.hidden = true;
+  settings.hidden = false;
+  toggle.textContent = "All libraries";
 }
+
 async function update() {
-  if (root.hidden) toggle.hidden = !(await available()).length;
+  const selection = active;
+  const sources = selection?.sources.slice() ?? [];
+  const requested = selection?.mode === "mesh" ? sources.map(({ id, session }) => ({ id, session })) : [];
+  const { mode, choices, selected } = await getChoices(requested);
+  if (active !== selection) return;
+  if (selection && (selection.sources.length !== sources.length ||
+      sources.some((source, index) => selection.sources[index] !== source))) return;
+  if (selection && (mode !== selection.mode || localOrigin(choices) !== selection.origin ||
+      sources.some(source => !choices.some(library => library.id === source.id)) ||
+      (mode === "mesh" && (sources.length !== selected.length ||
+        sources.some((source, index) => source.id !== selected[index]))))) {
+    close();
+  }
+  if (!active) toggle.hidden = !choices.length;
 }
 update().catch(() => {});
 window.addEventListener("nerdflix-libraries-changed", () => { void update().catch(() => {}); });
 window.addEventListener("focus", () => {
-  if (root.hidden) update().catch(() => {});
-  else view?.refreshReturned();
+  void update().then(() => active?.view.refreshReturned()).catch(() => {});
 });
+
 toggle.onclick = async () => {
-  if (!root.hidden) {
-    view.dispose();
-    root.replaceChildren();
-    root.hidden = true;
-    settings.hidden = false;
-    toggle.textContent = "All libraries";
+  if (active) {
+    close();
     void update().catch(() => {});
     return;
   }
   if (opening) return;
   opening = true;
-  let libraries;
+  let options;
   try {
-    libraries = await available();
+    options = await getChoices();
+  } catch {
+    return;
   } finally {
     opening = false;
   }
-  if (!libraries.length) return;
-  const sources = [];
+  const { mode, choices, selected } = options;
+  if (!choices.length) return;
+  const origin = localOrigin(choices);
+  function sourceFor(library) {
+    const session = crypto.randomUUID();
+    return { ...library, session, call(request) {
+      return invoke("combined_library", { id: library.id, session, request, mode, localOrigin: origin })
+        .catch(error => ({ error: String(error) }));
+    } };
+  }
+  const sources = selected.map(id => sourceFor(choices.find(library => library.id === id)));
   const controls = document.createElement("div");
   controls.className = "nf-controls";
-  for (const library of libraries) {
-    const b = document.createElement("button");
-    b.textContent = library.label;
-    b.title = library.origin;
-    b.setAttribute("aria-pressed", "false");
-    b.onclick = () => {
-      const existing = sources.findIndex(s => s.id === library.id);
-      if (existing >= 0) {
-        sources.splice(existing, 1);
-        view.reconcile();
-      } else {
-        const session = crypto.randomUUID();
-        const source = { ...library, session, async call(request) {
-          const result = await invoke("combined_library", { id: library.id, session, request })
-            .catch(error => ({ error: String(error) }));
-          if (library.id === "local" && result.localOrigin) source.origin = result.localOrigin;
-          return result;
-        } };
-        sources.push(source);
-        view.refresh(source);
-      }
-      b.setAttribute("aria-pressed", String(existing < 0));
-    };
-    controls.append(b);
-  }
   const tip = document.createElement("p");
   tip.className = "nf-tip";
-  tip.textContent = "Select the signed-in libraries you want to browse together.";
-  controls.prepend(tip);
+  tip.setAttribute("role", "status");
+  if (mode !== "server") {
+    tip.textContent = "Select the signed-in libraries you want to browse together.";
+    controls.append(tip);
+  }
+  const buttons = new Map();
+  let changing = false;
+  for (const library of choices) {
+    const button = document.createElement("button");
+    button.textContent = library.label;
+    button.title = library.origin;
+    button.setAttribute("aria-pressed", String(selected.includes(library.id)));
+    button.disabled = library.id === "local";
+    buttons.set(library.id, button);
+    button.onclick = async () => {
+      if (changing) return;
+      changing = true;
+      button.disabled = true;
+      tip.textContent = "";
+      const selection = active;
+      const existing = sources.some(source => source.id === library.id);
+      const next = sources.filter(source => source.id !== library.id);
+      const added = existing ? null : sourceFor(library);
+      try {
+        if (added && mode === "mesh") {
+          const result = await added.call({ op: "authorize" });
+          if (result.error || !result.data) throw Error(result.error || "Sign in again");
+        }
+        if (active !== selection) return;
+        if (added) next.push(added);
+        const requested = next.map(({ id, session }) => ({ id, session }));
+        const result = await getChoices(requested);
+        if (active !== selection) return;
+        if (result.mode !== mode || localOrigin(result.choices) !== origin) {
+          close();
+          void update().catch(() => {});
+          return;
+        }
+        sources.splice(0, sources.length, ...result.selected.map(id => next.find(source => source.id === id)));
+        for (const [id, control] of buttons) {
+          control.setAttribute("aria-pressed", String(result.selected.includes(id)));
+        }
+        selection.view.reconcile();
+        if (added && sources.includes(added)) selection.view.refresh(added);
+      } catch (error) {
+        tip.textContent = error.message || String(error);
+      } finally {
+        changing = false;
+        button.disabled = false;
+      }
+    };
+    controls.append(button);
+  }
   root.hidden = false;
   settings.hidden = true;
   toggle.textContent = "Back to Settings";
-  view = combinedView(root, sources, controls, {
+  const view = combinedView(root, sources, controls, {
     engine: "native-rust",
     batch: request => invoke("combined_batch", { input: JSON.stringify(request) }).then(JSON.parse),
   });
+  active = { view, mode, origin, sources };
 };

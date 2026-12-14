@@ -7,6 +7,7 @@ use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::{LocalTuner, LocalWebDav};
+pub use nerdflix_library_core::library_selection::LibraryMode as HostMode;
 
 #[derive(Default)]
 pub struct LocalHost(tokio::sync::Mutex<State>);
@@ -15,15 +16,6 @@ pub struct LocalHost(tokio::sync::Mutex<State>);
 struct State {
     mode: HostMode,
     host: Option<nerdflix_server::ServerHandle>,
-}
-
-#[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HostMode {
-    #[default]
-    Client,
-    Server,
-    Mesh,
 }
 
 #[derive(Deserialize)]
@@ -63,6 +55,15 @@ impl LocalHost {
 
     pub async fn mode(&self) -> HostMode {
         self.0.lock().await.mode
+    }
+
+    pub async fn library_context(&self) -> (HostMode, Option<String>) {
+        let state = self.0.lock().await;
+        let origin = state.host.as_ref().and_then(|host| {
+            let status = host.status();
+            status.running.then(|| format!("http://{}", status.address))
+        });
+        (state.mode, origin)
     }
 }
 

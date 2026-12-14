@@ -418,7 +418,7 @@ class ServerActivity : ComponentActivity() {
                 val address = HostSession.state.value.address ?: return@setOnClickListener
                 val device = HostSession.credentials?.second ?: return@setOnClickListener
                 val hostId = HostSession.state.value.hostId ?: return@setOnClickListener
-                if (mode == HostEntry.LOCAL) HostEntry.mode = mode
+                HostEntry.mode = HostEntry.LOCAL
                 setResult(RESULT_OK, Intent().putExtra(HostEntry.MODE, mode)
                     .putExtra(HostEntry.ADDRESS, "http://$address").putExtra(HostEntry.DEVICE, device)
                     .putExtra(HostEntry.HOST_ID, hostId))

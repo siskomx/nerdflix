@@ -48,6 +48,12 @@ internal class CombinedHttpError(val status: Int) : IOException("HTTP $status")
 
 internal suspend fun SourceConnection.combinedRequest(method: String, path: String, json: String? = null): String =
     suspendCancellableCoroutine { continuation ->
+        val running = HostEntry.runningHost.value
+        if (owner.serverId.startsWith("local:") &&
+            (running == null || running.id != owner.serverId || running.origin != origin)) {
+            continuation.resumeWithException(IOException("Local library unavailable"))
+            return@suspendCancellableCoroutine
+        }
         val request = Request.Builder().url(url(path).toString())
             .method(method, json?.toRequestBody("application/json".toMediaType()))
         authorizationHeader()?.let { request.header("Authorization", it) }

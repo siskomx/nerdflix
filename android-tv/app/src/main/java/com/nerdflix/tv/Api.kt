@@ -181,8 +181,10 @@ object Api {
         return registry?.confirmProfile(session, profileId) ?: (session.owner.profileId == profileId)
     }
 
-    fun enterLocal(address: String, device: String, hostId: String) {
-        registry?.enterLocal(address, hostId, device)?.let(::select)
+    fun enterLocal(address: String, device: String, hostId: String): Boolean {
+        val local = registry?.enterLocal(address, hostId, device) ?: return false
+        select(local)
+        return true
     }
 
     internal fun adoptPairing(address: String, device: String) {

@@ -553,6 +553,7 @@ fn main() {
             remembered_servers,
             combined::combined_library,
             combined::combined_batch,
+            combined::combined_sources,
             device::device_library,
             manage_saved_library,
             local_library,

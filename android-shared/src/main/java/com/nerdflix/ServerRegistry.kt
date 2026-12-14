@@ -69,8 +69,10 @@ class ServerRegistry(context: Context) {
 
     @Synchronized fun list(): List<RegisteredServer> = servers.values.toList()
 
-    @Synchronized internal fun available(): List<RegisteredServer> =
-        servers.values.filter { !it.local || it.origin == HostEntry.loopbackOrigin }
+    @Synchronized internal fun available(): List<RegisteredServer> {
+        val running = HostEntry.runningHost.value
+        return servers.values.filter { !it.local || running != null && it.id == running.id && it.origin == running.origin }
+    }
     @Synchronized fun selected(): RegisteredServer? = current?.let(servers::get)
     @Synchronized fun migrate(origin: String, profiles: List<RegisteredProfile>, selectedProfile: String?, legacy: String) {
         if (servers.isNotEmpty() || file.baseFile.exists()) return
@@ -97,8 +99,10 @@ class ServerRegistry(context: Context) {
     @Synchronized fun enterLocal(origin: String, hostId: String, device: String): RegisteredServer? {
         val address = checkedOrigin(origin)?.takeIf { it.startsWith("http://127.0.0.1:") } ?: return null
         require(hostId.isNotBlank())
-        return update(RegisteredServer("local:$hostId", "This device", address, true, hostId,
-            listOf(RegisteredProfile("This device", "1", device, "1")), "1", setOf("directPlay")))
+        val record = RegisteredServer("local:$hostId", "This device", address, true, hostId,
+            listOf(RegisteredProfile("This device", "1", device, "1")), "1", setOf("directPlay"))
+        if (selectLibrarySources(LibraryMode.SERVER, listOf(record), emptyList()) { device.isNotBlank() } == null) return null
+        return update(record)
     }
 
     @Synchronized fun update(server: RegisteredServer): RegisteredServer {

@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 
 mod client_ops;
 pub use client_ops::{MediaKind, media_kind};
+pub mod library_selection;
 pub mod media_decisions;
 pub mod preferences;
 

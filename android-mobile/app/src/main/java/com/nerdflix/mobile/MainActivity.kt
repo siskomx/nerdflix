@@ -42,6 +42,7 @@ import com.nerdflix.discovery.advertisedServers
 import com.nerdflix.host.HostEntry
 import com.nerdflix.host.CombinedHttpError
 import com.nerdflix.host.CombinedSource
+import com.nerdflix.host.LibraryMode
 import com.nerdflix.host.MediaOwner
 import com.nerdflix.host.RegisteredServer
 import com.nerdflix.host.ServerRegistry
@@ -54,6 +55,7 @@ import com.nerdflix.host.configureExternalBrowser
 import com.nerdflix.host.protectedPlayback
 import com.nerdflix.host.checkedOrigin
 import com.nerdflix.host.combinedRequest
+import com.nerdflix.host.selectLibrarySources
 
 /** The phone app is the web UI in a WebView: ask for the server address once, then load it. Pairing and everything else happens in the page. */
 class MainActivity : ComponentActivity() {
@@ -119,10 +121,10 @@ class MainActivity : ComponentActivity() {
             registry = sources
             if (legacy != null) sources.migrate(legacy, emptyList(), null,
                 JSONObject().put("url", legacy).put("alt", prefs.getString("alt", "")).toString())
-            val selected = if (HostEntry.loopbackOrigin == null && sources.list().any { it.local }) sources.returnToClient(resetBrowser = true)
+            val selected = if (sources.available().none { it.local } && sources.list().any { it.local }) sources.returnToClient(resetBrowser = true)
                 else sources.selected()
             lifecycleScope.launch {
-                HostEntry.runningOrigin.collect { if (it == null) returnToClient() }
+                HostEntry.runningHost.collect { if (sources.available().none { it.local }) returnToClient() }
             }
             sources.available().firstOrNull { it.local }?.let { local ->
                 localAddress = local.origin
@@ -141,7 +143,11 @@ class MainActivity : ComponentActivity() {
             HostEntry.Selection.Client -> returnToClient()
             is HostEntry.Selection.Local -> {
                 val sources = registry ?: return
-                val local = sources.enterLocal(selection.address, selection.hostId, selection.device) ?: return
+                val local = sources.enterLocal(selection.address, selection.hostId, selection.device)
+                if (local == null) {
+                    Toast.makeText(this, "Could not open the local library. Check the running host and app build.", Toast.LENGTH_LONG).show()
+                    return
+                }
                 localAddress = selection.address
                 pendingLocalToken = selection.device
                 openWeb(selection.address)
@@ -251,10 +257,14 @@ class MainActivity : ComponentActivity() {
     private fun chooseCombinedLibraries(local: SourceConnection? = null) {
         val page = web ?: return
         val origin = displayedOrigin ?: return
+        val records = registry ?: return
+        val mode = if (local != null || records.selected()?.local == true || HostEntry.mode == HostEntry.MESH) {
+            LibraryMode.MESH
+        } else LibraryMode.CLIENT
         combiningLibraries?.cancel()
         combiningLibraries = lifecycleScope.launch {
             val allowed = if (local == null) rememberBrowserSession(page, origin) else try {
-                local.origin == origin && origin == HostEntry.loopbackOrigin && local.isPairedAdult()
+                local.origin == origin && ownsCombinedSession(CombinedSource("", local)) && local.isPairedAdult()
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -265,28 +275,41 @@ class MainActivity : ComponentActivity() {
                 Toast.makeText(this@MainActivity, "Pair an unlocked adult profile on this library first.", Toast.LENGTH_LONG).show()
                 return@launch
             }
-            val sources = registry?.available().orEmpty().mapNotNull { server ->
-                server.session()?.let { CombinedSource("${server.label} · ${server.profiles.first { p -> p.id == it.owner.profileId }.label}", it) }
-            }
-            if (sources.size < 2) {
+            val servers = records.available()
+            val profiles = servers.mapNotNull { server ->
+                server.session()?.takeIf { it.credential.isNotBlank() }?.let { session ->
+                    val label = server.profiles.first { it.id == session.owner.profileId }.label
+                    server.id to CombinedSource("${server.label} · $label", session)
+                }
+            }.toMap()
+            val requested = servers.sortedBy { it.origin != origin }.map { it.id }
+            val candidateIds = selectLibrarySources(mode, servers, requested) { it.id in profiles } ?: return@launch
+            val sources = candidateIds.mapNotNull(profiles::get)
+            if (mode == LibraryMode.CLIENT && sources.size < 2) {
                 Toast.makeText(this@MainActivity, "Open and pair a device on at least two libraries before using All libraries.", Toast.LENGTH_LONG).show()
                 return@launch
             }
-            val selected = BooleanArray(sources.size) { local != null || sources[it].session.origin == origin }
+            val lockedLocal = HostEntry.runningHost.value?.id?.takeIf { mode == LibraryMode.MESH }
+            val selected = BooleanArray(sources.size) { index ->
+                if (mode == LibraryMode.MESH) candidateIds[index] == lockedLocal else sources[index].session.origin == origin
+            }
             AlertDialog.Builder(this@MainActivity).setTitle("Choose library profiles")
                 .setMultiChoiceItems(sources.map { it.label }.toTypedArray(), selected) { dialog, index, checked ->
-                    val lockedLocal = local != null && sources[index].session.owner.serverId == local.owner.serverId
-                    selected[index] = checked || lockedLocal
-                    if (lockedLocal) (dialog as AlertDialog).listView.setItemChecked(index, true)
+                    val locked = candidateIds[index] == lockedLocal
+                    selected[index] = checked || locked
+                    if (locked) (dialog as AlertDialog).listView.setItemChecked(index, true)
                 }
                 .setPositiveButton("Browse") { _, _ ->
-                    val chosen = sources.filterIndexed { index, _ -> selected[index] }
-                    if (page === web && (local == null || local.origin == HostEntry.loopbackOrigin) &&
-                        chosen.isNotEmpty() && chosen.all(::ownsCombinedSession)) {
+                    if (page !== web || displayedOrigin != origin) return@setPositiveButton
+                    val chosenIds = candidateIds.filterIndexed { index, _ -> selected[index] }
+                    val chosen = selectLibrarySources(mode, records.available(), chosenIds) { server ->
+                        profiles[server.id]?.let(::ownsCombinedSession) == true
+                    }?.mapNotNull(profiles::get) ?: return@setPositiveButton
+                    if (chosen.isNotEmpty()) {
                         combinedPage?.returning?.close()
                         combinedLibrariesDialog?.dismiss()
                         combinedPage = null
-                        if (chosen.any { it.session.origin == HostEntry.loopbackOrigin }) HostEntry.mode = HostEntry.MESH
+                        if (mode == LibraryMode.MESH) HostEntry.mode = HostEntry.MESH
                         updateBackCallback()
                         combinedLibrariesDialog = showPhoneLibraries(chosen, ::openCombinedTitle)
                     }

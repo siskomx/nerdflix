@@ -56,6 +56,7 @@ android {
 androidComponents {
     onVariants(selector().withBuildType("hostDebug")) { variant ->
         val serverJni = project.file("../../server-android/build/jni")
+        val libraryJni = project.file("../../library-core/jni/build/android")
         val abis = listOf("arm64-v8a", "x86_64", "armeabi-v7a", "x86")
         val staged = abis.take(2).filter { abi ->
             serverJni.resolve("$abi/libnerdflix_server_android.so").isFile
@@ -65,6 +66,9 @@ androidComponents {
             doFirst {
                 check(staged.isNotEmpty()) {
                     "Run server-android/prepare.ps1 before assembling the host APK."
+                }
+                check(staged.all { libraryJni.resolve("$it/libnerdflix_library_jni.so").isFile }) {
+                    "Run server-android/prepare.ps1 for each staged ABI to build the matching library JNI."
                 }
             }
         }

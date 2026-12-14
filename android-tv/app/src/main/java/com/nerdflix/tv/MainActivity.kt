@@ -4,8 +4,10 @@ import android.os.Bundle
 import android.content.Intent
 import com.nerdflix.host.HostEntry
 import com.nerdflix.host.CombinedSource
+import com.nerdflix.host.LibraryMode
 import com.nerdflix.host.MediaOwner
 import com.nerdflix.host.SourceConnection
+import com.nerdflix.host.selectLibrarySources
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -284,23 +286,28 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
         val a = activity ?: return
         val initial = Api.selectedServer() ?: return
         val current = initial.session() ?: return
+        val mode = if (mesh || initial.local || HostEntry.mode == HostEntry.MESH) LibraryMode.MESH else LibraryMode.CLIENT
         fun stillSelected() = Api.selectedServer()?.session()?.let {
-            it.owner == current.owner && it.origin == current.origin
+            it.owner == current.owner && it.origin == current.origin && it.matchesCredential(current.credential)
         } == true
         fun chooseLibraries(primaryGrant: CombinedPinGrant?) {
             if (!stillSelected()) return
-            val choices = Api.servers().filter { it.id != current.owner.serverId && it.profiles.isNotEmpty() &&
-                (!it.local || it.origin == HostEntry.loopbackOrigin) }
-            if (choices.isEmpty()) {
+            val servers = Api.servers()
+            val candidates = selectLibrarySources(mode, servers, listOf(initial.id) + servers.map { it.id }) {
+                it.profiles.any { profile -> profile.credential.isNotBlank() }
+            } ?: return
+            val choices = candidates.mapNotNull { id ->
+                servers.firstOrNull { it.id == id && !it.local && (mode == LibraryMode.MESH || it.id != initial.id) }
+            }
+            if (mode == LibraryMode.CLIENT && choices.isEmpty()) {
                 android.widget.Toast.makeText(a, "Pair another library to use the combined view.", android.widget.Toast.LENGTH_LONG).show()
                 return
             }
             val picked = mutableMapOf<String, String>()
-            if (mesh) choices.forEach { server -> server.selectedProfile?.let { picked[server.id] = it } }
             fun chooseProfiles() {
-                val active = Api.selectedServer() ?: return
                 if (!stillSelected()) return
-                val dialog = android.app.AlertDialog.Builder(a).setTitle("Choose a paired profile for each library")
+                val dialog = android.app.AlertDialog.Builder(a)
+                    .setTitle(if (mode == LibraryMode.MESH) "Add paired profiles to This device" else "Choose a paired profile for each library")
                     .setItems(choices.map { server ->
                         val profile = server.profiles.firstOrNull { it.id == picked[server.id] }
                         "${server.label} · ${profile?.label ?: "Excluded"}"
@@ -316,17 +323,28 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
                     }
                     .setNegativeButton("Cancel", null).setPositiveButton("Open") { _, _ ->
                         if (!stillSelected()) return@setPositiveButton
-                        val peers = Api.servers().mapNotNull { server ->
-                            picked[server.id]?.let { server.session(it) }?.let { CombinedSource(server.label, it) }
-                        }
-                        if (peers.isNotEmpty()) {
-                            if (active.local || peers.any { it.session.origin == HostEntry.loopbackOrigin }) {
-                                HostEntry.mode = HostEntry.MESH
+                        val records = Api.servers()
+                        val profiles = records.mapNotNull { server ->
+                            val session = when {
+                                server.id == initial.id && (server.local || mode == LibraryMode.CLIENT ||
+                                    picked[server.id] == current.owner.profileId) -> current
+                                server.local -> server.session()
+                                else -> picked[server.id]?.let { server.session(it) }
                             }
-                            combined = CombinedSelection(listOf(CombinedSource(active.label, current)) + peers, primaryGrant)
+                            session?.takeIf { it.credential.isNotBlank() }?.let {
+                                server.id to CombinedSource(server.label, it)
+                            }
+                        }.toMap()
+                        val pickedIds = records.map { it.id }.filter(picked::containsKey)
+                        val requested = if (mode == LibraryMode.CLIENT) listOf(initial.id) + pickedIds else pickedIds
+                        val selected = selectLibrarySources(mode, records, requested) { it.id in profiles }
+                            ?.mapNotNull(profiles::get) ?: return@setPositiveButton
+                        if (mode == LibraryMode.MESH || selected.size > 1) {
+                            if (mode == LibraryMode.MESH) HostEntry.mode = HostEntry.MESH
+                            combined = CombinedSelection(selected, primaryGrant)
                         }
                     }.show()
-                dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).isEnabled = picked.isNotEmpty()
+                dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).isEnabled = mode == LibraryMode.MESH || picked.isNotEmpty()
             }
             chooseProfiles()
         }
@@ -354,19 +372,20 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
         rev++
     }
     LaunchedEffect(Unit) {
-        HostEntry.runningOrigin.collect { if (it == null) returnToClient() }
+        HostEntry.runningHost.collect { if (Api.hasLocalServer() && Api.servers().none { it.local }) returnToClient() }
     }
     LaunchedEffect(hostSelection) {
         when (val selection = hostSelection ?: return@LaunchedEffect) {
             HostEntry.Selection.Client -> returnToClient()
             is HostEntry.Selection.Local -> {
-                if (selection.address == HostEntry.loopbackOrigin) {
-                    Api.enterLocal(selection.address, selection.device, selection.hostId)
+                if (Api.enterLocal(selection.address, selection.device, selection.hostId)) {
                     resetProfileView(keepPlayback = true)
                     adding = false
                     paired = Api.token.isNotEmpty()
                     rev++
                     if (selection.mesh) enterCombined(mesh = true)
+                } else {
+                    android.widget.Toast.makeText(ctx, "Could not open the local library. Check the running host and app build.", android.widget.Toast.LENGTH_LONG).show()
                 }
             }
         }

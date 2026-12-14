@@ -3,7 +3,11 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::{preferences::browser_address, VERSION};
+use crate::{
+    library_selection::{select_libraries, LibraryMode, LibrarySource, RunningLibrary},
+    preferences::browser_address,
+    VERSION,
+};
 
 #[derive(Deserialize)]
 struct Request {
@@ -16,6 +20,12 @@ struct Request {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Action {
+    LibrarySelection {
+        mode: LibraryMode,
+        sources: Vec<LibrarySource>,
+        running: Option<RunningLibrary>,
+        selected: Vec<String>,
+    },
     DeviceCatalog {
         files: Vec<DeviceFile>,
         kind: Option<MediaKind>,
@@ -202,6 +212,12 @@ pub fn dispatch(input: Value) -> Result<Value, &'static str> {
         return Err("unsupported_version");
     }
     let result = match request.action {
+        Action::LibrarySelection {
+            mode,
+            sources,
+            running,
+            selected,
+        } => json!(select_libraries(mode, &sources, running.as_ref(), &selected)?),
         Action::DeviceCatalog { files, kind, query } => json!(catalogue(files, kind, &query)),
         Action::BrowserNavigation {
             url,
