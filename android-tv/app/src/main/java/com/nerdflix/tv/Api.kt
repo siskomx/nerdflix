@@ -52,7 +52,13 @@ fun LiveChannel.asItem() = Item(id = -id, type = "live", title = name, art = log
 @Serializable data class LiveGuide(val channels: List<LiveChannel> = emptyList(),
     val countries: List<String> = emptyList(), val langs: List<String> = emptyList(), val recent: List<Int> = emptyList())
 @Serializable data class Found(val items: List<Item> = emptyList(), val shows: List<Show> = emptyList())
-@Serializable data class Me(val profileName: String = "Profile", val locked: Boolean = false, val profile: Int = 0, val kind: String? = null)
+@Serializable data class Me(
+    val profileName: String = "Profile",
+    val locked: Boolean = false,
+    val profile: Int = 0,
+    val kind: String? = null,
+    val profileKids: Boolean? = null,
+)
 @Serializable data class Account(val name: String, val token: String)
 @Serializable data class Pairing(val code: String, val pollSecret: String)
 @Serializable data class Poll(val status: String, val token: String? = null)
