@@ -40,6 +40,7 @@ pub struct AppState {
     pub storage: Option<Arc<dyn crate::StorageProvider>>,
     pub webdav: Mutex<HashMap<String, crate::host_webdav::WebDav>>,
     pub tv_open: crate::profile_preferences::TvOpen,
+    pub vpn: crate::vpn::Vpn,
     pub capabilities: crate::HostCapabilities,
     pub media_root: String,
     pub recording_dir: Option<PathBuf>,
@@ -332,6 +333,8 @@ pub fn start_background(
     workers.extend(crate::remotes::start(state));
     workers.push(crate::remote_access::start(state));
     workers.push(crate::direct::start(state));
+    workers.push(crate::vpn::worker(state.clone()));
+    workers.extend(crate::pangolin_connector::start(state));
     let playback_state = Arc::downgrade(state);
     workers.push(tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(15));
@@ -393,6 +396,8 @@ pub fn router(state: Shared, web: PathBuf) -> Router {
     }
     account::routes(&mut api);
     crate::profile_preferences::routes(&mut api);
+    crate::webvideo::routes(&mut api);
+    crate::vpn::routes(&mut api);
     crate::agents::routes(&mut api);
     crate::books::routes(&mut api);
     crate::admin::routes(&mut api);

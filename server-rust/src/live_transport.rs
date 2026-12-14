@@ -14,11 +14,12 @@ pub(crate) struct Transport {
 
 impl Transport {
     pub(crate) async fn open(stream: Stream) -> Result<Self, &'static str> {
-        let response = network::get(
+        let response = network::get_via(
             stream.url,
             HeaderMap::new(),
             stream.trusted.as_deref(),
             Duration::from_secs(10),
+            stream.proxy,
         )
         .await
         .map_err(|_| "the tuner is unavailable")?;

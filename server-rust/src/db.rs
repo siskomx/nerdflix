@@ -105,13 +105,16 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
             ("max_conn", "INTEGER"),
             ("epg_url", "TEXT"),
             ("content", "TEXT"),
+            ("use_vpn", "INTEGER NOT NULL DEFAULT 0"),
+            ("public_streams", "INTEGER NOT NULL DEFAULT 0"),
             ("refreshed_at", "INTEGER"),
         ],
     )?;
     add_columns(
         &tx,
         "live_channels",
-        &[("epg_id", "TEXT"), ("stream_url", "TEXT")],
+        &[("epg_id", "TEXT"), ("stream_url", "TEXT"), ("country", "TEXT"), ("lang", "TEXT"),
+            ("health_ok", "INTEGER"), ("health_at", "INTEGER")],
     )?;
     add_columns(
         &tx,

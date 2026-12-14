@@ -562,7 +562,7 @@ async fn begin(state: Shared, row: Value, workers: &mut JoinSet<()>) -> ApiResul
     let input = if state.recording_dir.is_some() {
         CaptureInput::Transport(stream)
     } else {
-        CaptureInput::Relay(Relay::start(stream.url, stream.trusted).await.map_err(ApiError::internal)?)
+        CaptureInput::Relay(Relay::start_via(stream.url, stream.trusted, stream.proxy).await.map_err(ApiError::internal)?)
     };
     let dst = dir.join(&file);
     let output_directory = dir.to_str().ok_or_else(|| ApiError::bad("recording path is not UTF-8"))?.to_owned();

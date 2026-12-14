@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
+pub mod media_decisions;
 pub mod preferences;
 
 pub const VERSION: u32 = 1;

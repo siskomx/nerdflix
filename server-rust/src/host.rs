@@ -374,6 +374,7 @@ pub async fn start(mut config: ServerConfig) -> Result<ServerHandle> {
         storage: config.storage,
         webdav: Default::default(),
         tv_open: Default::default(),
+        vpn: Default::default(),
         capabilities: config.capabilities,
         media_root: config.media_root,
         recording_dir: config.recording_dir,
@@ -447,10 +448,12 @@ pub async fn start(mut config: ServerConfig) -> Result<ServerHandle> {
             stopping_state.agents.shutdown();
             stopping_state.recorder.stop();
             stopping_state.playback.stop_all();
+            stopping_state.vpn.stop();
         })
         .await;
         state.recorder.stop();
         state.playback.stop_all();
+        state.vpn.stop();
         if let Some((recorder, workers)) = background {
             for worker in &workers {
                 worker.abort();

@@ -76,6 +76,7 @@ pub fn routes(api: &mut Api) {
         put(update_channel),
     );
     api.route("/live/guide", Method::GET, Adults, get(guide));
+    api.route("/live/check", Method::POST, Adults, post(check_channels));
     api.route("/live/discover", Method::POST, Adults, post(discover));
     api.route(
         "/live/channels/{id}/playback",
@@ -101,10 +102,12 @@ pub fn routes(api: &mut Api) {
 pub struct Stream {
     pub url: Url,
     pub trusted: Option<String>,
+    pub proxy: Option<&'static str>,
     pub source: i64,
     pub max: usize,
     radio: bool,
     plain: bool,
+    public_streams: bool,
 }
 
 fn stream_url(row: &Value) -> ApiResult<Stream> {
@@ -167,20 +170,26 @@ fn stream_url(row: &Value) -> ApiResult<Stream> {
     Ok(Stream {
         url,
         trusted,
+        proxy: None,
         source: row["source_id"].as_i64().unwrap_or(0),
         max,
         radio,
         plain,
+        public_streams: row["public_streams"] == 1,
     })
 }
 
 pub async fn resolve(state: Shared, id: i64) -> ApiResult<Stream> {
-    let row=with_db(state,move|db,_|{
-        rows(db,"SELECT c.ref,c.stream_url,c.grp,c.source_id,s.type,s.url,s.username,s.password,s.max_conn
-            FROM live_channels c JOIN live_sources s ON s.id=c.source_id WHERE c.id=? AND s.enabled=1",[id])?
+    let row=with_db(state.clone(),move|db,_|{
+        rows(db,"SELECT c.ref,c.stream_url,c.grp,c.source_id,s.type,s.url,s.username,s.password,s.max_conn,
+            s.use_vpn,s.public_streams FROM live_channels c JOIN live_sources s ON s.id=c.source_id WHERE c.id=? AND s.enabled=1",[id])?
             .pop().ok_or_else(ApiError::missing)
     }).await?;
-    let stream = stream_url(&row)?;
+    let mut stream = stream_url(&row)?;
+    if row["use_vpn"] == 1 {
+        stream.proxy = Some(state.vpn.proxy().ok_or_else(|| ApiError::upstream("The VPN for this channel is unavailable"))?);
+        stream.trusted = None;
+    }
     network::client_for(
         &stream.url,
         stream.trusted.as_deref(),
@@ -193,6 +202,7 @@ pub async fn resolve(state: Shared, id: i64) -> ApiResult<Stream> {
 
 async fn playback(
     State(state): State<Shared>,
+    Extension(p): Extension<Principal>,
     Path(id): Path<i64>,
     body: Option<Json<Value>>,
 ) -> ApiResult<Response> {
@@ -204,19 +214,22 @@ async fn playback(
     {
         let exp = now_ms() / 1000 + 120;
         let sig = state.auth.sign_live_transport(id, exp);
+        note_view(&state, p.profile, id).await;
         return Ok(Json(json!({
             "mode":"direct","live":true,"url":format!("/api/stream/live/{id}/channel.ts?exp={exp}&sig={sig}")
         })).into_response());
     }
     if let Some(replace) = body["replace"].as_str() {
-        state.playback.stop(replace);
+        state.playback.stop_user(replace, p.profile);
     }
     if body["direct"] == true
         && stream.plain
-        && stream.radio
+        && stream.proxy.is_none()
+        && (stream.radio || stream.public_streams && network::host_is_public(&stream.url))
         && stream.url.query().is_none()
         && stream.url.fragment().is_none()
     {
+        note_view(&state, p.profile, id).await;
         return Ok(Json(
             json!({"mode":"direct","live":true,"url":stream.url.as_str(),"sid":null,
             "audioTracks":[],"subTracks":[],"audioSel":null,"subSel":null}),
@@ -233,11 +246,14 @@ async fn playback(
         audio: track("audio"),
         subtitle: track("sub"),
     };
-    let relay = Relay::start(stream.url, stream.trusted)
+    let relay = Relay::start_via(stream.url, stream.trusted, stream.proxy)
         .await
         .map_err(ApiError::internal)?;
     match state.playback.live(relay, opts).await {
-        Ok(result) => Ok(Json(result).into_response()),
+        Ok(result) => {
+            note_view(&state, p.profile, id).await;
+            Ok(Json(result).into_response())
+        },
         Err(LiveError::Busy) => Ok((
             StatusCode::CONFLICT,
             Json(json!({"error":"all tuners busy"})),
@@ -573,7 +589,7 @@ fn source_json(r: &Value) -> Value {
     json!({"id":r["id"],"type":r["type"],"name":r["name"],"url":r["url"],"enabled":r["enabled"]!=0,
         "hasCredentials":r["username"].as_str().is_some_and(|s|!s.is_empty())||r["password"].as_str().is_some_and(|s|!s.is_empty()),
         "hasGuide":!r["epg_url"].is_null()||r["type"]=="xtream"||r["type"]=="hdhomerun",
-        "refreshedAt":r["refreshed_at"],"channels":r["n"],"epgUrl":r["epg_url"],"maxConn":r["max_conn"]})
+        "refreshedAt":r["refreshed_at"],"channels":r["n"],"epgUrl":r["epg_url"],"maxConn":r["max_conn"],"vpn":r["use_vpn"]==1,"publicStreams":r["public_streams"]==1})
 }
 
 fn source_rows(db: &Connection, id: Option<i64>) -> ApiResult<Vec<Value>> {
@@ -631,9 +647,11 @@ async fn add_source(
     if kind == "xtream" && (user.is_none() || password.is_none()) {
         return Err(ApiError::bad("xtream needs username and password"));
     }
+    let vpn = body["vpn"].as_bool().unwrap_or(false);
+    let public_streams = body["publicStreams"] == true && kind == "m3u" && !vpn;
     with_db(state,move|db,_|{
-        let id=db.prepare("INSERT INTO live_sources (type,name,url,username,password,epg_url,content) VALUES (?,?,?,?,?,?,?)")?
-            .insert(params![kind,name,url,user,password,epg,content])?;
+        let id=db.prepare("INSERT INTO live_sources (type,name,url,username,password,epg_url,content,use_vpn,public_streams) VALUES (?,?,?,?,?,?,?,?,?)")?
+            .insert(params![kind,name,url,user,password,epg,content,vpn,public_streams])?;
         Ok(Json(source_json(&source_row(db,id)?)))
     }).await
 }
@@ -653,9 +671,11 @@ async fn update_source(
         let epg=if body["epgUrl"].is_string(){guide_url(&body["epgUrl"])?}else{old["epg_url"].as_str().map(str::to_owned)};
         let secret=|key:&str| if body[key].is_string(){string(&body[key],200)}else{old[key].as_str().map(str::to_owned)};
         let maximum=if let Some(value)=body.get("maxConn"){positive(value)}else{old["max_conn"].as_i64()};
-        db.execute("UPDATE live_sources SET name=?,url=?,enabled=?,username=?,password=?,epg_url=?,max_conn=? WHERE id=?",
+        let vpn = body["vpn"].as_bool().unwrap_or(old["use_vpn"] == 1);
+        let public = body["publicStreams"].as_bool().unwrap_or(old["public_streams"] == 1) && old["type"] == "m3u" && !vpn;
+        db.execute("UPDATE live_sources SET name=?,url=?,enabled=?,username=?,password=?,epg_url=?,max_conn=?,use_vpn=?,public_streams=? WHERE id=?",
             params![trimmed(&body["name"],60).as_deref().or(old["name"].as_str()),url,
-                body["enabled"].as_bool().unwrap_or(old["enabled"]!=0),secret("username"),secret("password"),epg,maximum,id])?;
+                body["enabled"].as_bool().unwrap_or(old["enabled"]!=0),secret("username"),secret("password"),epg,maximum,vpn,public,id])?;
         Ok(Json(source_json(&source_row(db,id)?)))
     }).await
 }
@@ -677,7 +697,8 @@ async fn remove_source(
 
 fn channel_json(row: &Value) -> Value {
     json!({"id":row["id"],"sourceId":row["source_id"],"number":row["number"],"name":row["name"],
-        "logo":row["logo"],"group":row["grp"],"hidden":row["hidden"]!=0})
+        "logo":row["logo"],"group":row["grp"],"hidden":row["hidden"]!=0,
+        "country":row["country"],"lang":row["lang"],"available":row["health_ok"]!=0})
 }
 
 async fn channels(State(state): State<Shared>, Extension(p): Extension<Principal>) -> ApiResult {
@@ -697,15 +718,84 @@ async fn update_channel(
     with_db(state,move|db,_|{
         let select="SELECT c.* FROM live_channels c JOIN live_sources s ON s.id=c.source_id WHERE c.id=? AND s.enabled=1";
         let current=rows(db,select,[id])?.pop().ok_or_else(ApiError::missing)?;
-        db.execute("UPDATE live_channels SET name=?,number=?,hidden=? WHERE id=?",
+        let country = if body.get("country").is_some() { trimmed(&body["country"],16).map(|s| nerdflix_library_core::media_decisions::country_key(&s)) } else { current["country"].as_str().map(String::from) };
+        let lang = if body.get("lang").is_some() { trimmed(&body["lang"],40).map(|s| nerdflix_library_core::media_decisions::language_key(&s)) } else { current["lang"].as_str().map(String::from) };
+        db.execute("UPDATE live_channels SET name=?,number=?,hidden=?,country=?,lang=? WHERE id=?",
             params![trimmed(&body["name"],120).as_deref().or(current["name"].as_str()),positive(&body["number"]).or(current["number"].as_i64()),
-                body["hidden"].as_bool().unwrap_or(current["hidden"]!=0),id])?;
+                body["hidden"].as_bool().unwrap_or(current["hidden"]!=0),country,lang,id])?;
         Ok(Json(channel_json(&rows(db,select,[id])?.pop().ok_or_else(ApiError::missing)?)))
     }).await
 }
 
+async fn note_view(state: &Shared, profile: i64, channel: i64) {
+    let _ = with_db(state.clone(), move |db, _| {
+        db.execute("INSERT INTO live_recent(profile_id,channel_id,viewed_at) VALUES (?1,?2,?3)
+            ON CONFLICT(profile_id,channel_id) DO UPDATE SET viewed_at=excluded.viewed_at",
+            params![profile,channel,now_ms()])?;
+        db.execute("DELETE FROM live_recent WHERE profile_id=?1 AND channel_id NOT IN (
+            SELECT channel_id FROM live_recent WHERE profile_id=?1 ORDER BY viewed_at DESC,channel_id LIMIT 32
+        )", [profile])?;
+        Ok(())
+    }).await;
+}
+
+static HEALTH_SCAN: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
+async fn check_channels(State(state): State<Shared>, Extension(p): Extension<Principal>) -> ApiResult {
+    crate::account::admin_only(p)?;
+    let permit = HEALTH_SCAN.try_acquire().map_err(|_| ApiError::rate("A Live TV check is already running"))?;
+    let channels = with_db(state.clone(), |db, _| {
+        let rows = rows(db,"SELECT c.id, c.ref, c.stream_url, c.grp, c.source_id, s.type, s.url,
+            s.username, s.password, s.max_conn,s.use_vpn,s.public_streams FROM live_channels c
+            JOIN live_sources s ON s.id=c.source_id WHERE s.enabled=1 AND s.type='m3u' AND c.hidden=0
+            ORDER BY coalesce(c.health_at, 0),c.id LIMIT 2000",[])?;
+        Ok(rows)
+    }).await?;
+    tokio::spawn(async move {
+        let _permit = permit;
+        for batch in channels.chunks(8) {
+            let mut probes = tokio::task::JoinSet::new();
+            for row in batch.iter().cloned() {
+                let state = state.clone();
+                probes.spawn(async move {
+                    let id = row["id"].as_i64()?;
+                    let stream = stream_url(&row).ok()?;
+                    let vpn = row["use_vpn"] == 1;
+                    let proxy = if vpn { Some(state.vpn.proxy()?) } else { None };
+                    let mut headers = axum::http::HeaderMap::new();
+                    headers.insert("range", axum::http::HeaderValue::from_static("bytes=0-4095"));
+                    let healthy = tokio::time::timeout(Duration::from_secs(6), async {
+                        let response = network::get_via(stream.url, headers, stream.trusted.as_deref(), Duration::from_secs(5), proxy).await;
+                        match response {
+                            Ok(mut response) if response.status().is_success() =>
+                                response.chunk().await.is_ok_and(|chunk| chunk.is_some_and(|b| !b.is_empty())),
+                            _ => false,
+                        }
+                    }).await.unwrap_or(false);
+                    Some((id, row["ref"].as_str()?.to_string(), healthy))
+                });
+            }
+            let mut results = Vec::new();
+            while let Some(entry) = probes.join_next().await {
+                if let Ok(Some(result)) = entry { results.push(result); }
+            }
+            if with_db(state.clone(), move |db, _| {
+                let tx = db.transaction()?;
+                for (id, reference, healthy) in results {
+                    tx.execute("UPDATE live_channels SET health_ok=?1,health_at=?2 WHERE id=?3 AND ref=?4",
+                        params![healthy,now_ms(),id,reference])?;
+                }
+                tx.commit()?;
+                Ok(())
+            }).await.is_err() { break; }
+        }
+    });
+    Ok(Json(json!({"started":true})))
+}
+
 async fn guide(
     State(state): State<Shared>,
+    Extension(p): Extension<Principal>,
     Query(query): Query<HashMap<String, String>>,
 ) -> ApiResult {
     let start = tv::at(&query);
@@ -715,6 +805,34 @@ async fn guide(
         let mut args=Vec::<SqlValue>::new();
         let filter=|key:&str| query.get(key).filter(|value|!value.is_empty());
         let radio=filter("radio").map(String::as_str);
+        if filter("unavailable").map(String::as_str) != Some("1") {
+            where_sql.push_str(" AND coalesce(c.health_ok,1)<>0");
+        }
+        if let Some(country) = filter("country") {
+            where_sql.push_str(" AND c.country=?");
+            args.push(SqlValue::Text(nerdflix_library_core::media_decisions::country_key(country)));
+        }
+        if let Some(language) = filter("lang") {
+            let mine = language == "mine";
+            let langs: Vec<String> = if mine { crate::profile_preferences::profile_languages(db, p.profile) }
+                else { language.split(',').filter(|value| !value.is_empty() && *value != "*").take(20)
+                    .map(nerdflix_library_core::media_decisions::language_key).collect() };
+            if !langs.is_empty() || !mine && language.contains('*') {
+                where_sql.push_str(" AND (");
+                if mine || language.contains('*') {
+                    where_sql.push_str("c.lang IS NULL");
+                    if !langs.is_empty() { where_sql.push_str(" OR "); }
+                }
+                if !langs.is_empty() {
+                    where_sql.push_str(&format!("c.lang IN ({})", vec!["?";langs.len()].join(",")));
+                    args.extend(langs.into_iter().map(SqlValue::Text));
+                }
+                where_sql.push(')');
+            }
+        }
+        if filter("guide").map(String::as_str) == Some("only") {
+            where_sql.push_str(" AND EXISTS(SELECT 1 FROM live_epg e WHERE e.source_id=c.source_id AND e.epg_id=c.epg_id)");
+        }
         if let Some(group)=filter("group"){where_sql.push_str(" AND c.grp=?");args.push(SqlValue::Text(group.clone()));}
         match radio{
             Some("only")=>where_sql.push_str(" AND coalesce(c.grp,'') LIKE 'Radio%'"),
@@ -737,8 +855,13 @@ async fn guide(
         let limit=filter("limit").and_then(|n|n.parse::<i64>().ok()).filter(|n|*n!=0).unwrap_or(200).clamp(1,500);
         let offset=filter("offset").and_then(|n|n.parse::<i64>().ok()).unwrap_or(0).max(0);
         args.extend([SqlValue::Integer(limit),SqlValue::Integer(offset)]);
+        let order = if filter("guide").map(String::as_str) == Some("first") {
+            "EXISTS(SELECT 1 FROM live_epg e WHERE e.source_id=c.source_id AND e.epg_id=c.epg_id) DESC,"
+        } else { "" };
         let mut channels=rows(db,&format!("SELECT c.id,c.number,CASE WHEN s.type='hdhomerun' THEN c.ref ELSE cast(c.number AS TEXT) END label,
-            c.name,c.logo,c.grp \"group\" {where_sql} ORDER BY c.number,c.id LIMIT ? OFFSET ?"),params_from_iter(args))?;
+            c.name,c.logo,c.grp \"group\",c.country,c.lang,coalesce(c.health_ok,1) available,
+            CASE WHEN s.type='m3u' AND s.public_streams=1 AND s.use_vpn=0 THEN c.stream_url END candidate
+            {where_sql} ORDER BY {order}c.number,c.id LIMIT ? OFFSET ?"),params_from_iter(args))?;
         let ids:Vec<_>=channels.iter().filter_map(|channel|channel["id"].as_i64()).collect();
         let mut by_id=HashMap::<i64,Vec<Value>>::new();
         if !ids.is_empty(){
@@ -753,8 +876,23 @@ async fn guide(
                 by_id.entry(id).or_default().push(slot);
             }
         }
-        for channel in &mut channels{channel["slots"]=json!(by_id.remove(&channel["id"].as_i64().unwrap()).unwrap_or_default());}
-        Ok(Json(json!({"total":total,"groups":groups,"channels":channels})))
+        for channel in &mut channels {
+            channel["slots"]=json!(by_id.remove(&channel["id"].as_i64().unwrap()).unwrap_or_default());
+            let candidate = channel.as_object_mut().and_then(|obj| obj.remove("candidate"));
+            if let Some(url) = candidate.as_ref().and_then(Value::as_str).and_then(|s| network::http_url(s).ok())
+                .filter(|url| network::host_is_public(url) && url.query().is_none() && url.fragment().is_none())
+            {
+                channel["publicUrl"] = json!(url.as_str());
+            }
+        }
+        let facet = |column: &str| -> rusqlite::Result<Vec<String>> {
+            db.prepare(&format!("SELECT DISTINCT c.{column} FROM live_channels c JOIN live_sources s ON s.id=c.source_id
+                WHERE s.enabled=1 AND c.hidden=0 AND c.{column} IS NOT NULL ORDER BY c.{column}"))?
+                .query_map([], |row| row.get(0))?.collect()
+        };
+        let recent: Vec<i64> = db.prepare("SELECT channel_id FROM live_recent WHERE profile_id=?1 ORDER BY viewed_at DESC,channel_id LIMIT 20")?
+            .query_map([p.profile], |row| row.get(0))?.collect::<Result<_,_>>()?;
+        Ok(Json(json!({"total":total,"groups":groups,"channels":channels,"countries":facet("country")?,"langs":facet("lang")?,"recent":recent})))
     }).await
 }
 
@@ -767,6 +905,8 @@ struct Imported {
     group: Option<String>,
     epg: Option<String>,
     stream: Option<String>,
+    country: Option<String>,
+    lang: Option<String>,
 }
 
 struct Programme {
@@ -852,6 +992,10 @@ fn m3u(text: &str) -> (Vec<Imported>, Option<String>) {
                         .map(|g| g.chars().take(80).collect()),
                     epg,
                     stream: Some(line.into()),
+                    country: attr.get("tvg-country").or_else(|| attr.get("country")).filter(|s| !s.is_empty())
+                        .map(|value| nerdflix_library_core::media_decisions::country_key(value)),
+                    lang: attr.get("tvg-language").or_else(|| attr.get("language")).filter(|s| !s.is_empty())
+                        .map(|value| nerdflix_library_core::media_decisions::language_key(value)),
                 });
             }
         }
@@ -931,15 +1075,21 @@ fn replace_channels(
     maximum: Option<i64>,
 ) -> ApiResult<i64> {
     let tx = db.transaction()?;
-    let hidden: HashSet<String> = tx
-        .prepare("SELECT ref FROM live_channels WHERE source_id=? AND hidden=1")?
+    let mut obsolete: HashSet<String> = tx
+        .prepare("SELECT ref FROM live_channels WHERE source_id=?")?
         .query_map([id], |row| row.get(0))?
         .collect::<Result<_, _>>()?;
-    tx.execute("DELETE FROM live_channels WHERE source_id=?", [id])?;
     for (i, channel) in list.into_iter().enumerate() {
+        obsolete.remove(&channel.reference);
         let number = channel.number.unwrap_or(i as i64 + 1);
-        tx.execute("INSERT OR IGNORE INTO live_channels (source_id,number,name,logo,grp,ref,hidden,epg_id,stream_url) VALUES (?,?,?,?,?,?,?,?,?)",
-            params![id,number,channel.name,channel.logo,channel.group,channel.reference,hidden.contains(&channel.reference),channel.epg,channel.stream])?;
+        tx.execute("INSERT INTO live_channels (source_id,number,name,logo,grp,ref,epg_id,stream_url,country,lang) VALUES (?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(source_id,ref) DO UPDATE SET number=excluded.number,name=excluded.name,
+            logo=excluded.logo,grp=excluded.grp,epg_id=excluded.epg_id,stream_url=excluded.stream_url,
+            country=coalesce(excluded.country,country),lang=coalesce(excluded.lang,lang)",
+            params![id,number,channel.name,channel.logo,channel.group,channel.reference,channel.epg,channel.stream,channel.country,channel.lang])?;
+    }
+    for reference in obsolete {
+        tx.execute("DELETE FROM live_channels WHERE source_id=?1 AND ref=?2", params![id, reference])?;
     }
     tx.execute(
         "UPDATE live_sources SET refreshed_at=?,max_conn=coalesce(?,max_conn) WHERE id=?",
@@ -1045,6 +1195,7 @@ fn xtream_channels(streams: &Value, categories: &Value) -> Vec<Imported> {
                 group: scalar(&row["category_id"], 20).and_then(|key| groups.get(&key).cloned()),
                 epg: scalar(&row["epg_channel_id"], 120),
                 stream: None,
+                ..Imported::default()
             })
         })
         .collect()

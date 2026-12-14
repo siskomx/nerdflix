@@ -45,6 +45,7 @@ pub(crate) fn app_state(work: &TempDir) -> http::Shared {
         storage: None,
         webdav: Default::default(),
         tv_open: Default::default(),
+        vpn: Default::default(),
         capabilities: crate::HostCapabilities::standalone(),
         public_url: None,
         port: 8080,

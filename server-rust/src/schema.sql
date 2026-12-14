@@ -92,6 +92,26 @@ CREATE TABLE IF NOT EXISTS channels (
     epoch INTEGER NOT NULL,
     hidden INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS webvideo_sources (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    api TEXT NOT NULL,
+    file TEXT NOT NULL,
+    refreshed_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS webvideo_items (
+    id INTEGER PRIMARY KEY,
+    source_id INTEGER NOT NULL REFERENCES webvideo_sources(id) ON DELETE CASCADE,
+    key TEXT NOT NULL,
+    title TEXT NOT NULL,
+    year INTEGER,
+    poster TEXT,
+    overview TEXT NOT NULL DEFAULT '',
+    rating REAL,
+    type TEXT,
+    UNIQUE (source_id, key)
+);
+CREATE INDEX IF NOT EXISTS webvideo_browse ON webvideo_items(source_id, type, title COLLATE NOCASE);
 CREATE TABLE IF NOT EXISTS live_sources (
     id INTEGER PRIMARY KEY,
     type TEXT NOT NULL CHECK (type IN ('hdhomerun','xtream','m3u')),
@@ -103,6 +123,8 @@ CREATE TABLE IF NOT EXISTS live_sources (
     max_conn INTEGER,
     epg_url TEXT,
     content TEXT,
+    use_vpn INTEGER NOT NULL DEFAULT 0,
+    public_streams INTEGER NOT NULL DEFAULT 0,
     refreshed_at INTEGER
 );
 CREATE TABLE IF NOT EXISTS live_channels (
@@ -116,7 +138,17 @@ CREATE TABLE IF NOT EXISTS live_channels (
     hidden INTEGER NOT NULL DEFAULT 0,
     epg_id TEXT,
     stream_url TEXT,
+    country TEXT,
+    lang TEXT,
+    health_ok INTEGER,
+    health_at INTEGER,
     UNIQUE (source_id, ref)
+);
+CREATE TABLE IF NOT EXISTS live_recent (
+    profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    channel_id INTEGER NOT NULL REFERENCES live_channels(id) ON DELETE CASCADE,
+    viewed_at INTEGER NOT NULL,
+    PRIMARY KEY (profile_id, channel_id)
 );
 CREATE TABLE IF NOT EXISTS live_epg (
     source_id INTEGER NOT NULL REFERENCES live_sources(id) ON DELETE CASCADE,

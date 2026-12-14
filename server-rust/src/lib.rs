@@ -18,6 +18,7 @@ mod live_transport;
 mod markers;
 mod metadata;
 mod network;
+mod pangolin_connector;
 mod playback;
 mod podcasts;
 mod profile_preferences;
@@ -32,7 +33,9 @@ mod storage;
 #[cfg(test)]
 mod tests;
 mod tv;
+mod vpn;
 mod webhooks;
+mod webvideo;
 
 mod host;
 mod host_listener;

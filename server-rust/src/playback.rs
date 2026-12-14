@@ -115,7 +115,7 @@ impl Encoder {
             ],
             Self::Nvenc => &["-preset", "p4", "-profile:v", "high", "-pix_fmt", "yuv420p"],
             Self::Qsv => &["-preset", "medium", "-pix_fmt", "nv12"],
-            Self::Vaapi => &["-profile:v", "high"],
+            Self::Vaapi => &["-profile:v", "high", "-qp", "24"],
             Self::Amf => &["-quality", "balanced", "-pix_fmt", "yuv420p"],
         }
     }
@@ -131,6 +131,7 @@ struct Session {
     source: Option<i64>,
     live: Option<Arc<Mutex<LiveInfo>>>,
     _relay: Option<crate::relay::Relay>,
+    web_profile: Option<i64>,
 }
 
 impl Session {
@@ -156,6 +157,27 @@ pub struct LiveOptions {
     pub maximum: usize,
     pub audio: Option<i64>,
     pub subtitle: Option<i64>,
+}
+
+#[derive(Clone, Copy)]
+struct WebOptions {
+    profile: i64,
+    start: f64,
+    copy: bool,
+}
+
+struct PendingStream<'a> {
+    playback: &'a Playback,
+    id: &'a str,
+    ready: bool,
+}
+
+impl Drop for PendingStream<'_> {
+    fn drop(&mut self) {
+        if !self.ready {
+            self.playback.stop(self.id);
+        }
+    }
 }
 
 pub enum LiveError {
@@ -312,11 +334,12 @@ impl Playback {
             .audio_index
             .map_or_else(|| "0:a:0?".into(), |index| format!("0:{index}"));
         let mut filters = Vec::new();
+        if let Some(height) = plan.height {
+            let flags = if plan.tonemap { ":flags=fast_bilinear" } else { "" };
+            filters.push(format!("scale=-2:{height}{flags}"));
+        }
         if plan.tonemap {
             filters.push(TONEMAP.to_owned());
-        }
-        if let Some(height) = plan.height {
-            filters.push(format!("scale=-2:{height}"));
         }
         if encoder == Encoder::Vaapi {
             filters.push(VAAPI_UPLOAD.into());
@@ -355,13 +378,11 @@ impl Playback {
             let bitrate = plan.bitrate;
             let maxrate = (f64::from(bitrate) * 1.2).round() as u32;
             command.args(["-c:v", encoder.name()]).args(encoder.args());
+            if encoder != Encoder::Vaapi {
+                command.args(["-b:v", &format!("{bitrate}k"), "-maxrate", &format!("{maxrate}k"),
+                    "-bufsize", &format!("{}k", bitrate * 2)]);
+            }
             command.args([
-                "-b:v",
-                &format!("{bitrate}k"),
-                "-maxrate",
-                &format!("{maxrate}k"),
-                "-bufsize",
-                &format!("{}k", bitrate * 2),
                 "-g",
                 "96",
                 "-keyint_min",
@@ -420,6 +441,7 @@ impl Playback {
                 source: None,
                 live: None,
                 _relay: None,
+                web_profile: None,
             }),
         );
         Ok(id)
@@ -430,8 +452,34 @@ impl Playback {
         relay: crate::relay::Relay,
         opts: LiveOptions,
     ) -> Result<Value, LiveError> {
-        let result = self.start_live(relay, &opts)?;
-        let (sid, session) = result;
+        self.start_stream(relay, opts, None).await
+    }
+
+    pub(crate) fn stop_user(&self, id: &str, profile: i64) {
+        if self.session(id, false).and_then(|session| session.web_profile).is_none_or(|owner| owner == profile) {
+            self.stop(id);
+        }
+    }
+
+    pub(crate) fn stop_web(&self, id: &str, profile: i64) {
+        if self.session(id, false).is_some_and(|s| s.web_profile == Some(profile)) {
+            self.stop(id);
+        }
+    }
+
+    pub(crate) async fn web(
+        &self, relay: crate::relay::Relay, source: i64, profile: i64, start: f64,
+        audio: Option<i64>, copy: bool,
+    ) -> Result<Value, LiveError> {
+        let opts = LiveOptions { source: -source, maximum: 2, audio, subtitle: None };
+        self.start_stream(relay, opts, Some(WebOptions { profile, start, copy })).await
+    }
+
+    async fn start_stream(
+        &self, relay: crate::relay::Relay, opts: LiveOptions, web: Option<WebOptions>,
+    ) -> Result<Value, LiveError> {
+        let (sid, session) = self.start_live(relay, &opts, web)?;
+        let mut pending = PendingStream { playback: self, id: &sid, ready: false };
         let deadline = Instant::now() + Duration::from_secs(20);
         let playlist = session.dir.path().join("index.m3u8");
         let info = session
@@ -449,10 +497,20 @@ impl Playback {
                         .first()
                         .and_then(|track| track["index"].as_i64())
                 });
-                return Ok(
-                    json!({"mode":"hls","live":true,"url":format!("/api/hls/{sid}/index.m3u8"),"sid":sid,
-                    "audioTracks":info.tracks,"subTracks":info.subtitles,"audioSel":audio,"subSel":opts.subtitle}),
-                );
+                let tracks = if web.is_some() {
+                    let chosen = nerdflix_library_core::media_decisions::audio_renditions(
+                        info.tracks.iter().filter_map(|t| Some((t["index"].as_i64()?, t["lang"].as_str()))), audio,
+                    );
+                    info.tracks.iter().filter(|t| t["index"].as_i64().is_some_and(|i| chosen.contains(&i))).cloned().collect()
+                } else {
+                    info.tracks.clone()
+                };
+                pending.ready = true;
+                return Ok(json!({
+                    "mode":"hls","live":web.is_none(),"url":format!("/api/hls/{sid}/index.m3u8"),"sid":sid,
+                    "start":web.map_or(0.0, |video| video.start),"audioTracks":tracks,
+                    "subTracks":info.subtitles,"audioSel":audio,"subSel":opts.subtitle
+                }));
             }
             if session
                 .child
@@ -467,8 +525,7 @@ impl Playback {
             }
             sleep(Duration::from_millis(100)).await;
         }
-        self.stop(&sid);
-        Err(if info.lock().unwrap().busy {
+        Err(if web.is_none() && info.lock().unwrap().busy {
             LiveError::Busy
         } else {
             LiveError::NoSignal
@@ -479,6 +536,7 @@ impl Playback {
         &self,
         relay: crate::relay::Relay,
         opts: &LiveOptions,
+        web: Option<WebOptions>,
     ) -> Result<(String, Arc<Session>), LiveError> {
         let mut sessions = self.sessions.lock().unwrap();
         let active = viewers(&sessions, opts.source)
@@ -510,7 +568,13 @@ impl Playback {
             cmd.env_remove(name);
         }
         cmd.args(["-hide_banner", "-loglevel", "info", "-nostats", "-nostdin"]);
-        self.encoder.init(&mut cmd, &self.vaapi_device);
+        let copy = web.is_some_and(|video| video.copy);
+        if !copy {
+            self.encoder.init(&mut cmd, &self.vaapi_device);
+        }
+        if let Some(start) = web.map(|video| video.start).filter(|start| *start > 0.0) {
+            cmd.args(["-ss", &start.to_string()]);
+        }
         cmd.args([
             "-fflags",
             "+genpts+discardcorrupt",
@@ -526,7 +590,9 @@ impl Playback {
         } else {
             String::new()
         };
-        if let Some(index) = opts.subtitle {
+        if copy {
+            cmd.args(["-map", "0:v:0?"]);
+        } else if let Some(index) = opts.subtitle {
             cmd.args([
                 "-filter_complex",
                 &format!("[0:v:0][0:{index}]overlay,scale=-2:720{upload}[v]"),
@@ -539,15 +605,15 @@ impl Playback {
         let audio = opts
             .audio
             .map_or_else(|| "0:a:0?".into(), |index| format!("0:{index}"));
-        cmd.args(["-map", &audio, "-sn", "-dn", "-c:v", self.encoder.name()])
-            .args(self.encoder.args());
-        cmd.args([
-            "-b:v",
-            "4000k",
-            "-maxrate",
-            "4800k",
-            "-bufsize",
-            "8000k",
+        cmd.args(["-map", &audio, "-sn", "-dn"]);
+        if copy {
+            cmd.args(["-c", "copy"]);
+        } else {
+            cmd.args(["-c:v", self.encoder.name()]).args(self.encoder.args());
+            if self.encoder != Encoder::Vaapi {
+                cmd.args(["-b:v", "4000k", "-maxrate", "4800k", "-bufsize", "8000k"]);
+            }
+            cmd.args([
             "-g",
             "96",
             "-keyint_min",
@@ -560,14 +626,19 @@ impl Playback {
             "160k",
             "-ac",
             "2",
+            ]);
+        }
+        cmd.args([
             "-f",
             "hls",
             "-hls_time",
             "4",
             "-hls_list_size",
-            "8",
+            if web.is_some() { "0" } else { "8" },
             "-hls_flags",
-            "delete_segments+independent_segments+omit_endlist+temp_file",
+            if web.is_some() { "independent_segments+temp_file" } else {
+                "delete_segments+independent_segments+omit_endlist+temp_file"
+            },
             "-hls_segment_filename",
         ])
         .arg(dir.path().join("seg%05d.ts"))
@@ -587,6 +658,7 @@ impl Playback {
             source: Some(opts.source),
             live: Some(live),
             _relay: Some(relay),
+            web_profile: web.map(|video| video.profile),
         });
         sessions.insert(sid.clone(), session.clone());
         Ok((sid, session))
@@ -1051,10 +1123,16 @@ fn session_id(id: &str) -> bool {
 
 async fn stop_hls(
     State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
     RoutePath(id): RoutePath<String>,
 ) -> ApiResult<Response> {
     if !session_id(&id) {
         return Ok(StatusCode::BAD_REQUEST.into_response());
+    }
+    if state.playback.session(&id, false).and_then(|session| session.web_profile)
+        .is_some_and(|profile| profile != principal.profile)
+    {
+        return Err(ApiError::missing());
     }
     state.playback.stop(&id);
     Ok(([("access-control-allow-origin", "*")], ok()).into_response())
@@ -2256,7 +2334,7 @@ async fn play(
         );
     }
     if let Some(replace) = opts["replace"].as_str() {
-        state.playback.stop(replace);
+        state.playback.stop_user(replace, p.profile);
     }
     let mut response = json!({
         "gain": row["gain"], "duration": duration, "subtitles": subtitles, "bitmapSubtitles": bitmap,

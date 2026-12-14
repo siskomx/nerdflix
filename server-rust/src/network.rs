@@ -74,7 +74,16 @@ pub async fn client_for(
     trusted_host: Option<&str>,
     timeout: Duration,
 ) -> Result<Client, &'static str> {
-    let trusted = trusted_host.is_some_and(|host| url.host_str() == Some(host));
+    client_via(url, trusted_host, timeout, None).await
+}
+
+async fn client_via(
+    url: &Url,
+    trusted_host: Option<&str>,
+    timeout: Duration,
+    proxy: Option<&str>,
+) -> Result<Client, &'static str> {
+    let trusted = proxy.is_none() && trusted_host.is_some_and(|host| url.host_str() == Some(host));
     let port = url.port_or_known_default().ok_or("bad URL")?;
     let mut client = Client::builder()
         .no_proxy()
@@ -107,17 +116,30 @@ pub async fn client_for(
         }
         _ => {}
     }
+    if let Some(proxy) = proxy {
+        client = client.proxy(reqwest::Proxy::all(proxy).map_err(|_| "invalid live proxy")?);
+    }
     client.build().map_err(|_| "network unavailable")
 }
 
 pub async fn get(
-    mut url: Url,
+    url: Url,
     headers: HeaderMap,
     trusted_host: Option<&str>,
     timeout: Duration,
 ) -> Result<Response, &'static str> {
+    get_via(url, headers, trusted_host, timeout, None).await
+}
+
+pub async fn get_via(
+    mut url: Url,
+    headers: HeaderMap,
+    trusted_host: Option<&str>,
+    timeout: Duration,
+    proxy: Option<&str>,
+) -> Result<Response, &'static str> {
     for _ in 0..=5 {
-        let client = client_for(&url, trusted_host, timeout).await?;
+        let client = client_via(&url, trusted_host, timeout, proxy).await?;
         let response = client
             .get(url.clone())
             .headers(headers.clone())
