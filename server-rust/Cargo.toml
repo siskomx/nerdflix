@@ -24,6 +24,7 @@ igd-next = { version = "0.18", default-features = false, features = ["aio_tokio"
 instant-acme = { version = "0.8", default-features = false, features = ["hyper-rustls", "ring"] }
 kamadak-exif = "0.6"
 nerdflix-client = { path = "../rust-client" }
+nerdflix-library-core = { path = "../library-core" }
 percent-encoding = "2"
 rand = "0.9"
 regex = "1"

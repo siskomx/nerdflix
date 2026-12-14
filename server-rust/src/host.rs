@@ -373,6 +373,7 @@ pub async fn start(mut config: ServerConfig) -> Result<ServerHandle> {
         host_id,
         storage: config.storage,
         webdav: Default::default(),
+        tv_open: Default::default(),
         capabilities: config.capabilities,
         media_root: config.media_root,
         recording_dir: config.recording_dir,

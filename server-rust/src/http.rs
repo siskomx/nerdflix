@@ -39,6 +39,7 @@ pub struct AppState {
     pub host_id: String,
     pub storage: Option<Arc<dyn crate::StorageProvider>>,
     pub webdav: Mutex<HashMap<String, crate::host_webdav::WebDav>>,
+    pub tv_open: crate::profile_preferences::TvOpen,
     pub capabilities: crate::HostCapabilities,
     pub media_root: String,
     pub recording_dir: Option<PathBuf>,
@@ -391,6 +392,7 @@ pub fn router(state: Shared, web: PathBuf) -> Router {
         ));
     }
     account::routes(&mut api);
+    crate::profile_preferences::routes(&mut api);
     crate::agents::routes(&mut api);
     crate::books::routes(&mut api);
     crate::admin::routes(&mut api);

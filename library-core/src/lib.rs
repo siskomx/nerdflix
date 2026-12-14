@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
+pub mod preferences;
+
 pub const VERSION: u32 = 1;
 
 #[derive(Clone, Copy, Deserialize, Serialize)]

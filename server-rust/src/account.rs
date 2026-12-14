@@ -459,14 +459,16 @@ async fn delete_profile(
     if id == 1 {
         return Err(ApiError::bad("the admin profile cannot be deleted"));
     }
-    with_db(state, move |db, _| {
+    with_db(state, move |db, state| {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
             "UPDATE devices SET profile_id = 1 WHERE profile_id = ?",
             [id],
         )?;
         let count = tx.execute("DELETE FROM profiles WHERE id = ?", [id])?;
+        crate::profile_preferences::remove(&tx, id)?;
         tx.commit()?;
+        state.tv_open.clear(id);
         changed(count)
     })
     .await

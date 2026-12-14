@@ -44,6 +44,7 @@ pub(crate) fn app_state(work: &TempDir) -> http::Shared {
         host_id: "fixture".into(),
         storage: None,
         webdav: Default::default(),
+        tv_open: Default::default(),
         capabilities: crate::HostCapabilities::standalone(),
         public_url: None,
         port: 8080,

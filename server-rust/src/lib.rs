@@ -20,6 +20,7 @@ mod metadata;
 mod network;
 mod playback;
 mod podcasts;
+mod profile_preferences;
 mod recordings;
 mod relay;
 mod remote_access;

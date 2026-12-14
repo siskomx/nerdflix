@@ -550,12 +550,21 @@ async fn movies(
         let mut args = Vec::<SqlValue>::new();
         let field = |key: &str| filter.get(key).map(String::as_str).filter(|s| !s.is_empty());
         let numeric = |key| field(key).and_then(|s| s.parse::<f64>().ok()).filter(|n| n.is_finite());
+        if field("language") == Some("mine") {
+            let langs = crate::profile_preferences::profile_languages(db, p.profile);
+            if !langs.is_empty() {
+                let bind = vec!["?"; langs.len()].join(",");
+                clause.push_str(&format!(" AND (m.language IS NULL OR m.language IN ({bind}))"));
+                args.extend(langs.into_iter().map(SqlValue::Text));
+            }
+        }
         for (key, predicate) in [
             ("genre", " AND m.genres LIKE ?"), ("language", " AND m.language = ?"),
             ("certification", " AND m.certification = ?"), ("studio", " AND m.meta LIKE ?"),
         ] {
             let Some(value) = field(key) else { continue };
             let value = match key {
+                "language" if value == "mine" => continue,
                 "genre" | "studio" if value.contains(['"', '\\', '%', '_']) => continue,
                 "genre" => format!("%\"{value}\"%"),
                 "studio" => format!("%\"name\":\"{value}\"%"),
