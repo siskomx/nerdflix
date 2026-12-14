@@ -7,6 +7,9 @@ import { browserBatch } from "./library-engine.js";
 // Each origin stays signed in independently. Only a tab opened by this page
 // and explicitly approved by the user can return data over its private port.
 const links = new Map();
+export function linkedServers() {
+  return [...links.values()].map(({ label, remove }) => ({ label, remove }));
+}
 let incoming, incomingCleanup, active, pending, nextSource = 0;
 let localSource;
 let viewState = {};
@@ -94,11 +97,16 @@ function connectTab(tab, origin, port) {
   active?.view.refresh(link);
 }
 
+export async function libraryLinkAllowed(session, me, pin = undefined) {
+  if (!session.isCurrent() || me.profileKids !== false || me.locked !== false) return false;
+  if (me.kind !== "admin") return true;
+  const currentPin = pin === undefined ? await session.api("/api/pin").catch(() => null) : pin;
+  return session.isCurrent() && currentPin?.set === false;
+}
+
 export async function allLibraries(session, setLeave) {
   const me = await session.api("/api/me");
-  if (!session.isCurrent()) return h("div");
-  if (me.profileKids !== false || me.locked !== false ||
-      (me.kind === "admin" && (await session.api("/api/pin")).set !== false)) {
+  if (!await libraryLinkAllowed(session, me)) {
     return h("p", { class: "note" }, "All libraries requires an unlocked adult profile.");
   }
   if (!session.isCurrent()) return h("div");
@@ -167,7 +175,11 @@ export async function allLibraries(session, setLeave) {
   return root;
 }
 
-export function approveLibrary(session, setLeave) {
+export async function approveLibrary(session, setLeave) {
+  const me = await session.api("/api/me");
+  if (!await libraryLinkAllowed(session, me)) {
+    return h("p", { class: "note" }, "Use an unlocked adult profile to share this library.");
+  }
   const opener = window.opener;
   const box = h("section", { class: "panel" }, h("h1", null, "Connect this library"),
     h("p", null, opener ? "Waiting for the requesting tab…" : "Open All libraries on your main server to connect."));

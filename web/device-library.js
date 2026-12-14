@@ -81,63 +81,105 @@ export function deviceLibrary(root, call = bridgeForPage()) {
     player.replaceChildren();
   }
 
-  async function lookupPoster(item, panel, control) {
-    const token = panel.querySelector("input").value.trim();
-    if (!token) {
-      panel.querySelector("input").focus();
-      return;
-    }
-    const result = panel.querySelector("[role=status]");
-    const query = item.series || item.title;
-    const address = new URL("https://api.themoviedb.org/3/search/" + (item.series ? "tv" : "movie"));
+  // The token stays in the trusted device window. Store only poster paths
+  // under opaque local item IDs, never the token or directory names.
+  const posters = element("details"), credential = element("input"), progress = element("p");
+  const automatic = element("input"), label = element("label");
+  credential.type = "password";
+  credential.autocomplete = "off";
+  credential.placeholder = "TMDB API read access token";
+  credential.setAttribute("aria-label", credential.placeholder);
+  automatic.type = "checkbox";
+  label.append(automatic, " Find video posters on this device while this window is open");
+  progress.setAttribute("role", "status");
+  posters.append(element("summary", "Video posters"),
+    element("p", "Enabling lookup sends movie and series titles in the current view to TMDB. Scans and filters update the queue. Your token is kept in memory only."),
+    credential, label, progress);
+  const paths = new Map();
+  const validPath = value => typeof value === "string" && /^\/[A-Za-z0-9_-]+\.jpg$/.test(value);
+  const keyFor = item => "nerdflix-poster-v1-" + item.id;
+  function showPoster(node, path) {
+    if (!validPath(path) || node.querySelector("img")) return;
+    const image = element("img");
+    image.loading = "lazy";
+    image.alt = "";
+    image.referrerPolicy = "no-referrer";
+    image.onerror = () => image.remove();
+    image.src = "https://image.tmdb.org/t/p/w185" + path;
+    node.prepend(image);
+  }
+  let queue = new Map(), scan;
+  function stopPosters() {
+    scan?.abort();
+    scan = null;
+    progress.textContent = "";
+  }
+  async function findPoster(query, series, token, signal) {
+    const address = new URL("https://api.themoviedb.org/3/search/" + (series ? "tv" : "movie"));
     address.searchParams.set("query", query);
     address.searchParams.set("include_adult", "false");
-    control.disabled = true;
-    result.textContent = "Looking up poster…";
+    const res = await fetch(address, {
+      headers: { Authorization: "Bearer " + token }, credentials: "omit", redirect: "error", signal,
+    });
+    if (!res.ok) throw Error("TMDB lookup stopped (HTTP " + res.status + "). Check your token or retry later.");
+    const data = await res.json();
+    return data.results?.find(entry => [entry.name, entry.title, entry.original_name, entry.original_title]
+      .some(name => name?.toLowerCase() === query.toLowerCase()) && validPath(entry.poster_path))?.poster_path;
+  }
+  async function enrich(groups, status) {
+    stopPosters();
+    const token = credential.value.trim();
+    if (!token) {
+      automatic.checked = false;
+      posters.open = true;
+      credential.focus();
+      progress.textContent = "Enter a TMDB read access token first.";
+      return;
+    }
+    const job = scan = new AbortController();
+    let done = 0, matches = 0;
     try {
-      const response = await fetch(address, {
-        headers: { Authorization: "Bearer " + token },
-        credentials: "omit", redirect: "error", signal: AbortSignal.timeout(10000),
-      });
-      if (!response.ok) throw Error("TMDB could not complete the lookup.");
-      const data = await response.json();
-      const match = data.results?.find(entry => {
-        const names = [entry.name, entry.title, entry.original_name, entry.original_title];
-        return names.some(name => name?.toLowerCase() === query.toLowerCase()) &&
-          /^\/[A-Za-z0-9_-]+\.jpg$/.test(entry.poster_path);
-      });
-      if (!panel.isConnected) return;
-      if (!match) {
-        result.textContent = "No matching poster found.";
-        return;
+      for (const [key, group] of groups) {
+        if (job.signal.aborted) return;
+        const { item } = group[0];
+        status.textContent = "Looking up " + (++done) + " of " + groups.size + "…";
+        if (!paths.has(key)) {
+          const timeout = setTimeout(() => job.abort("timeout"), 10000);
+          try {
+            paths.set(key, await findPoster(item.series || item.title, !!item.series, token, job.signal));
+          } finally { clearTimeout(timeout); }
+        }
+        if (job.signal.aborted) return;
+        const path = paths.get(key);
+        if (!path) continue;
+        matches++;
+        for (const { item, node } of group) {
+          showPoster(node, path);
+          try { localStorage.setItem(keyFor(item), path); } catch {}
+        }
       }
-      const image = element("img");
-      image.src = "https://image.tmdb.org/t/p/w185" + match.poster_path;
-      image.alt = "TMDB poster for " + query;
-      image.width = 185;
-      result.replaceChildren(image, element("p", "Poster provided by TMDB"));
-    } catch {
-      if (panel.isConnected) result.textContent = "Poster lookup failed. Check your TMDB token or try again online.";
-    } finally {
-      control.disabled = false;
+      status.textContent = groups.size ? matches + " of " + done + " titles matched. Posters provided by TMDB." : "No new titles to look up.";
+    } catch (error) {
+      if (scan !== job) return;
+      automatic.checked = false;
+      status.textContent = error.message?.startsWith("TMDB") ? error.message : "Poster lookup interrupted. Try again online.";
     }
   }
-
+  automatic.onchange = () => automatic.checked ? enrich(queue, progress) : stopPosters();
+  credential.oninput = () => { automatic.checked = false; stopPosters(); };
   function posterControls(item) {
-    const panel = element("details");
-    const token = element("input");
-    token.type = "password";
-    token.autocomplete = "off";
-    token.setAttribute("aria-label", "TMDB API read access token");
-    token.placeholder = "TMDB API read access token";
-    const result = element("div");
-    result.setAttribute("role", "status");
-    const control = button("Look up poster", () => lookupPoster(item, panel, control));
-    panel.append(element("summary", "Find a poster on TMDB"),
-      element("p", "Looking up a poster sends this item's title to TMDB."), token, control, result);
+    const panel = element("div"), status = element("p"), image = element("div");
+    const key = JSON.stringify([!!item.series, item.series || item.title]);
+    const control = button("Look up poster", () => {
+      posters.open = true;
+      const groups = new Map(automatic.checked ? queue : []);
+      groups.set(key, [{ item, node: image }, ...(queue.get(key) || [])]);
+      void enrich(groups, status);
+    });
+    try { showPoster(image, localStorage.getItem(keyFor(item))); } catch {}
+    panel.append(image, element("p", "Looking up a poster sends this item's title to TMDB."), control, status);
     return panel;
   }
-
   async function open(item) {
     try {
       close();
@@ -172,6 +214,8 @@ export function deviceLibrary(root, call = bridgeForPage()) {
 
   async function loadItems(reload = true) {
     const mark = ++generation;
+    stopPosters();
+    queue = new Map();
     try {
       if (reload || !cache) {
         const data = await call("items", { folder: activeFolder });
@@ -190,9 +234,21 @@ export function deviceLibrary(root, call = bridgeForPage()) {
       const content = document.createDocumentFragment();
       for (const item of response.result) if (ids.has(item.id)) {
         const text = item.series ? item.series + " · S" + item.season + " E" + item.episode : item.title;
-        content.append(button(text, () => open(item)));
+        const node = button(text, () => open(item));
+        if (item.kind === "video") {
+          let path;
+          try { path = localStorage.getItem(keyFor(item)); } catch {}
+          if (validPath(path)) showPoster(node, path);
+          else {
+            const key = JSON.stringify([!!item.series, item.series || item.title]);
+            if (!queue.has(key)) queue.set(key, []);
+            queue.get(key).push({ item, node });
+          }
+        }
+        content.append(node);
       }
       gallery.replaceChildren(content);
+      if (automatic.checked) void enrich(queue, progress);
       notice.textContent = response.result.length ? "" : "No media in this view.";
     } catch (error) {
       if (mark === generation) notice.textContent = error.message;
@@ -226,7 +282,14 @@ export function deviceLibrary(root, call = bridgeForPage()) {
         mutate("remove", { folder: activeFolder });
       }
     }));
-  root.append(actions, player, gallery);
+  root.append(actions, posters, player, gallery);
   loadFolders().catch(error => { notice.textContent = error.message; });
-  return close;
+  return () => {
+    generation++;
+    clearTimeout(timer);
+    automatic.checked = false;
+    credential.value = "";
+    stopPosters();
+    close();
+  };
 }

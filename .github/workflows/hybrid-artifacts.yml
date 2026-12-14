@@ -1,0 +1,81 @@
+name: Rust server and hybrid client artifacts
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+# Manual preview builds only. No tag, package push, production credentials or installer updates.
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Export the Rust server image
+        run: |
+          docker build -f server-rust/Dockerfile --build-arg APP_VERSION="$GITHUB_SHA" -t nerdflix-server-rust:"$GITHUB_SHA" .
+          docker save nerdflix-server-rust:"$GITHUB_SHA" | gzip > "$RUNNER_TEMP/nerdflix-server-rust.tar.gz"
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nerdflix-server-rust-amd64
+          path: ${{ runner.temp }}/nerdflix-server-rust.tar.gz
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Build portable Windows host
+        working-directory: desktop-tauri
+        shell: pwsh
+        run: |
+          npx --yes --package @tauri-apps/cli@2.13.1 tauri build --no-bundle --config tauri.hybrid.conf.json --features hybrid-host -- --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dir = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/nerdflix-hybrid"
+          Copy-Item -LiteralPath target/release/nerdflix-desktop-preview.exe -Destination $dir
+          Copy-Item -LiteralPath ../web -Destination "$dir/web" -Recurse
+          @(
+            '@echo off'
+            'setlocal'
+            'set "NERDFLIX_HYBRID_WEB=%~dp0web"'
+            'start "" "%~dp0nerdflix-desktop-preview.exe"'
+          ) | Set-Content -LiteralPath "$dir/Start Nerdflix.cmd" -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nerdflix-windows-hybrid
+          path: ${{ runner.temp }}/nerdflix-hybrid
+          if-no-files-found: error
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17, cache: gradle }
+      - name: Stage client and host JNI
+        shell: pwsh
+        run: |
+          sdkmanager "ndk;29.0.14206865"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup target add aarch64-linux-android x86_64-linux-android armv7-linux-androideabi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./library-core/jni/prepare.ps1 -Ndk "$env:ANDROID_HOME/ndk/29.0.14206865"
+          foreach ($abi in 'arm64-v8a', 'armeabi-v7a', 'x86_64') {
+            ./server-android/prepare.ps1 -Abi $abi
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Package the isolated host apps
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/hosts"
+          for client in tv mobile; do
+            (cd "android-$client" && bash ./gradlew --no-daemon :app:assembleHostDebug)
+            cp "android-$client/app/build/outputs/apk/hostDebug/app-hostDebug.apk" "$RUNNER_TEMP/hosts/nerdflix-$client-host-debug.apk"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nerdflix-android-host-debug
+          path: ${{ runner.temp }}/hosts/*.apk
+          if-no-files-found: error

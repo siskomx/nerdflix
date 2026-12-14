@@ -485,3 +485,7 @@ header .wm{font-weight:900;letter-spacing:1.5px;font-size:17px;color:#fff}header
 .tagb{font-size:10px;font-weight:800;letter-spacing:.8px;padding:2px 8px;border-radius:5px;background:var(--panel2);color:var(--mut)}.tagb.kids{background:#3b2f8f;color:#fff}
 .who .note{max-width:420px;margin:18px auto 0}
 body:has(#view .nf-all) #search{display:none}
+.connection-status{position:fixed;top:max(.5rem,env(safe-area-inset-top));left:50%;transform:translateX(-50%);z-index:10000;display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:.6rem;padding:.65rem 1rem;max-width:95vw;width:max-content;box-sizing:border-box;background:#352912;color:#ffe1a0;border:1px solid #966f31;border-radius:.75rem;box-shadow:0 4px 18px #0007}
+.connection-status .btn{padding:.45rem .85rem}
+.tabbar{overflow-x:auto;scrollbar-width:thin}
+.tabbar .tabbtn{white-space:nowrap}

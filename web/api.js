@@ -47,7 +47,7 @@ export function captureSession() {
   const isCurrent = () => version === tokenVersion && selection === selectionVersion && location.origin === origin;
   const call = async (path, options) => {
     if (version !== tokenVersion) throw new Error("The sign-in changed");
-    const data = await request(url(path), options, credential, selectedProfile, version, "error");
+    const data = await request(url(path), options, credential, selectedProfile, version, "error", selection);
     if (version !== tokenVersion) throw new Error("The sign-in changed");
     return data;
   };
@@ -62,7 +62,7 @@ export function captureSession() {
   return session;
 }
 
-async function request(path, { method = "GET", body, keepalive, signal } = {}, credential, selectedProfile, version, redirect) {
+async function request(path, { method = "GET", body, keepalive, signal } = {}, credential, selectedProfile, version, redirect, selection = selectionVersion) {
   const res = await fetch(path, {
     method,
     keepalive,
@@ -70,8 +70,12 @@ async function request(path, { method = "GET", body, keepalive, signal } = {}, c
     redirect,
     headers: { ...(body !== undefined ? { "content-type": "application/json" } : {}), ...(credential ? { authorization: "Bearer " + credential } : {}), ...(selectedProfile ? { "x-profile": selectedProfile } : {}) },
     body: body !== undefined ? JSON.stringify(body) : undefined,
+  }).catch(error => {
+    if (error instanceof TypeError && !signal?.aborted && credential &&
+        version === tokenVersion && selection === selectionVersion && selectedProfile === profile) bus.dispatchEvent(new Event("offline"));
+    throw error;
   });
-  if (res.status === 401 && credential && version === tokenVersion && selectedProfile === profile) {
+  if (res.status === 401 && credential && version === tokenVersion && selection === selectionVersion && selectedProfile === profile) {
     setToken(null); bus.dispatchEvent(new Event("signout")); throw new Error("Signed out");
   }
   if (!res.ok) {

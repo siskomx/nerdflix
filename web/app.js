@@ -1,6 +1,6 @@
 // Views + router. Hash routes: #/ #/movies #/shows #/show/:key #/music #/album/:key #/title/:id #/search/:q #/watchlist #/settings
 import { featured, homeItems, homeRows } from "./home.js";
-import { allLibraries, approveLibrary } from "./library-links.js";
+import { allLibraries, approveLibrary, libraryLinkAllowed, linkedServers } from "./library-links.js";
 import { browserBatch } from "./library-engine.js";
 import { browserPanel, languagesPanel, vpnPanel } from "./profile-tools.js";
 import { loadProfileLook, profileLook, updateProfileLook } from "./profile-state.js";
@@ -127,6 +127,94 @@ async function signIn() {
   tokenIn.addEventListener("keydown", (e) => e.key === "Enter" && submit());
 }
 bus.addEventListener("signout", signIn);
+
+let reconnecting, waitingForSession = false, failedRoute = -1;
+function watchConnection() {
+  if (reconnecting || !getToken()) return;
+  const session = captureSession();
+  const retry = btn("Retry now", "", probe);
+  const bar = h("aside", { class: "connection-status", role: "status" },
+    "Server unreachable. Retrying automatically…", retry);
+  document.body.append(bar);
+  let timer, probeController;
+  function clear() {
+    clearTimeout(timer);
+    probeController?.abort();
+    bar.remove();
+    window.removeEventListener("online", probe);
+    reconnecting = null;
+  }
+  async function probe() {
+    if (retry.disabled || !session.isCurrent()) return;
+    clearTimeout(timer);
+    retry.disabled = true;
+    probeController = new AbortController();
+    const timeout = setTimeout(() => probeController.abort(), 4500);
+    try {
+      const me = await session.api("/api/me", { signal: probeController.signal });
+      if (!session.isCurrent()) return;
+      clear();
+      // Restore the signed-in UI after a cold offline start without reloading the player.
+      if (waitingForSession) {
+        waitingForSession = false;
+        await profileSwitcher(me, session);
+        const login = document.getElementById("login");
+        if (login.hidden) toast("Server connected");
+        else showSignedIn(me);
+      } else if (!player.item && (failedRoute === routeRevision || location.hash === "#/tv")) route();
+      else toast("Server connected");
+    } catch {
+      if (session.isCurrent() && bar.isConnected) timer = setTimeout(probe, 5000);
+    } finally {
+      clearTimeout(timeout);
+      retry.disabled = false;
+    }
+  }
+  reconnecting = clear;
+  window.addEventListener("online", probe);
+  timer = setTimeout(probe, 5000);
+}
+bus.addEventListener("offline", watchConnection);
+for (const event of ["tokenchange", "profilechange", "signout"]) {
+  bus.addEventListener(event, () => reconnecting?.());
+}
+window.addEventListener("pagehide", () => reconnecting?.());
+
+// Only trusted native settings may start or expose a server. Remote pages can
+// request the settings screen, never a folder grant or a network listener.
+function hostSettingsButton(session) {
+  if (typeof window.NerdflixHostSettings?.open !== "function") return null;
+  return btn("Server on this device", "primary", async () => {
+    if (!session.isCurrent()) return;
+    try { await window.NerdflixHostSettings.open(); }
+    catch (error) { toast(error.message || "Could not open server settings"); }
+  });
+}
+
+function serverSettings(allowed, host, session) {
+  const open = allowed ? hostSettingsButton(session) : null;
+  const list = h("div", { class: "eps" });
+  function refresh() {
+    const peers = linkedServers();
+    list.replaceChildren(...peers.map(peer => h("div", { class: "ep" },
+      h("span", { class: "et" }, peer.label), btn("Disconnect", "", () => { peer.remove(); refresh(); }))));
+  }
+  refresh();
+  return h("section", { class: "panel" }, secHead("Servers"),
+    h("strong", null, location.host),
+    h("p", { class: "note" }, host?.capabilities
+      ? "Connected to an embedded Nerdflix server. Manage sharing on the hosting device."
+      : "This server supplies your current library."),
+    allowed && h("h3", null, "This device"),
+    allowed && h("p", { class: "note" }, open
+      ? "Use this device as a client, start a local server, or combine local and paired libraries in mesh mode. Network sharing is a separate choice."
+      : "To host folders, open a hosting-enabled Nerdflix app on Windows, Android TV or Android phone. A browser can connect to servers but cannot host one."),
+    allowed && open,
+    allowed && !open && h("div", null, h("h3", null, "Library mesh"),
+      h("p", { class: "note" }, "Add a server in All libraries and approve it in its own tab. Keep the tab open. Each server keeps its own files, watchlist and progress."),
+      list, h("a", { class: "btn primary", href: "#/libraries" }, "Open All libraries")),
+    !allowed && h("p", { class: "note" }, "Use an unlocked adult profile to manage libraries."));
+}
 
 // ---- helpers -------------------------------------------------------------------------------
 const rating = (r) => (r ? h("span", { class: "chip" }, "★ " + r.toFixed(1)) : null);
@@ -926,14 +1014,16 @@ const views = {
   },
 
   // Opened by scanning the QR code on a device that is waiting to be paired.
-  async approve(code) {
-    const [me, profiles] = await Promise.all([api("/api/me"), api("/api/profiles").catch(() => null)]);
+  async approve(code, session) {
+    const [me, profiles, host] = await Promise.all([session.api("/api/me"), session.api("/api/profiles").catch(() => null), session.api("/api/host").catch(() => null)]);
+    if (host?.capabilities) return empty("Approve this device in the native Server settings on the host.");
+    if (me.profileKids !== false || me.locked !== false) return empty("Use an unlocked adult profile to approve devices.");
     const forProfile = h("select", { "aria-label": "Profile for the new device" }, (profiles ?? []).map((p) => h("option", { value: p.id }, p.name)));
     const out = h("p", { class: "note" });
     return h("div", { class: "login-card" }, h("h1", null, "Approve this device?"), h("p", null, "A device is waiting with code ", h("strong", null, code), ". Only approve it if you started pairing just now."),
       me.kind === "admin" && profiles ? forProfile : null,
       btn("Approve", "primary", async () => {
-        try { const r = await api("/api/pair/approve", { method: "POST", body: { code, profileId: Number(forProfile.value || 1) } }); toast(`Approved ${r.name ?? "device"}`); location.hash = "#/"; }
+        try { const r = await session.action("/api/pair/approve", { method: "POST", body: { code, profileId: Number(forProfile.value || 1) } }); toast(`Approved ${r.name ?? "device"}`); location.hash = "#/"; }
         catch (e) { out.textContent = e.message; }
       }), out);
   },
@@ -1191,10 +1281,17 @@ const views = {
   },
 
   async settings(_arg, session) {
-    const soft = (p) => api(p).catch(() => null); // 403 while browsing as a restricted profile
-    const [me, devices, home, prefs, issues, profiles] = await Promise.all([api("/api/me"), soft("/api/devices"), api("/api/home"), api("/api/settings"), soft("/api/library/issues"), soft("/api/profiles")]);
-    const admin = me.kind === "admin" && !!profiles && !profiles.find((p) => String(p.id) === getProfile())?.kids; // browsing as a normal profile only changes the data; a kids view hides admin tools
-    const mgr = admin || me.kind === "manager"; // managers get the library-content tabs, not security or infrastructure
+    const optional = load => Promise.resolve().then(load).catch(() => null);
+    const soft = path => optional(() => session.api(path));
+    const [me, devices, home, prefs, issues, profiles, host, pin] = await Promise.all([
+      session.api("/api/me"), soft("/api/devices"), soft("/api/home"), soft("/api/settings"),
+      soft("/api/library/issues"), soft("/api/profiles"), soft("/api/host"), soft("/api/pin"),
+    ]);
+    const embedded = !!host?.capabilities;
+    const adult = me.profileKids === false && me.locked === false;
+    const admin = adult && me.kind === "admin" && !!profiles;
+    const mgr = admin || adult && me.kind === "manager";
+    const allowed = await libraryLinkAllowed(session, me, pin);
     const out = h("pre", { class: "log" });
     const run = (label, path) => btn(label, "", async (e) => {
       const b = e.currentTarget; b.disabled = true; out.textContent = label + "…";
@@ -1203,37 +1300,49 @@ const views = {
     });
     const forProfile = h("select", { "aria-label": "Profile for the new device" }, (profiles ?? []).map((p) => h("option", { value: p.id }, p.name)));
     const code = h("input", { placeholder: "6-digit code", inputMode: "numeric", maxLength: 6, "aria-label": "Pairing code" });
-    const s = home.stats;
+    const s = home?.stats;
     const tab = (name, ...panels) => h("div", { class: "tabpane", dataset: { tab: name } }, ...panels);
     const panes = [tab("General",
-      h("section", { class: "panel" }, secHead("Pair a device"), h("p", { class: "note" }, "On the new device choose “Pair”, then enter its code here."),
-        h("div", { class: "actions" }, code, admin ? forProfile : null, btn("Approve", "primary", async () => { try { const r = await api("/api/pair/approve", { method: "POST", body: { code: code.value.trim(), profileId: Number(forProfile.value || 1) } }); toast(`Approved ${r.name ?? "device"}`); route(); } catch (e) { toast(e.message); } }))),
-      devices && h("section", { class: "panel" }, secHead("Devices"),
+      adult && !embedded && h("section", { class: "panel" }, secHead("Pair a device"), h("p", { class: "note" }, "On the new device choose “Pair”, then enter its code here."),
+        h("div", { class: "actions" }, code, admin ? forProfile : null, btn("Approve", "primary", async () => { try { const r = await session.action("/api/pair/approve", { method: "POST", body: { code: code.value.trim(), profileId: Number(forProfile.value || 1) } }); toast(`Approved ${r.name ?? "device"}`); route(); } catch (e) { toast(e.message); } }))),
+      adult && !embedded && devices && h("section", { class: "panel" }, secHead("Devices"),
         devices.length ? h("div", { class: "eps" }, devices.map((d) => h("div", { class: "ep" }, h("span", { class: "et" }, d.name + (d.admin === 1 ? " (admin)" : d.admin === 2 ? " (manager)" : "")), h("span", { class: "ed" }, d.last_seen ? "seen " + new Date(d.last_seen).toLocaleDateString() : ""),
           admin ? devProfile(d, profiles) : null, admin && me.root ? h("select", { "aria-label": "Role of " + d.name, onchange: async (e) => { const r = e.target.value; if (r !== "admin" || confirm(`Give “${d.name}” full admin rights? It can manage the server like you.`)) { await api("/api/devices/" + d.id, { method: "PUT", body: { role: r } }); } route(); } }, [["device", "Device"], ["manager", "Manager"], ["admin", "Admin"]].map(([v, t]) => h("option", { value: v, selected: (d.admin === 1 ? "admin" : d.admin === 2 ? "manager" : "device") === v }, t))) : d.admin ? h("span", { class: "ed" }, d.admin === 2 ? "manager" : "admin") : null, admin ? btn("Revoke", "", async () => { await api("/api/devices/" + d.id, { method: "DELETE" }); route(); }) : null))) : h("p", { class: "note" }, "No paired devices."),
+      ),
+      h("section", { class: "panel" }, secHead("This app"),
         btn("Reload app (clear cache)", "", async () => { try { for (const r of await navigator.serviceWorker?.getRegistrations() ?? []) await r.unregister(); for (const k of await caches?.keys() ?? []) if (k.startsWith("hmp-shell-")) await caches.delete(k); } catch { /* ignore */ } location.reload(); }), btn("Sign out this browser", "", () => { setToken(null); location.reload(); })),
       h("section", { class: "panel" }, secHead("Casting"),
         h("p", { class: "note" }, "Cast uses Chrome's cast button on the player. The server must be reachable from the TV: set BIND=0.0.0.0 (and PUBLIC_URL when running in Docker). Casts are limited to H.264/AAC at up to 1080p.")),
-      tmdbNote()),
-    tab("Customize", displayPanel(session), await languagesPanel(session)),
+      !embedded && tmdbNote()),
+    tab("Servers", serverSettings(allowed, host, session)),
+    adult && tab("Customize", displayPanel(session), await optional(() => languagesPanel(session))),
     tab("Library",
-      h("section", { class: "panel" }, secHead("Library"),
+      s && h("section", { class: "panel" }, secHead("Library"),
         h("p", { class: "note" }, `${s.items} items · ${s.movies} movies · ${s.shows} shows · ${s.music} tracks · ${fmtBytes(s.bytes)} · ${Math.round(s.durationSec / 3600)} h`),
         h("p", { class: "note" }, `Source: ${s.source}` + (s.disk ? ` · ${fmtBytes(s.disk.free)} free of ${fmtBytes(s.disk.total)}` : "")),
-        h("div", { class: "actions" }, run("Scan library", "/api/scan"), run("Refresh metadata", "/api/metadata/refresh"), mgr ? run("Detect intros", "/api/library/detect-markers") : null), out),
-      admin ? keysPanel(await api("/api/keys")) : null, admin ? dnsPanel(await api("/api/dns")) : null, mgr ? await librariesPanel() : null, mgr ? await uploadPanel() : null, admin ? await webSourcesPanel(session) : null, issues && issuesPanel(issues), mgr ? duplicatesPanel() : null, admin ? backupPanel() : null),
-    admin ? await remoteTab() : null,
-    mgr ? tab("Channels", await channelsPanel()) : null,
-    mgr ? tab("Live TV", await liveSourcesPanel(admin), admin ? await vpnPanel(session) : null, admin ? await sharingAppsPanel() : null) : null,
-    admin ? tab("Profiles", profilesPanel(profiles), pinPanel((await api("/api/pin")).set)) : null,
-    tab("Audio", languagePanel(prefs), levelingPanel(admin), equalizerPanel(), admin ? scrobblePanel(await api("/api/scrobble")) : null)].filter(Boolean);
+        mgr && !embedded && h("div", { class: "actions" }, run("Scan library", "/api/scan"), run("Refresh metadata", "/api/metadata/refresh"), run("Detect intros", "/api/library/detect-markers")), out),
+      admin && !embedded ? await optional(async () => keysPanel(await session.api("/api/keys"))) : null,
+      admin && !embedded ? await optional(async () => dnsPanel(await session.api("/api/dns"))) : null,
+      mgr && !embedded ? await optional(librariesPanel) : null,
+      mgr && !embedded ? await optional(uploadPanel) : null,
+      admin && !embedded ? await optional(() => webSourcesPanel(session)) : null,
+      issues && issuesPanel(issues), mgr && !embedded ? duplicatesPanel() : null, admin && !embedded ? backupPanel() : null),
+    admin && !embedded ? await optional(remoteTab) : null,
+    mgr && !embedded ? await optional(async () => tab("Channels", await channelsPanel())) : null,
+    mgr && (!embedded || host.capabilities.dvr) ? await optional(async () => tab("Live TV",
+      await liveSourcesPanel(admin && !embedded),
+      admin && !embedded ? await optional(() => vpnPanel(session)) : null,
+      admin && !embedded ? await optional(sharingAppsPanel) : null)) : null,
+    admin && !embedded ? tab("Profiles", profilesPanel(profiles), pin && pinPanel(pin.set)) : null,
+    tab("Audio", adult && !embedded && prefs && languagePanel(prefs), levelingPanel(admin && !embedded), equalizerPanel(),
+      admin && !embedded ? await optional(async () => scrobblePanel(await session.api("/api/scrobble"))) : null)].filter(Boolean);
     const names = panes.map((p) => p.dataset.tab);
     let cur = sessionStorage.getItem("hmp_settab"); if (!names.includes(cur)) cur = names[0];
     const bar = h("div", { class: "tabbar", role: "tablist" });
     const show = (n) => { cur = n; try { sessionStorage.setItem("hmp_settab", n); } catch {} panes.forEach((p) => (p.hidden = p.dataset.tab !== n)); [...bar.children].forEach((b) => b.classList.toggle("on", b.textContent === n)); };
     bar.append(...names.map((n) => h("button", { class: "tabbtn", type: "button", role: "tab", onclick: () => show(n) }, n)));
     show(cur);
-    return h("div", null, h("h1", null, "Settings"), admin ? await setupChecklist(devices) : null, bar, ...panes);
+    return h("div", null, h("h1", null, "Settings"), admin && !embedded ? await optional(() => setupChecklist(devices)) : null, bar, ...panes);
   },
 };
 
@@ -1961,6 +2070,7 @@ for (const ev of ["play", "playing", "pause", "ended", "loadstart"]) document.ad
 let routeRevision = 0;
 async function route() {
   const revision = ++routeRevision;
+  failedRoute = -1;
   const session = captureSession();
   if (getToken()) void loadProfileLook(session);
   clearInterval(heroTimer);
@@ -1995,7 +2105,10 @@ async function route() {
     } else swap();
   } catch (e) {
     clearTimeout(wait);
-    if (revision === routeRevision && e.message !== "Signed out") view.replaceChildren(h("div", { class: "perr static" }, h("strong", null, "Something went wrong."), h("details", null, h("summary", null, "Technical details"), h("code", null, e.message)), btn("Retry", "", route)));
+    if (revision === routeRevision && session.isCurrent() && e.message !== "Signed out") {
+      if (reconnecting && e instanceof TypeError) failedRoute = revision;
+      view.replaceChildren(h("div", { class: "perr static" }, h("strong", null, "Something went wrong."), h("details", null, h("summary", null, "Technical details"), h("code", null, e.message)), btn("Retry", "", route)));
+    }
   }
 }
 
@@ -2037,6 +2150,13 @@ async function profileSwitcher(me, accountSession = null) {
   document.getElementById("search").after(h("div", { id: "profile" }, btnEl, menu));
 }
 
+function showSignedIn(me) {
+  document.getElementById("login").hidden = true;
+  document.body.classList.remove("signed-out");
+  route();
+  diskWarning(me);
+}
+
 async function boot() {
   const searchBox = document.getElementById("search");
   searchBox.addEventListener("keydown", (e) => { if (e.key === "Enter") location.hash = "#/search/" + encodeURIComponent(e.target.value); });
@@ -2047,10 +2167,12 @@ async function boot() {
     try {
       const session = captureSession(), me = await session.api("/api/me");
       await profileSwitcher(me, session);
-      document.getElementById("login").hidden = true; document.body.classList.remove("signed-out"); route(); diskWarning(me); return;
+      showSignedIn(me);
+      return;
     } catch (e) {
-      // server unreachable (fetch itself failed) and something is saved: open the Downloads view so it can be played
-      if (e instanceof TypeError && await offline.restoreProfile()) {
+      // Offer existing downloads while the same session waits to reconnect.
+      waitingForSession = e instanceof TypeError && !!getToken();
+      if (waitingForSession && await offline.restoreProfile()) {
         await offline.purgeExpired();
         if (offline.list().length) {
           document.getElementById("login").hidden = true; document.body.classList.remove("signed-out"); location.hash = "#/downloads"; route(); return;
