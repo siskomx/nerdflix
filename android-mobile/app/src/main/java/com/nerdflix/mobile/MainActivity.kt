@@ -46,6 +46,10 @@ import com.nerdflix.host.MediaOwner
 import com.nerdflix.host.RegisteredServer
 import com.nerdflix.host.ServerRegistry
 import com.nerdflix.host.SourceConnection
+import com.nerdflix.host.DeviceLibraryActivity
+import com.nerdflix.host.browserAddress
+import com.nerdflix.host.configureExternalBrowser
+import com.nerdflix.host.protectedPlayback
 import com.nerdflix.host.checkedOrigin
 import com.nerdflix.host.combinedRequest
 
@@ -506,11 +510,18 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+                "device" -> if (source === web) startActivity(Intent(this, DeviceLibraryActivity::class.java))
                 "browser" -> if (source === web) openBrowser()
                 "session-cleared" -> if (source === web && reset != null) {
                     reset?.remove()
                     reset = null
                     registry?.browserResetDone(origin)
+                }
+                else -> {
+                    val command = runCatching { JSONObject(message.data ?: "") }.getOrNull()
+                    if (source === web && command?.optString("op") == "browser") {
+                        browserAddress(command.optString("url"))?.let { openBrowser(it) }
+                    }
                 }
             }
         }
@@ -529,6 +540,8 @@ class MainActivity : ComponentActivity() {
                 playing: on => NerdflixLibrary.postMessage(on ? "playing" : "paused"),
                 openBrowser: () => NerdflixLibrary.postMessage("browser")
               });
+              window.NerdflixDeviceLauncher = Object.freeze({ open: () => NerdflixLibrary.postMessage("device") });
+              window.NerdflixBrowser = Object.freeze({ open: url => NerdflixLibrary.postMessage(JSON.stringify({op:"browser", url})) });
               window.addEventListener("nerdflix:progress-saved", () => NerdflixLibrary.postMessage("progress-saved"));
             }
         """.trimIndent(), origins)
@@ -583,8 +596,9 @@ class MainActivity : ComponentActivity() {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.mediaPlaybackRequiresUserGesture = false
-            if (hybrid) installLibraryBridge(this, url)
-            else addJavascriptInterface(object {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) &&
+                WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) installLibraryBridge(this, url)
+            else if (!hybrid) addJavascriptInterface(object {
                 @android.webkit.JavascriptInterface fun playing(on: Boolean) = runOnUiThread { setPlaying(on) }
                 @android.webkit.JavascriptInterface fun endpoints(json: String) = runOnUiThread { // /api/endpoints from the server we are signed in to
                     if (registry != null) return@runOnUiThread
@@ -695,15 +709,33 @@ class MainActivity : ComponentActivity() {
 
     /** A plain browser over the app: address bar, its own pages and players (video fullscreen works through the same chrome client). Back walks history, then closes it. */
     @SuppressLint("SetJavaScriptEnabled")
-    private fun openBrowser() {
+    private fun openBrowser(initial: String? = null) {
         if (browser != null) return
         val root = rootView ?: return
         val bw = WebView(this).apply {
             settings.javaScriptEnabled = true; settings.domStorageEnabled = true; settings.mediaPlaybackRequiresUserGesture = false
-            webViewClient = WebViewClient()
-            webChromeClient = web!!.webChromeClient
+            configureExternalBrowser(this, this@MainActivity)
+            val preferences = getSharedPreferences("browser", MODE_PRIVATE)
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                    if (!request.isForMainFrame) return false
+                    val host = view.url?.let { Uri.parse(it).host }.orEmpty()
+                    return browserAddress(request.url.toString(), view.url, preferences.getBoolean("shield:$host", true), request.isRedirect) == null
+                }
+            }
+            val playerChrome = web?.webChromeClient
+            webChromeClient = object : WebChromeClient() {
+                override fun onShowCustomView(view: View, callback: CustomViewCallback) {
+                    if (playerChrome == null) callback.onCustomViewHidden() else playerChrome.onShowCustomView(view, callback)
+                }
+                override fun onHideCustomView() { playerChrome?.onHideCustomView() }
+                override fun onPermissionRequest(request: android.webkit.PermissionRequest?) {
+                    runOnUiThread { protectedPlayback(this@MainActivity, request) }
+                }
+            }
         }
         val addr = EditText(this).apply {
+            setText(initial.orEmpty())
             hint = "Search or enter address"; setTextColor(Color.WHITE); setHintTextColor(Color.GRAY); setSingleLine()
             inputType = InputType.TYPE_TEXT_VARIATION_URI; imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_GO
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -715,7 +747,7 @@ class MainActivity : ComponentActivity() {
                         t.contains(' ') || !t.contains('.') -> "https://duckduckgo.com/?q=" + Uri.encode(t)
                         else -> "https://$t"
                     }
-                    bw.loadUrl(target)
+                    browserAddress(target)?.let(bw::loadUrl)
                     getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(windowToken, 0)
                     bw.requestFocus()
                 }
@@ -723,7 +755,23 @@ class MainActivity : ComponentActivity() {
             }
         }
         val close = Button(this).apply { text = "Close"; setOnClickListener { closeBrowser() } }
-        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; addView(addr); addView(close) }
+        val shield = Button(this).apply {
+            text = "Site settings"
+            setOnClickListener {
+                val host = bw.url?.let { Uri.parse(it).host } ?: return@setOnClickListener
+                val options = getSharedPreferences("browser", MODE_PRIVATE)
+                val key = "shield:$host"
+                AlertDialog.Builder(this@MainActivity).setTitle(host)
+                    .setSingleChoiceItems(arrayOf("Block ad redirects", "Allow redirects"), if (options.getBoolean(key, true)) 0 else 1) { dialog, choice ->
+                        options.edit().putBoolean(key, choice == 0).apply()
+                        dialog.dismiss()
+                    }.setNegativeButton("Cancel", null).show()
+            }
+        }
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            addView(addr); addView(shield); addView(close)
+        }
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.BLACK); fitsSystemWindows = true // keep the bar below the status bar
             addView(bar); addView(bw, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
@@ -731,7 +779,10 @@ class MainActivity : ComponentActivity() {
         root.addView(col, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         browser = col; browserWeb = bw
         updateBackCallback()
-        addr.requestFocus()
+        if (initial != null) {
+            browserAddress(initial)?.let(bw::loadUrl)
+            bw.requestFocus()
+        } else addr.requestFocus()
     }
 
     private fun closeBrowser() {

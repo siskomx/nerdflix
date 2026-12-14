@@ -6,7 +6,17 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
+val deviceWeb = layout.buildDirectory.dir("generated/deviceLibrary")
+val stageDeviceLibrary by tasks.registering(Sync::class) {
+    from("../../web") {
+        include("local.html", "local.js", "device-library.js", "device-library.css", "library-engine.js", "library-wasm/**")
+    }
+    into(deviceWeb.map { it.dir("device-web") })
+}
+tasks.named("preBuild").configure { dependsOn(stageDeviceLibrary) }
+
 android {
+    sourceSets["main"].assets.srcDir(deviceWeb)
     sourceSets["main"].java.srcDir("../../android-shared/src/main/java")
     sourceSets["main"].jniLibs.srcDir("../../library-core/jni/build/android")
     namespace = "com.nerdflix.mobile"

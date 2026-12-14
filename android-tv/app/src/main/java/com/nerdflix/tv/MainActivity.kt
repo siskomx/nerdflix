@@ -34,6 +34,7 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.SurfaceDefaults
 import androidx.tv.material3.darkColorScheme
+import androidx.tv.material3.lightColorScheme
 
 class MainActivity : ComponentActivity() {
     private var localSelection by mutableStateOf<LocalSelection?>(null)
@@ -57,8 +58,15 @@ class MainActivity : ComponentActivity() {
         Api.load(this)
         if (Api.token.isNotEmpty()) lifecycleScope.launch { Api.refreshEndpoints() }
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFFD32F42))) {
-                Surface(Modifier.fillMaxSize(), shape = RectangleShape, colors = SurfaceDefaults.colors(containerColor = Color(0xFF101010), contentColor = Color.White)) { Root(localSelection) { localSelection = null } }
+            var look by remember { mutableStateOf(TvLook()) }
+            val accent = look.accent.removePrefix("#").toLongOrNull(16)?.let { Color(0xff000000L or it) } ?: Color(0xFFD32F42)
+            val light = look.theme == "light"
+            MaterialTheme(colorScheme = if (light) lightColorScheme(primary = accent) else darkColorScheme(primary = accent)) {
+                val background = if (light) Color(0xFFF4F4F4) else if (look.theme == "oled") Color.Black else Color(0xFF101010)
+                Surface(Modifier.fillMaxSize(), shape = RectangleShape, colors = SurfaceDefaults.colors(containerColor = background,
+                    contentColor = if (light) Color.Black else Color.White)) {
+                    Root(localSelection, look, { look = it }) { localSelection = null }
+                }
             }
         }
     }
@@ -73,7 +81,7 @@ private class CombinedSelection(val sources: List<CombinedSource>, primaryGrant:
 private class CombinedEntryPin(val label: String, val session: SourceConnection, val onVerified: (CombinedPinGrant) -> Unit)
 
 @Composable
-private fun Root(localSelection: LocalSelection?, selectionHandled: () -> Unit) {
+private fun Root(localSelection: LocalSelection?, look: TvLook, changeLook: (TvLook) -> Unit, selectionHandled: () -> Unit) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val activity = ctx as? MainActivity
     val hostSettings: (() -> Unit)? = activity?.takeIf(HostEntry::available)?.let { a -> { HostEntry.open(a, HostEntry.REQUEST) } }
@@ -81,6 +89,7 @@ private fun Root(localSelection: LocalSelection?, selectionHandled: () -> Unit) 
     var playing by remember { mutableStateOf<Item?>(null) }
     var mini by remember { mutableStateOf(false) } // an audio track keeps playing while you browse (the player stays composed, 1 dp, out of focus)
     var browserFs by remember { mutableStateOf(false) } // the browser has a video full screen: hide the tab bar
+    var webTitle by remember { mutableStateOf<WebCard?>(null) }
     var webv by remember { mutableStateOf<Triple<String, String, String>?>(null) } // a video the browser found: url, referer, title
     var person by remember { mutableStateOf<Person?>(null) }
     var movie by remember { mutableStateOf<Item?>(null) }
@@ -248,6 +257,7 @@ private fun Root(localSelection: LocalSelection?, selectionHandled: () -> Unit) 
         combinedPin = null
         person = null
         movie = null
+        webTitle = null
         show = null
         pod = null
         read = null
@@ -421,6 +431,16 @@ private fun Root(localSelection: LocalSelection?, selectionHandled: () -> Unit) 
             }
         }
     }
+    val featureOwner = remember(rev, paired) { Api.mediaOwner("features", "") }
+    var profileFeatures by remember(featureOwner) { mutableStateOf(false) }
+    LaunchedEffect(featureOwner) {
+        changeLook(TvLook())
+        if (paired) try {
+            changeLook(Api.profileLook(featureOwner))
+            profileFeatures = true
+        } catch (error: kotlinx.coroutines.CancellationException) { throw error }
+        catch (_: Exception) {}
+    }
     val goTab: (String) -> Unit = { tab = it }
     val key = show
     val alb = album
@@ -430,6 +450,10 @@ private fun Root(localSelection: LocalSelection?, selectionHandled: () -> Unit) 
         webv != null -> { BackHandler { webv = null }; WebPlayer(webv!!.first, webv!!.second, webv!!.third) }
         yt != null -> { BackHandler { yt = null }; YtPlayer(yt!!.first, yt!!.second) }
         item != null && !mini -> { BackHandler { if (item.isAudioTrack) mini = true else stopPlayback() } } // the player itself is drawn after this `when`, so Mini player does not restart it
+        webTitle != null -> {
+            BackHandler { webTitle = null }
+            WebTitle(checkNotNull(webTitle), featureOwner, playSingle)
+        }
         person != null -> { BackHandler { person = null }; FadeIn { PersonScreen(person!!, onMovie = { person = null; show = null; movie = it }, onShow = { person = null; movie = null; show = it }) } }
         movie != null -> { BackHandler { movie = null }; FadeIn { MovieScreen(movie!!, onPlay = playSingle, onMovie = { movie = it }, onPerson = { person = it }) } }
         key != null -> { BackHandler { show = null }; FadeIn { ShowScreen(key, onPlay = playSingle, onPerson = { person = it }) } }
@@ -484,6 +508,8 @@ private fun Root(localSelection: LocalSelection?, selectionHandled: () -> Unit) 
             UpdateBanner() }
             androidx.compose.runtime.key(rev) { androidx.compose.animation.Crossfade(tab, animationSpec = androidx.compose.animation.core.tween(200), label = "tab") { tab -> when (tab) {
                 "Movies" -> MoviesTab({ movie = it }, playSingle)
+                "Web" -> WebCatalogue(featureOwner) { webTitle = it }
+                "Settings" -> ProfileSettings(featureOwner, look, changeLook, ::chooseServer)
                 "Shows" -> ShowsTab { show = it }
                 "Music" -> MusicTab({ album = it }, ::startPlayback, { goTab(it) })
                 "Podcasts" -> PodcastsTab { pod = PodcastSelection(it, null, Api.mediaOwner("podcast", it.toString())) }
@@ -526,7 +552,7 @@ private fun Root(localSelection: LocalSelection?, selectionHandled: () -> Unit) 
         val refreshSource = controller?.sources?.firstOrNull {
             owner != null && it.session.owner.serverId == owner.serverId && it.session.owner.profileId == owner.profileId
         }
-        PlayerScreen(item, onExit = ::stopPlayback, onZap = { d -> zap(item, d) }, chans = channelsFor(item), onNumber = { t -> tuneNumber(item, t) }, onPick = { continueLive(item, it) }, pool = zapPool(item), favs = favouritesFor(item), zapMode = zapMode, onFav = { togglePlayerFavourite(item) }, onZapMode = { cycleZap(item) }, onNext = { playing = it }, hidden = mini, onMini = { mini = true }, queueNext = { cur -> queue.indexOfFirst { it.id == cur.id && it.source?.owner == cur.source?.owner }.let { if (it >= 0) queue.getOrNull(it + 1) else null } }, onProgressSettled = {
+        PlayerScreen(item, onExit = ::stopPlayback, onZap = { d -> zap(item, d) }, chans = channelsFor(item), onNumber = { t -> tuneNumber(item, t) }, onPick = { continueLive(item, it) }, pool = zapPool(item), favs = favouritesFor(item), zapMode = zapMode, onFav = { togglePlayerFavourite(item) }, onZapMode = { cycleZap(item) }, onNext = { playing = it }, hidden = mini, onMini = { mini = true }, queueNext = { cur -> queue.indexOfFirst { it.id == cur.id && it.source?.owner == cur.source?.owner }.let { if (it >= 0) queue.getOrNull(it + 1) else null } }, profileAutoSkip = look.autoskip.takeIf { profileFeatures }, onProfileLook = changeLook, onProgressSettled = {
             if (controller != null && refreshSource != null) scope.launch {
                 if (combined === controller) controller.state.reload.trySend(listOf(refreshSource))
             }

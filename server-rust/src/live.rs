@@ -214,7 +214,9 @@ async fn playback(
     {
         let exp = now_ms() / 1000 + 120;
         let sig = state.auth.sign_live_transport(id, exp);
-        note_view(&state, p.profile, id).await;
+        if body["preview"] != true {
+            note_view(&state, p.profile, id).await;
+        }
         return Ok(Json(json!({
             "mode":"direct","live":true,"url":format!("/api/stream/live/{id}/channel.ts?exp={exp}&sig={sig}")
         })).into_response());
@@ -229,7 +231,9 @@ async fn playback(
         && stream.url.query().is_none()
         && stream.url.fragment().is_none()
     {
-        note_view(&state, p.profile, id).await;
+        if body["preview"] != true {
+            note_view(&state, p.profile, id).await;
+        }
         return Ok(Json(
             json!({"mode":"direct","live":true,"url":stream.url.as_str(),"sid":null,
             "audioTracks":[],"subTracks":[],"audioSel":null,"subSel":null}),
@@ -251,7 +255,9 @@ async fn playback(
         .map_err(ApiError::internal)?;
     match state.playback.live(relay, opts).await {
         Ok(result) => {
+            if body["preview"] != true {
             note_view(&state, p.profile, id).await;
+        }
             Ok(Json(result).into_response())
         },
         Err(LiveError::Busy) => Ok((

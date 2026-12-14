@@ -76,7 +76,7 @@ private class ReceiverPlayback(
  */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chans: List<LiveChannel> = emptyList(), onNumber: (String) -> Boolean = { false }, onPick: (LiveChannel) -> Unit = {}, pool: List<LiveChannel> = chans, favs: Set<String> = emptySet(), zapMode: String = "All", onFav: () -> Unit = {}, onZapMode: () -> Unit = {}, onNext: (Item) -> Unit = {}, queueNext: (Item) -> Item? = { null }, hidden: Boolean = false, onMini: () -> Unit = {}, onProgressSettled: () -> Unit = {}) {
+internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chans: List<LiveChannel> = emptyList(), onNumber: (String) -> Boolean = { false }, onPick: (LiveChannel) -> Unit = {}, pool: List<LiveChannel> = chans, favs: Set<String> = emptySet(), zapMode: String = "All", onFav: () -> Unit = {}, onZapMode: () -> Unit = {}, onNext: (Item) -> Unit = {}, queueNext: (Item) -> Item? = { null }, hidden: Boolean = false, onMini: () -> Unit = {}, onProgressSettled: () -> Unit = {}, profileAutoSkip: Boolean? = null, onProfileLook: (TvLook) -> Unit = {}) {
     val ctx = LocalContext.current
     var error by remember { mutableStateOf("") }
     val owner = remember { Api.playbackOwner(item) }
@@ -104,6 +104,8 @@ fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chan
     var ctrl by remember { mutableStateOf(false) } // the on-screen controller is showing
     var scrub by remember { mutableStateOf<Long?>(null) } // seconds under the seek-bar handle while scrubbing
     val live = item.type == "live"
+    val webVideo = item.type == "web"
+    var mirror by remember(item.id) { mutableIntStateOf(item.webMirror) }
     val radio = live && item.overview == "radio"
     val vizPrefs = remember { ctx.getSharedPreferences("hmp", 0) }
     var vizStyle by remember { mutableStateOf(vizPrefs.getString("viz_style", "auto") ?: "auto") }
@@ -129,9 +131,21 @@ fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chan
     suspend fun load(pos: Double) {
         if (cast != null) return
         try {
-            var p = if (live) Api.livePlayback(-item.id, sid, audioIdx, liveSub, direct = radio && !force, owner = owner) else // radio: the station's own address, played straight from the internet
-                 Api.playback(item.id, pos, audioIdx, force, bitmapSub, owner) // live: negative id = channel id
-            if (!live && audioIdx == null && !chose) { // same audio language as the viewer last picked, if this file has it
+            var p = when {
+                live -> try {
+                    Api.livePlayback(-item.id, sid, audioIdx, liveSub, direct = radio && !force, owner = owner)
+                } catch (error: java.io.IOException) {
+                    val url = item.publicStream?.let { com.nerdflix.host.browserAddress(it) }
+                    if (url == null || error.message?.startsWith("HTTP ") == true) throw error
+                    Playback("direct", url)
+                }
+                webVideo -> Api.webPlayback(owner, item.id, mirror, pos, sid, audioIdx).also {
+                    mirror = it.server ?: mirror
+                    audioIdx = it.audioIndex
+                }
+                else -> Api.playback(item.id, pos, audioIdx, force, bitmapSub, owner)
+            }
+            if (!live && !webVideo && audioIdx == null && !chose) { // same audio language as the viewer last picked, if this file has it
                 val want = Picks.audioLang?.let { l -> p.audio.firstOrNull { it.lang == l } }
                 if (want != null && want.index != p.audioIndex) { audioIdx = want.index; p = Api.playback(item.id, pos, audioIdx, force, bitmapSub, owner) }
             }
@@ -142,7 +156,7 @@ fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chan
             sid?.let { old -> runCatching { Api.stopSession(owner, old) } }
             sid = p.sid; pb = p
             base = if (p.sid != null) p.start ?: pos else 0.0
-            val mediaUrl = if (radio && p.mode == "direct" && p.sid == null) {
+            val mediaUrl = if (live && p.mode == "direct" && p.sid == null) {
                 val stream = java.net.URI(p.url)
                 if (stream.isAbsolute) {
                     require(stream.scheme in setOf("http", "https") && stream.host != null && stream.userInfo == null)
@@ -202,11 +216,12 @@ fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chan
         onDispose { stopWatching?.invoke() }
     }
     var markers by remember { mutableStateOf<List<Marker>>(emptyList()) }
-    var auto by remember { mutableStateOf(ctx.getSharedPreferences("hmp", 0).getBoolean("autoskip", false)) }
+    var localAuto by remember { mutableStateOf(ctx.getSharedPreferences("hmp", 0).getBoolean("autoskip", false)) }
+    val auto = profileAutoSkip ?: localAuto
     var now by remember { mutableDoubleStateOf(0.0) }
-    LaunchedEffect(item.id) { chapters = if (live) emptyList() else runCatching { Api.chapters(item.id, owner) }.getOrDefault(emptyList()) }
+    LaunchedEffect(item.id) { chapters = if (live || webVideo) emptyList() else runCatching { Api.chapters(item.id, owner) }.getOrDefault(emptyList()) }
     LaunchedEffect(item.id) { // seek previews: the server builds the sprite sheet on first request, so poll until ready
-        if (live || item.type == "audio" || item.type == "track") return@LaunchedEffect
+        if (live || webVideo || item.type == "audio" || item.type == "track") return@LaunchedEffect
         repeat(20) {
             val t = runCatching { Api.trickplay(item.id, owner) }.getOrNull()
             if (t?.status == "ready" && t.url != null) {
@@ -218,14 +233,14 @@ fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chan
             delay(5000)
         }
     }
-    LaunchedEffect(item.id) { markers = if (live) emptyList() else runCatching { Api.markers(item.id, owner) }.getOrDefault(emptyList()) }
+    LaunchedEffect(item.id) { markers = if (live || webVideo) emptyList() else runCatching { Api.markers(item.id, owner) }.getOrDefault(emptyList()) }
     LaunchedEffect(item.id) { while (!live) { now = absolutePos(); delay(500) } }
     var upNext by remember(item.id) { mutableStateOf<Item?>(null) }
-    LaunchedEffect(item.id) { if (!live && item.type != "audio" && item.type != "track") upNext = queueNext(item) ?: runCatching { Api.next(item.id, owner) }.getOrNull() }
+    LaunchedEffect(item.id) { if (!live && !webVideo && item.type != "audio" && item.type != "track") upNext = queueNext(item) ?: runCatching { Api.next(item.id, owner) }.getOrNull() }
     // Up next: when an episode (or track) ends, start the one the server says follows it.
     DisposableEffect(item.id) {
         val l = object : Player.Listener { override fun onPlaybackStateChanged(st: Int) {
-            if (st == Player.STATE_ENDED && !live) scope.launch { val n = queueNext(item) ?: runCatching { Api.next(item.id, owner) }.getOrNull(); if (n != null) onNext(n) else if (item.isAudioTrack) onExit() } // last track: the mini player goes away
+            if (st == Player.STATE_ENDED && !live && !webVideo) scope.launch { val n = queueNext(item) ?: runCatching { Api.next(item.id, owner) }.getOrNull(); if (n != null) onNext(n) else if (item.isAudioTrack) onExit() } // last track: the mini player goes away
         } }
         player.addListener(l); onDispose { player.removeListener(l) }
     }
@@ -238,7 +253,7 @@ fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chan
     }
     LaunchedEffect(item.id) { load(item.progress?.takeIf { it.resumable }?.pos ?: 0.0) }
     LaunchedEffect(item.id) {
-        while (!live) {
+        while (!live && !webVideo) {
             delay(10_000)
             val total = item.duration ?: (player.duration / 1000.0)
             if (total > 0 && (cast != null || player.playbackState == Player.STATE_READY)) {
@@ -250,7 +265,7 @@ fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chan
         onDispose {
             val remote = cast
             val total = item.duration ?: (player.duration / 1000.0)
-            val at = if (!live && total > 0 && (remote != null || player.playbackState != Player.STATE_IDLE)) absolutePos() else 0.0
+            val at = if (!live && !webVideo && total > 0 && (remote != null || player.playbackState != Player.STATE_IDLE)) absolutePos() else 0.0
             val sessions = listOfNotNull(sid, remote?.sid).distinct()
             cast = null
             remote?.let { Cast.stop(ctx, it.session) }
@@ -402,7 +417,7 @@ fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chan
         val p = pb
         if (menu && p != null) Column(Modifier.align(Alignment.CenterEnd).padding(32.dp).width(360.dp).heightIn(max = 600.dp).verticalScroll(rememberScrollState()).background(Color(0xE6101010)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (cast == null && isAudio) Button(onClick = { vizStyle = nextVizStyle(vizStyle); vizPrefs.edit().putString("viz_style", vizStyle).apply() }, modifier = Modifier.fillMaxWidth()) { Text("Visualiser: ${vizStyle.replaceFirstChar { it.uppercase() }}") }
-            if (!live && (routes.isNotEmpty() || cast != null)) {
+            if (!live && !webVideo && (routes.isNotEmpty() || cast != null)) {
                 Text("Cast", fontSize = 16.sp, color = Color(0xFFAAAAAA))
                 val remote = cast
                 if (remote != null) Button(onClick = { resumeLocal(remote) }, modifier = Modifier.fillMaxWidth().focusRequester(firstOption)) {
@@ -450,7 +465,16 @@ fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chan
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) { listOf(1f, 1.15f, 1.3f, 1.5f, 2f).forEach { v -> Button(onClick = { zoom = v }) { Text((if (zoom == v) "✓" else "") + "${(v * 100).toInt()}%", fontSize = 12.sp, maxLines = 1) } } }
             Text("Speed", fontSize = 16.sp, color = Color(0xFFAAAAAA))
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) { listOf(0.75f, 1f, 1.25f, 1.5f, 2f).forEach { v -> Button(onClick = { speed = v; player.setPlaybackSpeed(v) }) { Text((if (speed == v) "✓" else "") + "${v}x", fontSize = 12.sp, maxLines = 1) } } }
-            Button(onClick = { auto = !auto; ctx.getSharedPreferences("hmp", 0).edit().putBoolean("autoskip", auto).apply() }, modifier = Modifier.fillMaxWidth()) { Text((if (auto) "✓ " else "") + "Auto-skip intros and credits", maxLines = 1) }
+            Button(onClick = {
+                if (profileAutoSkip == null) {
+                    localAuto = !auto
+                    ctx.getSharedPreferences("hmp", 0).edit().putBoolean("autoskip", localAuto).apply()
+                } else scope.launch {
+                    try { onProfileLook(Api.saveLook(owner, "autoskip", kotlinx.serialization.json.JsonPrimitive(!auto))) }
+                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (_: Exception) { flash = "Couldn't save playback preference" }
+                }
+            }, modifier = Modifier.fillMaxWidth()) { Text((if (auto) "✓ " else "") + "Auto-skip intros and credits", maxLines = 1) }
             Text("Subtitles", fontSize = 16.sp, color = Color(0xFFAAAAAA))
             Button(onClick = {
                 subIdx = -1

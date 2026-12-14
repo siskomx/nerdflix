@@ -19,6 +19,11 @@ import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.platform.LocalFocusManager
 import android.view.ViewGroup
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import com.nerdflix.host.browserAddress
+import com.nerdflix.host.configureExternalBrowser
+import com.nerdflix.host.protectedPlayback
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.border
 import androidx.compose.ui.geometry.Offset
@@ -180,7 +185,37 @@ fun BrowserTab(onPlayUrl: (url: String, referer: String, title: String) -> Unit 
     val vidFr = remember { androidx.compose.ui.focus.FocusRequester() }
     LaunchedEffect(panel, vidPanel) { if (panel || vidPanel) { delay(80); runCatching { (if (panel) topFr else vidFr).requestFocus() } } } // a side panel takes focus when it opens, else Down would steer the page cursor
     fun closePanel() { web?.requestFocus(); panel = false; vidPanel = false } // hand focus to the page first: a focused button that vanishes drops focus to the tab bar, which opens Home
-    fun saveMarks(m: List<Pair<String, String>>) { marks = m; prefs.edit().putString("marks", m.joinToString("\n") { "${it.first.replace('\t', ' ').replace('\n', ' ')}\t${it.second}" }).apply() }
+    val browserOwner = remember { Api.mediaOwner("browser", "") }
+    val browserScope = rememberCoroutineScope()
+    var synced by remember { mutableStateOf(false) }
+    LaunchedEffect(browserOwner) {
+        try {
+            marks = Api.bookmarks(browserOwner).map { it.t to it.u }
+            synced = true
+        } catch (error: CancellationException) { throw error }
+        catch (_: Exception) {}
+        while (synced) {
+            val link = try { Api.suppliedUrl(browserOwner) }
+            catch (error: CancellationException) { throw error }
+            catch (_: Exception) { null }
+            link?.let { browserAddress(it)?.let { address -> web?.loadUrl(address) } }
+            delay(2500)
+        }
+    }
+    fun saveMarks(m: List<Pair<String, String>>) {
+        if (synced) {
+            browserScope.launch {
+                try {
+                    Api.saveBookmarks(browserOwner, m.map { (title, url) -> TvBookmark(title.take(200), url) })
+                    marks = m
+                } catch (error: CancellationException) { throw error }
+                catch (_: Exception) { android.widget.Toast.makeText(ctx, "Couldn't save bookmarks.", android.widget.Toast.LENGTH_SHORT).show() }
+            }
+        } else {
+            marks = m
+            prefs.edit().putString("marks", m.joinToString("\n") { "${it.first.replace('\t', ' ').replace('\n', ' ')}\t${it.second}" }).apply()
+        }
+    }
     LaunchedEffect(Unit) { Ads.load(ctx.filesDir); Ads.doh = runCatching { Api.dns() }.getOrDefault("").let { if (Regex("[0-9a-f]{6}").matches(it)) "https://dns.nextdns.io/$it" else it } }
     BackHandler(enabled = panel || vidPanel) { closePanel() }
     BackHandler(enabled = canBack && !cursor) { web?.goBack() }
@@ -255,6 +290,7 @@ fun BrowserTab(onPlayUrl: (url: String, referer: String, title: String) -> Unit 
         }) {
         AndroidView(factory = { c -> WebView(c).apply {
             settings.javaScriptEnabled = true; settings.domStorageEnabled = true; settings.mediaPlaybackRequiresUserGesture = false
+            (ctx as? android.app.Activity)?.let { configureExternalBrowser(this, it) }
             settings.setSupportZoom(true); settings.builtInZoomControls = true; settings.displayZoomControls = false
             settings.loadWithOverviewMode = true; settings.useWideViewPort = true
             settings.userAgentString = settings.userAgentString.replace("; wv", "").replace(Regex(" Version/[0-9.]+"), "") // look like a full browser, as Firefox TV did; "wv" makes some sites serve a degraded page
@@ -264,13 +300,19 @@ fun BrowserTab(onPlayUrl: (url: String, referer: String, title: String) -> Unit 
                 override fun onShowCustomView(v: View, cb: CustomViewCallback) { custom = v; customCb = cb }
                 override fun onHideCustomView() { custom = null; customCb = null }
                 override fun onReceivedTitle(v: WebView, t: String?) { pageTitle = t ?: "" }
+                override fun onPermissionRequest(request: android.webkit.PermissionRequest?) {
+                    val activity = ctx as? android.app.Activity
+                    if (activity == null) request?.deny()
+                    else activity.runOnUiThread { protectedPlayback(activity, request) }
+                }
             }
             webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+                    request.isForMainFrame && browserAddress(request.url.toString(), view.url, ads, request.isRedirect) == null
                 override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): WebResourceResponse? {
                     val u = r.url.toString()
                     if (MEDIA.containsMatchIn(u) && found.none { it.url == u }) found.add(SeenVideo(u, r.requestHeaders["Referer"] ?: lastUrl)) // the player iframe's own address is what the stream host expects as Referer
                     val blk = ads && (Ads.blocked(r.url.host) || Ads.dnsBlocked(r.url.host))
-                    android.util.Log.d("hmpBrowser", (if (blk) "BLOCK " else "ok ") + u.take(160))
                     return if (blk) WebResourceResponse("text/plain", "utf-8", java.io.ByteArrayInputStream(ByteArray(0))) else null
                 }
                 override fun onPageFinished(v: WebView, url: String?) { if (zoomPct != 100) applyZoom(v) }

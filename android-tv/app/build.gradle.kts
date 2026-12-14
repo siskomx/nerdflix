@@ -7,7 +7,17 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
+val deviceWeb = layout.buildDirectory.dir("generated/deviceLibrary")
+val stageDeviceLibrary by tasks.registering(Sync::class) {
+    from("../../web") {
+        include("local.html", "local.js", "device-library.js", "device-library.css", "library-engine.js", "library-wasm/**")
+    }
+    into(deviceWeb.map { it.dir("device-web") })
+}
+tasks.named("preBuild").configure { dependsOn(stageDeviceLibrary) }
+
 android {
+    sourceSets["main"].assets.srcDir(deviceWeb)
     sourceSets["main"].java.srcDir("../../android-shared/src/main/java")
     sourceSets["main"].jniLibs.srcDir("../../library-core/jni/build/android")
     namespace = "com.nerdflix.tv"
@@ -71,6 +81,7 @@ dependencies {
     implementation("androidx.tv:tv-material:1.0.1")
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.core:core-ktx:1.16.0")
+    implementation("androidx.webkit:webkit:1.12.1")
     implementation("androidx.media3:media3-exoplayer:1.8.0")
     implementation("androidx.media3:media3-exoplayer-hls:1.8.0")
     implementation("androidx.media3:media3-ui:1.8.0")

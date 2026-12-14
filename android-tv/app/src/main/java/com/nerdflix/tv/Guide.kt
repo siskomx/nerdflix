@@ -58,21 +58,36 @@ fun TvTab(favs: List<String>, favsReady: Boolean, onFav: (String) -> Unit, onPla
     var shift by rememberSaveable { mutableIntStateOf(0) }
     var recs by rememberSaveable { mutableStateOf(false) }
     var q by rememberSaveable { mutableStateOf("") }
-    var kind by rememberSaveable { mutableStateOf("All") } // All, Favourites, Live TV, My channels
+    var kind by rememberSaveable { mutableStateOf("All") }
+    var language by rememberSaveable { mutableStateOf("") }
+    var country by rememberSaveable { mutableStateOf("") }
+    var countries by remember { mutableStateOf(emptyList<String>()) }
+    var revision by rememberSaveable { mutableIntStateOf(0) }
+    var cached by remember(owner) { mutableStateOf<LiveGuide?>(null) }
     val at = if (shift == 0) null else (System.currentTimeMillis() + shift * 3_600_000L).let { it - it % 1_800_000L }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.padding(horizontal = 48.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(0 to "Now", 3 to "+3 h", 6 to "+6 h", 12 to "+12 h", 24 to "Tomorrow").forEach { (h, l) ->
                 Button(onClick = { shift = h; recs = false }) { Text((if (shift == h && !recs) "✓ " else "") + l, fontSize = 14.sp) }
             }
-            Button(onClick = { kind = when (kind) { "All" -> "Favourites"; "Favourites" -> "Live TV"; "Live TV" -> "My channels"; else -> "All" }; recs = false }) { Text("Show: $kind", fontSize = 14.sp) }
+            Button(onClick = { kind = when (kind) { "All" -> "Favourites"; "Favourites" -> "Recent"; "Recent" -> "Live TV"; "Live TV" -> "My channels"; else -> "All" }; recs = false }) { Text("Show: $kind", fontSize = 14.sp) }
             BasicTextField(q, { q = it; recs = false }, Modifier.width(260.dp).background(Color(0xFF222222)).padding(10.dp),
                 textStyle = TextStyle(color = Color.White, fontSize = 16.sp), cursorBrush = SolidColor(Color.White), singleLine = true,
                 decorationBox = { inner -> if (q.isEmpty()) Text("Search channels / shows…", color = DIM, fontSize = 16.sp); inner() })
             Button(onClick = { recs = true }) { Text((if (recs) "✓ " else "") + "Recordings", fontSize = 14.sp) }
         }
+        if (!recs) Row(Modifier.padding(horizontal = 48.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Pill("My languages", language == "mine") { language = if (language.isEmpty()) "mine" else "" }
+            if (countries.isNotEmpty()) Pill(if (country.isEmpty()) "All countries" else country) {
+                val index = countries.indexOf(country) + 1
+                country = countries.getOrNull(index).orEmpty()
+            }
+            Pill("Retry guide") { revision++ }
+        }
         Box(Modifier.weight(1f)) {
-            if (recs) RecordingsList(owner) else GuideBody(owner, shift, at, q.trim().lowercase(), kind, favs, favsReady, onFav, onPlay)
+            if (recs) RecordingsList(owner) else GuideBody(owner, shift, at, q.trim().lowercase(), kind,
+                favs, favsReady, language, country, revision, { cached }, { cached = it; countries = it.countries.ifEmpty { countries } },
+                onFav, onPlay)
         }
     }
 }
@@ -87,14 +102,28 @@ private fun GuideBody(
     kind: String,
     favs: List<String>,
     favsReady: Boolean,
+    language: String,
+    country: String,
+    revision: Int,
+    cached: () -> LiveGuide?,
+    save: (LiveGuide) -> Unit,
     onFav: (String) -> Unit,
     onPlay: (Item) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var returnRow by rememberSaveable(shift, q, kind) { mutableStateOf<String?>(null) }
     var returnProgramme by rememberSaveable(shift, q, kind) { mutableIntStateOf(0) }
-    Load(shift, {
-        val live = Api.liveGuide(at, owner = owner)
+    Load(listOf(shift, language, country, revision), {
+        var offline = false
+        val live = try {
+            Api.liveLineup(at, owner = owner, language = language, country = country).also(save)
+        } catch (error: CancellationException) { throw error }
+        catch (error: java.io.IOException) {
+            if (error.message?.startsWith("HTTP ") == true) throw error
+            val previous = cached() ?: throw error
+            offline = true
+            previous.copy(channels = previous.channels.filter { it.publicUrl != null })
+        }
         val library = try {
             Api.libraryGuide(at, owner)
         } catch (e: CancellationException) {
@@ -102,8 +131,8 @@ private fun GuideBody(
         } catch (_: Exception) {
             emptyList()
         }
-        live to library
-    }) { (live, lib) ->
+        Triple(live, library, offline)
+    }) { (live, lib, offline) ->
         if (!favsReady) {
             Text("Loading…", Modifier.padding(48.dp), color = DIM)
             return@Load
@@ -114,14 +143,14 @@ private fun GuideBody(
                 val progs = c.slots.mapNotNull { s -> s.item?.let { Prog(it.label, s.start, s.end, it.overview ?: "", it.backdrop ?: it.poster) } }
                 val join = c.now.item.copy(progress = Progress(pos = c.now.offset, duration = c.now.item.duration ?: 0.0, resumable = c.now.offset > 1)) // join the schedule mid-programme
                 Row("l${c.id}", "${c.number}", c.name, progs.ifEmpty { listOf(Prog(c.now.item.label, c.now.start, c.now.end, c.now.item.overview ?: "", c.now.item.backdrop ?: c.now.item.poster)) }) { onPlay(owner.item(join)) }
-            } + live.map { c ->
+            } + live.channels.map { c ->
                 Row("v${c.id}", c.label.ifEmpty { "${c.number}" }, c.name, c.slots.map { Prog(it.title, it.start, it.stop, it.desc) }) { onPlay(owner.item(c.asItem())) }
             }).sortedByDescending { it.fav in favs } // sorted once, so a row does not move while it has focus
         }
         if (rows.isEmpty()) { Text("No channels yet. Add a live source or build a channel in the web app.", Modifier.padding(48.dp), color = DIM); return@Load }
         var sel by remember { mutableStateOf(rows.firstOrNull { it.key == returnRow } ?: rows.first()) }
         val shown = rows.filter { r ->
-            (when (kind) { "Favourites" -> r.fav in favs; "Live TV" -> r.key.startsWith("v"); "My channels" -> r.key.startsWith("l"); else -> true }) &&
+            (when (kind) { "Favourites" -> r.fav in favs; "Recent" -> r.key.startsWith("v") && r.chId in live.recent; "Live TV" -> r.key.startsWith("v"); "My channels" -> r.key.startsWith("l"); else -> true }) &&
                 (q.isEmpty() || r.name.lowercase().contains(q) || r.label.lowercase() == q || r.progs.any { it.end > now && it.title.lowercase().contains(q) })
         }
         val listState = rememberLazyListState()
@@ -141,8 +170,16 @@ private fun GuideBody(
         }
         val cur = sel.progs.firstOrNull { it.start <= now && now < it.end }
         var note by remember { mutableStateOf("") }
+        var heldOk by remember { mutableStateOf(false) }
         Column(Modifier.fillMaxSize().onPreviewKeyEvent { e ->
-            if (e.type == KeyEventType.KeyUp && e.key == Key.ProgramRed) {
+            if (e.key == Key.DirectionCenter && e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount > 0) {
+                if (!heldOk) onFav(sel.fav)
+                heldOk = true
+                true
+            } else if (e.key == Key.DirectionCenter && e.type == KeyEventType.KeyUp && heldOk) {
+                heldOk = false
+                true
+            } else if (e.type == KeyEventType.KeyUp && e.key == Key.ProgramRed) {
                 val ch = sel.chId; val p = cur
                 if (!sel.key.startsWith("v") || ch == null || p == null) note = "Recording works on live channels with guide data."
                 else scope.launch { note = runCatching { Api.record(owner.forMedia("live", ch.toString()), ch, p.title, p.start, p.end); "Scheduled: ${p.title}" }.getOrElse { "Could not schedule (${it.message}; needs an admin profile)" } }
@@ -160,10 +197,10 @@ private fun GuideBody(
             // Live preview follows the channel you rest on (after a pause, so a quick sweep does not churn tuners); muted.
             LaunchedEffect(sel.key) {
                 val ch = sel.chId
-                if (!sel.key.startsWith("v") || ch == null || at != null) { pv.stop(); pvOn = false; pvSid?.let { s -> pvSid = null; runCatching { Api.stopSession(owner, s) } }; return@LaunchedEffect }
+                if (!sel.key.startsWith("v") || ch == null || at != null || offline) { pv.stop(); pvOn = false; pvSid?.let { s -> pvSid = null; runCatching { Api.stopSession(owner, s) } }; return@LaunchedEffect }
                 delay(1500)
                 runCatching {
-                    val p = Api.livePlayback(ch, pvSid, owner = owner.forMedia("live", ch.toString()))
+                    val p = Api.livePlayback(ch, pvSid, owner = owner.forMedia("live", ch.toString()), preview = true)
                     pvSid = p.sid
                     pv.setMediaItem(MediaItem.fromUri(owner.absolute(p.url))); pv.prepare(); pv.playWhenReady = true; pvOn = true
                 }.onFailure { pvOn = false } // all tuners busy: just no preview
@@ -176,6 +213,7 @@ private fun GuideBody(
             Column(Modifier.weight(1f)) {
                 Text(cur?.title ?: sel.name, fontSize = 22.sp, maxLines = 1)
                 Text("${sel.label} ${sel.name}" + (cur?.let { " · ${clock(it.start)}–${clock(it.end)} · " + (if (at == null) "on now" else "then") } ?: " · no guide data") + "  ·  Menu: " + (if (sel.fav in favs) "remove favourite" else "favourite"), fontSize = 13.sp, color = DIM, maxLines = 1)
+                if (offline) Text("Server offline · public streams only", fontSize = 14.sp, color = Color(0xFFFFCC80))
                 if (note.isNotEmpty()) Text(note, fontSize = 14.sp, color = Color(0xFFFFCC80))
                 if (!cur?.text.isNullOrEmpty()) Text(cur!!.text, fontSize = 14.sp, maxLines = 2, color = Color(0xFFCCCCCC), modifier = Modifier.padding(top = 4.dp))
             }

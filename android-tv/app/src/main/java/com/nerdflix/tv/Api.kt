@@ -26,6 +26,8 @@ import java.net.URL
     @kotlinx.serialization.Transient val source: SourceConnection? = null,
     val tmdbId: Long? = null, val resolution: String? = null, val language: String? = null,
     val watchlist: Boolean = false,
+    val webMirror: Int = 0,
+    val publicStream: String? = null,
 ) {
     val label get() = if (season != null) "$title  S$season·E$episode" else title
 }
@@ -43,11 +45,13 @@ import java.net.URL
 @Serializable data class Slot(val start: Long, val end: Long = 0, val stop: Long = 0, val title: String = "", val desc: String = "", val item: Item? = null)
 @Serializable data class LibNow(val start: Long, val end: Long, val item: Item, val offset: Double = 0.0)
 @Serializable data class LibChannel(val id: Int, val number: Int, val name: String, val now: LibNow, val slots: List<Slot> = emptyList())
-@Serializable data class LiveChannel(val id: Int, val number: Int, val label: String = "", val name: String, val logo: String? = null, val group: String? = null, val slots: List<Slot> = emptyList())
+@Serializable data class LiveChannel(val id: Int, val number: Int, val label: String = "", val name: String, val logo: String? = null, val group: String? = null, val slots: List<Slot> = emptyList(), val country: String? = null,
+    val lang: String? = null, val publicUrl: String? = null, val available: Int = 1)
 @Serializable data class NowPlaying(val title: String? = null)
 /** A live channel as a playable Item (negative id = channel id). Radio channels (group "Radio...") carry their logo in `art` and "radio" in `overview`. */
-fun LiveChannel.asItem() = Item(id = -id, type = "live", title = name, art = logo, overview = if (group?.startsWith("Radio", true) == true) "radio" else null)
-@Serializable data class LiveGuide(val channels: List<LiveChannel> = emptyList())
+fun LiveChannel.asItem() = Item(id = -id, type = "live", title = name, art = logo, overview = if (group?.startsWith("Radio", true) == true) "radio" else null, publicStream = publicUrl)
+@Serializable data class LiveGuide(val channels: List<LiveChannel> = emptyList(),
+    val countries: List<String> = emptyList(), val langs: List<String> = emptyList(), val recent: List<Int> = emptyList())
 @Serializable data class Found(val items: List<Item> = emptyList(), val shows: List<Show> = emptyList())
 @Serializable data class Me(val profileName: String = "Profile", val locked: Boolean = false)
 @Serializable data class Account(val name: String, val token: String)
@@ -66,6 +70,8 @@ fun LiveChannel.asItem() = Item(id = -id, type = "live", title = name, art = log
     val subTracks: List<LiveTrack> = emptyList(),
     val bitmapSubtitles: List<Track> = emptyList(),
     val start: Double? = null,
+    val server: Int? = null,
+    val audioSel: Int? = null,
 )
 /** A live stream's own audio (SAP etc.) or picture-subtitle track, as listed by the transcoder. */
 @Serializable data class LiveTrack(val index: Int, val lang: String? = null, val codec: String = "") { fun asTrack(n: Int, what: String) = Track(index, (lang?.uppercase() ?: "$what ${n + 1}") + " · $codec", lang) }
@@ -241,11 +247,11 @@ object Api {
         }
     }
 
-    private suspend fun callOnce(method: String, path: String, body: String? = null, tok: String = token, origin: String = base): String = withContext(Dispatchers.IO) {
+    private suspend fun callOnce(method: String, path: String, body: String? = null, tok: String = token, origin: String = base, readTimeout: Int = 20_000): String = withContext(Dispatchers.IO) {
         val c = URL(origin + path).openConnection() as HttpURLConnection
         try {
             if (registry != null) c.instanceFollowRedirects = false
-            c.requestMethod = method; c.connectTimeout = 8000; c.readTimeout = 20000
+            c.requestMethod = method; c.connectTimeout = 8000; c.readTimeout = readTimeout
             if (tok.isNotEmpty()) c.setRequestProperty("Authorization", "Bearer $tok")
             if (body != null) { c.doOutput = true; c.setRequestProperty("Content-Type", "application/json"); c.outputStream.use { it.write(body.toByteArray()) } }
             if (c.responseCode == 401) throw Unauthorized()
@@ -307,7 +313,14 @@ object Api {
     internal suspend fun libraryGuide(at: Long?, owner: PlaybackOwner) =
         json.decodeFromString<List<LibChannel>>(mediaCall(owner, "GET", "/api/tv/guide?hours=3" + atQ(at)))
     internal suspend fun liveGuide(at: Long? = null, radio: String = "no", owner: PlaybackOwner? = null) =
-        json.decodeFromString<LiveGuide>(mediaCall(owner, "GET", "/api/live/guide?hours=3&limit=300&radio=$radio" + atQ(at))).channels
+        liveLineup(at, radio, owner).channels
+
+    internal suspend fun liveLineup(at: Long? = null, radio: String = "no", owner: PlaybackOwner? = null,
+        language: String = "", country: String = ""): LiveGuide {
+        val extra = (if (language.isNotEmpty()) "&lang=" + enc(language) else "") +
+            (if (country.isNotEmpty()) "&country=" + enc(country) else "")
+        return json.decodeFromString(mediaCall(owner, "GET", "/api/live/guide?hours=3&limit=300&radio=$radio" + atQ(at) + extra))
+    }
     /** Favourite channel keys for the current profile, stored on the server (t<id> live, l<id> library; same keys as the web app). */
     internal suspend fun favs(owner: PlaybackOwner? = null) =
         json.decodeFromString<List<String>>(mediaCall(owner, "GET", "/api/tv/favs"))
@@ -316,16 +329,64 @@ object Api {
     }
     internal suspend fun nowPlaying(channel: Int, owner: PlaybackOwner? = null) =
         json.decodeFromString<NowPlaying>(mediaCall(owner, "GET", "/api/live/channels/$channel/nowplaying")).title
-    internal suspend fun livePlayback(channel: Int, replace: String? = null, audio: Int? = null, sub: Int? = null, direct: Boolean = false, owner: PlaybackOwner? = null): Playback {
+    internal suspend fun livePlayback(channel: Int, replace: String? = null, audio: Int? = null, sub: Int? = null, direct: Boolean = false, owner: PlaybackOwner? = null, preview: Boolean = false): Playback {
         val body = buildJsonObject {
             put("transport", "mpegts")
             replace?.let { put("replace", it) }
             audio?.let { put("audio", it) }
             sub?.let { put("sub", it) }
             if (direct) put("direct", true)
+            if (preview) put("preview", true)
         }
         return json.decodeFromString(mediaCall(owner, "POST", "/api/live/channels/$channel/playback", body.toString()))
     }
+    internal suspend fun profileLook(owner: PlaybackOwner): TvLook =
+        json.decodeFromString(mediaCall(owner, "GET", "/api/profile/look"))
+
+    internal suspend fun saveLook(owner: PlaybackOwner, field: String, value: JsonPrimitive): TvLook =
+        json.decodeFromString(mediaCall(owner, "PUT", "/api/profile/look", buildJsonObject { put(field, value) }.toString()))
+
+    internal suspend fun contentLanguages(owner: PlaybackOwner): TvLanguages =
+        json.decodeFromString(mediaCall(owner, "GET", "/api/profile/langs"))
+
+    internal suspend fun saveContentLanguages(owner: PlaybackOwner, codes: List<String>): TvLanguages =
+        json.decodeFromString(mediaCall(owner, "PUT", "/api/profile/langs", json.encodeToString(TvLanguages(codes))))
+
+    internal suspend fun bookmarks(owner: PlaybackOwner): List<TvBookmark> =
+        json.decodeFromString(mediaCall(owner, "GET", "/api/profile/bookmarks"))
+
+    internal suspend fun saveBookmarks(owner: PlaybackOwner, marks: List<TvBookmark>) =
+        mediaCall(owner, "PUT", "/api/profile/bookmarks", json.encodeToString(marks))
+
+    internal suspend fun suppliedUrl(owner: PlaybackOwner): String? =
+        json.decodeFromString<TvOpen>(mediaCall(owner, "GET", "/api/profile/tv-open")).url
+
+    internal suspend fun webSources(owner: PlaybackOwner): List<WebSource> =
+        json.decodeFromString(browse(owner, "/api/web/sources"))
+
+    internal suspend fun webKinds(owner: PlaybackOwner, source: Int): List<String> =
+        json.decodeFromString(browse(owner, "/api/web/sources/$source/kinds"))
+
+    internal suspend fun webItems(owner: PlaybackOwner, source: Int, category: String, page: Int): List<WebCard> =
+        json.decodeFromString(browse(owner, "/api/web/sources/$source/items?page=$page&cat=" + enc(category)))
+
+    internal suspend fun webSearch(owner: PlaybackOwner, term: String): List<WebCard> =
+        json.decodeFromString(browse(owner, "/api/web/search?q=" + enc(term)))
+
+    internal suspend fun webDoc(owner: PlaybackOwner, id: String): WebDoc =
+        json.decodeFromString(browse(owner, "/api/web/" + enc(id)))
+
+    internal suspend fun webPlayback(owner: PlaybackOwner, id: Int, mirror: Int, start: Double, old: String?, audio: Int?): Playback {
+        val request = buildJsonObject {
+            put("server", mirror)
+            put("start", start)
+            old?.let { put("replace", it) }
+            audio?.let { put("audio", it) }
+        }
+        val result = json.decodeFromString<Playback>(playbackCall(owner, "POST", "/api/web/w$id/playback", request.toString(), 160_000))
+        return result.copy(audio = result.audioTracks.mapIndexed { index, track -> track.asTrack(index, "Audio") }, audioIndex = result.audioSel)
+    }
+
     suspend fun search(q: String): Found {
         val owner = mediaOwner("search", "")
         val found = json.decodeFromString<Found>(browse(owner, "/api/search?q=" + enc(q)))
@@ -386,7 +447,7 @@ object Api {
         var failure: java.io.IOException? = null
         for (origin in origins) {
             try {
-                return callOnce(method, path, body, owner.credential, origin)
+                return callOnce(method, path, body, owner.credential, origin, maxOf(20_000, timeoutMs))
             } catch (e: java.io.IOException) {
                 failure = e
             }

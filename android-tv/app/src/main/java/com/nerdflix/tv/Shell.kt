@@ -47,7 +47,7 @@ import kotlinx.coroutines.launch
 import coil.compose.AsyncImage
 
 /** Top-level tabs; Video and Music open a second row of sections (a section name is what MainActivity switches on). */
-val SUBS = mapOf("Video" to listOf("Movies", "Shows", "Collections"), "Music" to listOf("Music", "Podcasts", "Playlists"), "Reading" to listOf("Reading", "Games"))
+val SUBS = mapOf("Video" to listOf("Movies", "Shows", "Web", "Collections"), "Music" to listOf("Music", "Podcasts", "Playlists"), "Reading" to listOf("Reading", "Games"))
 val TABS = listOf("Home", "Video", "Music", "Reading", "TV", "YouTube", "Browser") // Search, Watchlist, History live at the far right (icon + profile menu)
 private val RED = Color(0xFFD32F42)
 
@@ -87,7 +87,7 @@ fun TopBar(tab: String, onTab: (String) -> Unit, onProfile: () -> Unit, nowPlayi
             Box(Modifier.onFocusChanged { pf = it.isFocused }.clickable { menu = true }.border(3.dp, if (pf) Color.White else Color.Transparent, CircleShape).padding(2.dp).size(24.dp).background(RED, CircleShape), contentAlignment = Alignment.Center) { Text(me.take(1).uppercase(), fontSize = 12.sp) }
             if (menu) Popup(alignment = Alignment.TopEnd, offset = IntOffset(0, 80), onDismissRequest = { menu = false }, properties = PopupProperties(focusable = true)) {
                 Column(Modifier.width(220.dp).background(Color(0xFF1E1E1E), RoundedCornerShape(8.dp)).padding(6.dp)) {
-                    for ((label, act) in listOf<Pair<String, () -> Unit>>("Watchlist" to { onTab("Watchlist") }, "History" to { onTab("History") }, "Switch profile" to onProfile)) {
+                    for ((label, act) in listOf<Pair<String, () -> Unit>>("Watchlist" to { onTab("Watchlist") }, "History" to { onTab("History") }, "Settings" to { onTab("Settings") }, "Switch profile" to onProfile)) {
                         var f by remember { mutableStateOf(false) }
                         Text(label, Modifier.fillMaxWidth().onFocusChanged { f = it.isFocused }.clickable { menu = false; act() }.border(3.dp, if (f) Color.White else Color.Transparent, RoundedCornerShape(6.dp)).background(if (f) Color(0xFF3A3A3A) else Color.Transparent, RoundedCornerShape(6.dp)).padding(12.dp), fontSize = 14.sp, color = if (f) RED else Color.White)
                     }
