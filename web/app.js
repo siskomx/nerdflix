@@ -1,6 +1,6 @@
 // Views + router. Hash routes: #/ #/movies #/shows #/show/:key #/music #/album/:key #/title/:id #/search/:q #/watchlist #/settings
 import { featured, homeItems, homeRows } from "./home.js";
-import { allLibraries, approveLibrary, libraryLinkAllowed, linkedServers } from "./library-links.js";
+import { allLibraries, approveLibrary, libraryLinkAllowed, manageLinkedServers } from "./library-links.js";
 import { browserBatch } from "./library-engine.js";
 import { browserPanel, languagesPanel, vpnPanel } from "./profile-tools.js";
 import { loadProfileLook, profileLook, updateProfileLook } from "./profile-state.js";
@@ -90,8 +90,8 @@ async function signIn() {
       codeBox.hidden = false;
       const qr = codeOnly ? null : await qrCode(`${location.origin}/#/approve/${p.code}`).catch(() => null);
       const instructions = codeOnly
-        ? "Enter this code in Server settings on the hosting device."
-        : "Scan with a phone that is signed in, or approve this code from Settings on a signed-in device.";
+        ? "Enter this code in Servers on the hosting device."
+        : "Scan with a phone that is signed in, or approve this code in Settings → Servers on a signed-in device.";
       codeBox.replaceChildren(h("div", { class: "big" }, p.code), qr, h("p", { class: "note" }, instructions));
       const t = setInterval(async () => {
         const r = await api("/api/pair/poll", { method: "POST", body: { code: p.code, pollSecret: p.pollSecret } }).catch(() => ({ status: "expired" }));
@@ -184,36 +184,24 @@ window.addEventListener("pagehide", () => reconnecting?.());
 // request the settings screen, never a folder grant or a network listener.
 function hostSettingsButton(session) {
   if (typeof window.NerdflixHostSettings?.open !== "function") return null;
-  return btn("Server on this device", "primary", async () => {
+  return btn("Open device server settings", "primary", async () => {
     if (!session.isCurrent()) return;
     try { await window.NerdflixHostSettings.open(); }
     catch (error) { toast(error.message || "Could not open server settings"); }
   });
 }
 
-function serverSettings(allowed, host, session) {
+function serverSettings(allowed, host, session, setLeave) {
   const open = allowed ? hostSettingsButton(session) : null;
-  const list = h("div", { class: "eps" });
-  function refresh() {
-    const peers = linkedServers();
-    list.replaceChildren(...peers.map(peer => h("div", { class: "ep" },
-      h("span", { class: "et" }, peer.label), btn("Disconnect", "", () => { peer.remove(); refresh(); }))));
-  }
-  refresh();
-  return h("section", { class: "panel" }, secHead("Servers"),
+  return h("section", { class: "panel" }, secHead("Current server"),
     h("strong", null, location.host),
     h("p", { class: "note" }, host?.capabilities
-      ? "Connected to an embedded Nerdflix server. Manage sharing on the hosting device."
+      ? "Manage this server and LAN sharing on the hosting device."
       : "This server supplies your current library."),
-    allowed && h("h3", null, "This device"),
-    allowed && h("p", { class: "note" }, open
-      ? "Use this device as a client, start a local server, or combine local and paired libraries in mesh mode. Network sharing is a separate choice."
-      : "To host folders, open a hosting-enabled Nerdflix app on Windows, Android TV or Android phone. A browser can connect to servers but cannot host one."),
-    allowed && open,
-    allowed && !open && h("div", null, h("h3", null, "Library mesh"),
-      h("p", { class: "note" }, "Add a server in All libraries and approve it in its own tab. Keep the tab open. Each server keeps its own files, watchlist and progress."),
-      list, h("a", { class: "btn primary", href: "#/libraries" }, "Open All libraries")),
-    !allowed && h("p", { class: "note" }, "Use an unlocked adult profile to manage libraries."));
+    open && h("div", null, h("h3", null, "This device"),
+      h("p", { class: "note" }, "Choose Client only, Host this device or Mesh in the device settings."), open),
+    allowed && !open && manageLinkedServers(session, setLeave),
+    !allowed && h("p", { class: "note" }, "Use an unlocked adult profile to link servers or manage device hosting."));
 }
 
 // ---- helpers -------------------------------------------------------------------------------
@@ -415,8 +403,8 @@ const views = {
     leave = () => close?.();
     return root;
   },
-  libraries(_arg, session) { return allLibraries(session, cleanup => { leave = cleanup; }); },
-  "link-library"(_arg, session) { return approveLibrary(session, cleanup => { leave = cleanup; }); },
+  libraries(_arg, session, setLeave) { return allLibraries(session, setLeave); },
+  "link-library"(_arg, session, setLeave) { return approveLibrary(session, setLeave); },
   async home(_arg, session) {
     const { api } = session;
     const d = await api("/api/home");
@@ -913,7 +901,7 @@ const views = {
     const day = (t) => new Date(t).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" });
     if (!album) {
       const albums = await api("/api/photos/albums" + (q ? "?" + q : ""));
-      return h("div", null, h("h1", null, "Library"), libraryTabs("photos"), chips, albums.length ? h("div", { class: "grid" }, albums.map((a) =>
+      return h("div", null, h("h1", null, "Collections"), libraryTabs("photos"), chips, albums.length ? h("div", { class: "grid" }, albums.map((a) =>
         h("a", { class: "card", href: "#/photos/" + encodeURIComponent(a.album) }, h("div", { class: "poster sq", style: { backgroundImage: `url(${a.cover})` } }),
           h("div", { class: "ct" }, a.album), h("div", { class: "cs" }, `${a.count} photo${a.count === 1 ? "" : "s"} · ${day(a.last)}`)))) : empty("No photos yet. Add a library with the Photos category in Settings, then scan."));
     }
@@ -1280,7 +1268,7 @@ const views = {
       found.length ? found.map(([n, l]) => h("section", null, h("h2", { class: "sec" }, `${n} (${l.length})`), h("div", { class: "grid" }, l.map((i) => card(i))))) : empty(q ? "No matches." : "Type in the search box."));
   },
 
-  async settings(_arg, session) {
+  async settings(arg, session, setLeave) {
     const optional = load => Promise.resolve().then(load).catch(() => null);
     const soft = path => optional(() => session.api(path));
     const [me, devices, home, prefs, issues, profiles, host, pin] = await Promise.all([
@@ -1302,19 +1290,19 @@ const views = {
     const code = h("input", { placeholder: "6-digit code", inputMode: "numeric", maxLength: 6, "aria-label": "Pairing code" });
     const s = home?.stats;
     const tab = (name, ...panels) => h("div", { class: "tabpane", dataset: { tab: name } }, ...panels);
-    const panes = [tab("General",
+    const panes = [tab("Servers", serverSettings(allowed, host, session, setLeave),
       adult && !embedded && h("section", { class: "panel" }, secHead("Pair a device"), h("p", { class: "note" }, "On the new device choose “Pair”, then enter its code here."),
         h("div", { class: "actions" }, code, admin ? forProfile : null, btn("Approve", "primary", async () => { try { const r = await session.action("/api/pair/approve", { method: "POST", body: { code: code.value.trim(), profileId: Number(forProfile.value || 1) } }); toast(`Approved ${r.name ?? "device"}`); route(); } catch (e) { toast(e.message); } }))),
       adult && !embedded && devices && h("section", { class: "panel" }, secHead("Devices"),
         devices.length ? h("div", { class: "eps" }, devices.map((d) => h("div", { class: "ep" }, h("span", { class: "et" }, d.name + (d.admin === 1 ? " (admin)" : d.admin === 2 ? " (manager)" : "")), h("span", { class: "ed" }, d.last_seen ? "seen " + new Date(d.last_seen).toLocaleDateString() : ""),
           admin ? devProfile(d, profiles) : null, admin && me.root ? h("select", { "aria-label": "Role of " + d.name, onchange: async (e) => { const r = e.target.value; if (r !== "admin" || confirm(`Give “${d.name}” full admin rights? It can manage the server like you.`)) { await api("/api/devices/" + d.id, { method: "PUT", body: { role: r } }); } route(); } }, [["device", "Device"], ["manager", "Manager"], ["admin", "Admin"]].map(([v, t]) => h("option", { value: v, selected: (d.admin === 1 ? "admin" : d.admin === 2 ? "manager" : "device") === v }, t))) : d.admin ? h("span", { class: "ed" }, d.admin === 2 ? "manager" : "admin") : null, admin ? btn("Revoke", "", async () => { await api("/api/devices/" + d.id, { method: "DELETE" }); route(); }) : null))) : h("p", { class: "note" }, "No paired devices."),
-      ),
+      )),
+    tab("General",
       h("section", { class: "panel" }, secHead("This app"),
         btn("Reload app (clear cache)", "", async () => { try { for (const r of await navigator.serviceWorker?.getRegistrations() ?? []) await r.unregister(); for (const k of await caches?.keys() ?? []) if (k.startsWith("hmp-shell-")) await caches.delete(k); } catch { /* ignore */ } location.reload(); }), btn("Sign out this browser", "", () => { setToken(null); location.reload(); })),
       h("section", { class: "panel" }, secHead("Casting"),
         h("p", { class: "note" }, "Cast uses Chrome's cast button on the player. The server must be reachable from the TV: set BIND=0.0.0.0 (and PUBLIC_URL when running in Docker). Casts are limited to H.264/AAC at up to 1080p.")),
       !embedded && tmdbNote()),
-    tab("Servers", serverSettings(allowed, host, session)),
     adult && tab("Customize", displayPanel(session), await optional(() => languagesPanel(session))),
     tab("Library",
       s && h("section", { class: "panel" }, secHead("Library"),
@@ -1337,11 +1325,22 @@ const views = {
     tab("Audio", adult && !embedded && prefs && languagePanel(prefs), levelingPanel(admin && !embedded), equalizerPanel(),
       admin && !embedded ? await optional(async () => scrobblePanel(await session.api("/api/scrobble"))) : null)].filter(Boolean);
     const names = panes.map((p) => p.dataset.tab);
-    let cur = sessionStorage.getItem("hmp_settab"); if (!names.includes(cur)) cur = names[0];
+    const current = arg === "servers" ? "Servers" : sessionStorage.getItem("hmp_settab");
     const bar = h("div", { class: "tabbar", role: "tablist" });
-    const show = (n) => { cur = n; try { sessionStorage.setItem("hmp_settab", n); } catch {} panes.forEach((p) => (p.hidden = p.dataset.tab !== n)); [...bar.children].forEach((b) => b.classList.toggle("on", b.textContent === n)); };
-    bar.append(...names.map((n) => h("button", { class: "tabbtn", type: "button", role: "tab", onclick: () => show(n) }, n)));
-    show(cur);
+    const show = name => {
+      try { sessionStorage.setItem("hmp_settab", name); } catch {}
+      panes.forEach(pane => { pane.hidden = pane.dataset.tab !== name; });
+      for (const button of bar.children) {
+        const selected = button.textContent === name;
+        button.classList.toggle("on", selected);
+        button.setAttribute("aria-selected", String(selected));
+      }
+    };
+    bar.append(...names.map(name => h("button", { class: "tabbtn", type: "button", role: "tab", onclick: () => {
+      show(name);
+      history.replaceState(history.state, "", name === "Servers" ? "#/settings/servers" : "#/settings");
+    } }, name)));
+    show(names.includes(current) ? current : "General");
     return h("div", null, h("h1", null, "Settings"), admin && !embedded ? await optional(() => setupChecklist(devices)) : null, bar, ...panes);
   },
 };
@@ -2042,7 +2041,7 @@ async function setupChecklist(devices) {
   const steps = [
     ["Add a library (the folder your media lives in)", (libs?.length ?? 0) > 0, "#/settings"],
     ["Invite a family profile", (invites?.length ?? 0) > 0, "#/settings"],
-    ["Pair a TV or phone", (devices?.length ?? 0) > 1, "#/settings"],
+    ["Pair a TV or phone", (devices?.length ?? 0) > 1, "#/settings/servers"],
     ["Copy backups off this server (BACKUP_COPY_DIR or BACKUP_PUT_URL)", /offsite/.test(st?.backup ?? ""), null],
   ];
   if (steps.every((x) => x[1])) { try { localStorage.setItem("hmp_setup_done", "1"); } catch { /* ignore */ } return null; }
@@ -2078,7 +2077,8 @@ async function route() {
   const [, name = "home", arg] = location.hash.replace(/^#/, "").split("/");
   const fn = views[name || "home"] || views.home;
   document.body.classList.toggle("home", !name || name === "home");
-  document.title = (name && name !== "home" ? (name === "movies" ? "Video" : name[0].toUpperCase() + name.slice(1)) + " | " : "") + "Nerdflix"; // window title, like "Movies | Nerdflix"
+  const title = { movies: "Video", libraries: "All libraries" }[name] || (name && name[0].toUpperCase() + name.slice(1));
+  document.title = name && name !== "home" ? `${title} | Nerdflix` : "Nerdflix";
   document.body.classList.toggle("reading", name === "book"); // phones: the reader takes the whole screen
   document.querySelectorAll("nav a").forEach((a) => a.classList.toggle("on", a.getAttribute("href") === `#/${name === "show" || name === "shows" || name === "title" ? "movies" : ["album", "podcast", "podcasts", "radio", "musicvideos", "homevideos"].includes(name) ? "music" : ["photos", "comic", "comics", "game", "games"].includes(name) ? "photos" : name === "playlist" ? "playlists" : name === "live" ? "tv" : name === "book" ? "books" : name}` || (!name && a.getAttribute("href") === "#/")));
   const nav = document.querySelector("nav");
@@ -2088,7 +2088,14 @@ async function route() {
     if (revision === routeRevision && session.isCurrent()) view.replaceChildren(skeleton(8));
   }, 250);
   try {
-    const el = await fn(arg ? decodeURIComponent(arg) : arg, session);
+    const el = await fn(arg ? decodeURIComponent(arg) : arg, session, cleanup => {
+      if (revision !== routeRevision || !session.isCurrent()) {
+        cleanup();
+        return false;
+      }
+      leave = cleanup;
+      return true;
+    });
     clearTimeout(wait);
     if (revision !== routeRevision || !session.isCurrent()) return;
     const swap = () => {

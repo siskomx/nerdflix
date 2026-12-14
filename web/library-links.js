@@ -7,15 +7,12 @@ import { browserBatch } from "./library-engine.js";
 // Each origin stays signed in independently. Only a tab opened by this page
 // and explicitly approved by the user can return data over its private port.
 const links = new Map();
-export function linkedServers() {
-  return [...links.values()].map(({ label, remove }) => ({ label, remove }));
-}
-let incoming, incomingCleanup, active, pending, nextSource = 0;
+const linkChanges = new EventTarget();
+let incoming, incomingCleanup, active, cancelLink, nextSource = 0;
 let localSource;
 let viewState = {};
 function disconnectAll() {
-  pending?.channel?.close();
-  pending = null;
+  cancelLink?.();
   incomingCleanup?.();
   incomingCleanup = null;
   incoming?.postMessage({ disconnect: true });
@@ -80,6 +77,7 @@ function connectTab(tab, origin, port) {
       links.delete(origin);
       const list = active?.sources;
       if (list?.includes(link)) list.splice(list.indexOf(link), 1);
+      linkChanges.dispatchEvent(new Event("change"));
     },
   };
   port.onmessage = ({ data }) => {
@@ -95,6 +93,7 @@ function connectTab(tab, origin, port) {
   links.set(origin, link);
   active?.sources.push(link);
   active?.view.refresh(link);
+  linkChanges.dispatchEvent(new Event("change"));
 }
 
 export async function libraryLinkAllowed(session, me, pin = undefined) {
@@ -111,31 +110,46 @@ export async function allLibraries(session, setLeave) {
   }
   if (!session.isCurrent()) return h("div");
   const root = h("section");
+  let view;
+  const onFocus = () => view.refreshReturned();
+  const onProgress = () => { if (session.isCurrent()) view.invalidate(localSource); };
+  function stop() {
+    window.removeEventListener("focus", onFocus);
+    window.removeEventListener("nerdflix:progress-saved", onProgress);
+    if (active?.view === view) active = null;
+    view?.dispose();
+    root.replaceChildren();
+  }
+  if (!setLeave(stop)) return root;
   localSource ??= {
     id: location.origin, coreId: "local", session: "local-" + ++nextSource, label: "This server",
     origin: location.origin, call: localRequest(),
   };
   const sources = [localSource, ...links.values()];
-  const address = h("input", { type: "text", placeholder: "http://nerdflix.local:8080", "aria-label": "Library address" });
-  const tip = h("span", { class: "nf-tip" }, "Add a trusted server and keep its signed-in tab open.");
-  const form = h("form", { class: "nf-controls" }, address, h("button", { type: "submit" }, "Add server"), tip);
-  const view = combinedView(root, sources, form, { batch: browserBatch, engine: "wasm", state: viewState });
-  const onFocus = () => view.refreshReturned();
-  const onProgress = () => { if (session.isCurrent()) view.invalidate(localSource); };
+  const controls = h("div", { class: "nf-controls" }, h("a", { class: "btn", href: "#/settings/servers" }, "Servers"));
+  view = combinedView(root, sources, controls, { batch: browserBatch, engine: "wasm", state: viewState });
   window.addEventListener("focus", onFocus);
   window.addEventListener("nerdflix:progress-saved", onProgress);
-  function stop() {
-    window.removeEventListener("focus", onFocus);
-    window.removeEventListener("nerdflix:progress-saved", onProgress);
+  active = { view, sources, stop };
+  return root;
+}
+
+export function manageLinkedServers(session, setLeave) {
+  const address = h("input", { type: "text", placeholder: "http://nerdflix.local:8080", "aria-label": "Server address", required: true });
+  const tip = h("p", { class: "note", role: "status" });
+  const form = h("form", { class: "actions" }, address, h("button", { class: "btn", type: "submit" }, "Add server"));
+  const list = h("div", { class: "eps" });
+  let pending;
+  let stopped = false;
+  function cancelPending() {
     pending?.channel?.close();
     pending = null;
-    active = null;
-    window.removeEventListener("message", ready);
-    view.dispose();
-    root.replaceChildren();
   }
-  active = { view, sources, stop };
-  setLeave(stop);
+  function refresh() {
+    list.replaceChildren(...[...links.values()].map(link => h("div", { class: "ep" },
+      h("span", { class: "et" }, link.label),
+      btn("Disconnect", "", () => { if (session.isCurrent()) link.remove(); }))));
+  }
   function ready(e) {
     if (!pending || e.source !== pending.tab || e.origin !== pending.origin ||
         e.data !== "nerdflix-link-ready" || !session.isCurrent()) return;
@@ -155,8 +169,18 @@ export async function allLibraries(session, setLeave) {
     tab.postMessage("nerdflix-request-link", origin, [channel.port2]);
   }
   window.addEventListener("message", ready);
+  linkChanges.addEventListener("change", refresh);
+  refresh();
+  if (setLeave(() => {
+    stopped = true;
+    window.removeEventListener("message", ready);
+    linkChanges.removeEventListener("change", refresh);
+    cancelPending();
+    if (cancelLink === cancelPending) cancelLink = null;
+  })) cancelLink = cancelPending;
   form.onsubmit = e => {
     e.preventDefault();
+    if (stopped || !session.isCurrent()) return;
     const raw = address.value.trim();
     let url;
     try { url = new URL(raw.includes("://") ? raw : "http://" + raw); } catch {}
@@ -172,7 +196,9 @@ export async function allLibraries(session, setLeave) {
     pending = { origin: url.origin, tab };
     tip.textContent = "Sign in and approve in the new tab. Both servers need the updated web app.";
   };
-  return root;
+  return h("div", null, h("h3", null, "Linked servers"),
+    h("p", { class: "note" }, "Add a trusted server for All libraries. Approve the request in the new tab and keep that tab open."),
+    form, tip, list, h("a", { class: "btn primary", href: "#/libraries" }, "All libraries"));
 }
 
 export async function approveLibrary(session, setLeave) {
@@ -182,7 +208,7 @@ export async function approveLibrary(session, setLeave) {
   }
   const opener = window.opener;
   const box = h("section", { class: "panel" }, h("h1", null, "Connect this library"),
-    h("p", null, opener ? "Waiting for the requesting tab…" : "Open All libraries on your main server to connect."));
+    h("p", null, opener ? "Waiting for the requesting tab…" : "Open Settings → Servers on your main server to connect."));
   if (!opener) return box;
   function receive(e) {
     if (e.source !== opener || !/^https?:\/\//.test(e.origin) || e.data !== "nerdflix-request-link" ||
@@ -241,7 +267,7 @@ export async function approveLibrary(session, setLeave) {
       h("div", { class: "actions" }, btn("Allow", "primary", approve), btn("Decline", "", finish)));
   }
   window.addEventListener("message", receive);
-  setLeave(() => window.removeEventListener("message", receive));
+  if (!setLeave(() => window.removeEventListener("message", receive))) return box;
   // No data is shared before the requester identifies its origin and the user approves.
   opener.postMessage("nerdflix-link-ready", "*");
   return box;

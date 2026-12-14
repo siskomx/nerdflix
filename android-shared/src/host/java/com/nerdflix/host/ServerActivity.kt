@@ -356,10 +356,10 @@ class ServerActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         HostEntry.track(this)
         pendingDocument = savedInstanceState?.getString("pendingDocument")
-        title = "Settings · Server on this device"
-        val titleView = TextView(this).apply { text = "Server on this device"; textSize = 28f }
+        title = "Servers"
+        val titleView = TextView(this).apply { text = "Servers"; textSize = 28f }
         val message = TextView(this)
-        libraryMessage = TextView(this)
+        libraryMessage = TextView(this).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
         val library = Button(this).apply {
             text = "Add read-only library"
             setOnClickListener { chooseDocuments() }
@@ -391,14 +391,14 @@ class ServerActivity : ComponentActivity() {
         }
         val tuner = Button(this).apply { text = "Add HDHomeRun tuner"; setOnClickListener { chooseTuner() } }
         val start = Button(this).apply {
-            text = "Start local server"
+            text = "Start hosting"
             setOnClickListener {
                 isEnabled = false
                 startService(Intent(this@ServerActivity, ServerService::class.java))
             }
         }
         val stop = Button(this).apply {
-            text = "Return to client only"
+            text = "Client only"
             setOnClickListener {
                 stopService(Intent(this@ServerActivity, ServerService::class.java))
                 setResult(RESULT_OK, Intent().putExtra(HostEntry.MODE, HostEntry.CLIENT))
@@ -425,23 +425,43 @@ class ServerActivity : ComponentActivity() {
                 finish()
             }
         }
-        val open = openLibrary("Open this library", HostEntry.LOCAL)
-        val mesh = openLibrary("Open mesh with paired libraries", HostEntry.MESH)
-        setContentView(ScrollView(this).apply {
-            addView(LinearLayout(this@ServerActivity).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(48, 32, 48, 32)
-                for (view in listOf(titleView, message, start, open, mesh, stop, lan, qr, pair, devices,
-                    library, webDav, refresh, libraryMessage, encoder, encoderMessage, enableDvr, tuner)) addView(view)
+        val open = openLibrary("Open local library", HostEntry.LOCAL)
+        val mesh = openLibrary("Mesh", HostEntry.MESH).apply {
+            contentDescription = "Mesh: browse this device and selected paired libraries"
+        }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 32, 48, 32)
+            addView(titleView)
+            addView(message)
+            addView(libraryMessage)
+        }
+        fun section(label: String, vararg views: View) = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(TextView(context).apply {
+                text = label
+                textSize = 20f
+                setPadding(0, (16 * resources.displayMetrics.density).toInt(), 0, 0)
             })
+            for (view in views) addView(view)
+            content.addView(this)
+        }
+        section("Host this device", start, stop, open, mesh)
+        val mediaSources = section("Media sources", library, webDav, refresh)
+        section("Live TV and recordings", enableDvr, tuner)
+        section("LAN sharing and pairing", lan, qr, pair, devices)
+        section("Diagnostics", encoder, encoderMessage)
+        setContentView(ScrollView(this).apply {
+            fitsSystemWindows = true
+            addView(content)
         })
         lifecycleScope.launch {
             HostSession.state.collect { status ->
                 indexPendingDocument()
                 val mode = when {
-                    status.address != null && HostEntry.mode == HostEntry.MESH -> "Mesh mode"
-                    status.address != null -> "Local server mode"
-                    else -> "Client mode"
+                    status.address != null && HostEntry.mode == HostEntry.MESH -> "Mesh"
+                    status.address != null -> "Host this device"
+                    else -> "Client only"
                 }
                 val sharing = status.lan?.let { "LAN sharing enabled at $it" } ?: "LAN sharing off"
                 message.text = listOfNotNull(mode + " · " + status.phase, sharing,
@@ -449,7 +469,7 @@ class ServerActivity : ComponentActivity() {
                     status.error, "Hosting runs while Nerdflix is visible.").joinToString("\n")
                 start.isEnabled = status.phase in setOf("Stopped", "Failed")
                 stop.text = if (status.address != null || status.phase == "Starting")
-                    "Stop hosting and return to client only" else "Return to client only"
+                    "Stop hosting and switch to Client only" else "Client only"
                 stop.isEnabled = status.phase != "Stopping"
                 open.isEnabled = status.address != null
                 mesh.isEnabled = status.address != null
@@ -463,9 +483,7 @@ class ServerActivity : ComponentActivity() {
                     lanCodeAddress = null
                 }
                 devices.isEnabled = status.address != null
-                library.visibility = if (status.address != null) View.VISIBLE else View.GONE
-                webDav.visibility = library.visibility
-                refresh.visibility = library.visibility
+                mediaSources.visibility = if (status.address != null) View.VISIBLE else View.GONE
                 enableDvr.isEnabled = status.phase in setOf("Stopped", "Failed")
                 tuner.visibility = if (status.dvr) View.VISIBLE else View.GONE
             }

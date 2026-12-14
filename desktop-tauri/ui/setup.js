@@ -28,9 +28,9 @@ const lanActive = document.querySelector("#lan-active");
 const approveForm = document.querySelector("#approve-device");
 const deviceList = document.querySelector("#host-devices");
 const descriptions = {
-  client: "Connect to servers you pair with.",
-  server: "Run your own library on this device. LAN sharing is optional.",
-  mesh: "Use your own library alongside selected paired libraries in All libraries.",
+  client: "Connect to another Nerdflix server.",
+  server: "Run a local library on this device. You can enable LAN sharing and pair devices below.",
+  mesh: "Host a local library and browse it alongside selected paired servers in All libraries.",
 };
 
 let retry;
@@ -41,12 +41,14 @@ function renderHost(state) {
   host = state;
   if (!state) return;
   modeForm.hidden = false;
-  document.querySelector("#settings-title").textContent = "Settings · Servers";
+  document.querySelector("#settings-title").textContent = "Servers";
+  document.querySelector("#remote-settings-title").hidden = false;
+  remoteSettings.classList.add("server-panel");
   modeSelect.value = state.mode;
   modeDescription.textContent = descriptions[state.mode];
   remoteSettings.hidden = state.mode === "server";
   localLibrary.hidden = state.mode === "client";
-  openLocal.textContent = state.running ? "Open local library" : "Start local host";
+  openLocal.textContent = state.running ? "Open local library" : "Start hosting";
   stopLocal.hidden = !state.running;
   lanSettings.hidden = !state.running;
   lanForm.hidden = !!state.lan;
@@ -162,7 +164,7 @@ async function manageLibrary(id, label) {
   setBusy(true);
   try {
     await invoke("manage_saved_library", { id, label });
-    status.textContent = label === null ? "Library forgotten on this device." : "Library renamed.";
+    status.textContent = label === null ? "Server forgotten on this device." : "Server renamed.";
     await loadRemembered();
     return true;
   } catch (error) {
@@ -176,7 +178,7 @@ async function manageLibrary(id, label) {
 renameLibrary.addEventListener("click", () => {
   const option = remembered.selectedOptions[0];
   if (!option?.value) return;
-  const label = prompt("Library name", option.dataset.label)?.trim();
+  const label = prompt("Server name", option.dataset.label)?.trim();
   if (label) void manageLibrary(option.value, label);
 });
 
@@ -290,6 +292,6 @@ void serverSetting({ kind: "status" }).then(async () => {
 document.querySelector("#all-libraries").addEventListener("click", () => clearTimeout(retry));
 window.addEventListener("nerdflix-server-settings", () => {
   clearTimeout(retry);
-  if (!document.querySelector("#combined").hidden) document.querySelector("#all-libraries").click();
+  document.querySelector("#servers-tab").click();
   void serverSetting({ kind: "status" });
 });

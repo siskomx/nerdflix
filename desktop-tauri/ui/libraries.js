@@ -1,7 +1,9 @@
 import { combinedView } from "./combined.js";
 
 const invoke = window.__TAURI__.core.invoke;
-const toggle = document.querySelector("#all-libraries");
+const navigation = document.querySelector("#library-navigation");
+const servers = document.querySelector("#servers-tab");
+const browse = document.querySelector("#all-libraries");
 const root = document.querySelector("#combined");
 const settings = document.querySelector("#connection-settings");
 const getChoices = (requested = []) => invoke("combined_sources", { requested });
@@ -15,7 +17,8 @@ function close() {
   root.replaceChildren();
   root.hidden = true;
   settings.hidden = false;
-  toggle.textContent = "All libraries";
+  servers.setAttribute("aria-pressed", "true");
+  browse.setAttribute("aria-pressed", "false");
 }
 
 async function update() {
@@ -32,7 +35,7 @@ async function update() {
         sources.some((source, index) => source.id !== selected[index]))))) {
     close();
   }
-  if (!active) toggle.hidden = !choices.length;
+  if (!active) navigation.hidden = !choices.length;
 }
 update().catch(() => {});
 window.addEventListener("nerdflix-libraries-changed", () => { void update().catch(() => {}); });
@@ -40,13 +43,13 @@ window.addEventListener("focus", () => {
   void update().then(() => active?.view.refreshReturned()).catch(() => {});
 });
 
-toggle.onclick = async () => {
-  if (active) {
-    close();
-    void update().catch(() => {});
-    return;
-  }
-  if (opening) return;
+servers.onclick = () => {
+  if (!active) return;
+  close();
+  void update().catch(() => {});
+};
+browse.onclick = async () => {
+  if (active || opening) return;
   opening = true;
   let options;
   try {
@@ -126,7 +129,8 @@ toggle.onclick = async () => {
   }
   root.hidden = false;
   settings.hidden = true;
-  toggle.textContent = "Back to Settings";
+  servers.setAttribute("aria-pressed", "false");
+  browse.setAttribute("aria-pressed", "true");
   const view = combinedView(root, sources, controls, {
     engine: "native-rust",
     batch: request => invoke("combined_batch", { input: JSON.stringify(request) }).then(JSON.parse),

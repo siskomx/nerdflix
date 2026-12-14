@@ -1,7 +1,11 @@
 :root { color-scheme: dark; font: 16px system-ui; background: #15181d; color: #f5f5f5; }
 [hidden] { display: none !important; }
 main { margin: 28px; }
-#all-libraries { margin-bottom: 18px; }
+#library-navigation, .server-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+#library-navigation { margin-bottom: 22px; }
+#library-navigation button[aria-pressed="false"], #stop-local {
+  color: #d9e9fb; background: #222831; border: 1px solid #526477;
+}
 #connection-settings { max-width: 640px; }
 h1 { margin: 0 0 22px; font-size: 24px; }
 form { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; }
@@ -10,8 +14,10 @@ input, button { min-height: 40px; font: inherit; border-radius: 6px; }
 input { border: 1px solid #777; padding: 0 10px; background: #222831; }
 button { border: 0; padding: 0 14px; font-weight: 600; background: #bdddff; color: #101923; }
 #status { color: #ccd1dc; }
-#local-library { margin-bottom: 18px; }
-#local-library details { margin-top: 10px; }
+.server-panel { margin: 16px 0; padding: 16px; border: 1px solid #526477; border-radius: 10px; }
+.server-panel details { margin-top: 12px; padding-top: 12px; border-top: 1px solid #39434f; }
+.server-panel summary { cursor: pointer; font-weight: 600; }
+.server-panel details[open] summary { margin-bottom: 10px; }
 #webdav, #tuner { margin-top: 8px; }
 #webdav input, #tuner input { grid-column: 1 / -1; }
 #webdav button, #tuner button { justify-self: start; }
@@ -19,7 +25,8 @@ button { border: 0; padding: 0 14px; font-weight: 600; background: #bdddff; colo
 #host-mode { margin-bottom: 12px; }
 #mode-description { grid-column: 1 / -1; margin: 0; }
 #host-settings-status:empty, #host-devices:empty { display: none; }
-#local-library h2 { font-size: 18px; margin: 0 0 8px; }
+#connection-settings h2 { font-size: 18px; margin: 0 0 12px; }
+#mode-description, .server-panel p { color: #ccd1dc; }
 #lan-settings form { margin: 10px 0; }
 #lan-enable input { grid-column: 1 / -1; }
 #lan-enable button { justify-self: start; }

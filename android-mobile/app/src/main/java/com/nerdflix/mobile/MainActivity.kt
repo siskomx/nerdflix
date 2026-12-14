@@ -69,7 +69,7 @@ class MainActivity : ComponentActivity() {
     private var playingOrigin: String? = null
     private var playbackServiceRunning = false
     private val retiringPages = mutableSetOf<WebView>()
-    private var librariesMenu: View? = null
+    private var libraryPages: FrameLayout? = null
     private var addressForm: View? = null
     private var fullscreen: View? = null
     private var hideFullscreen: (() -> Unit)? = null
@@ -178,8 +178,6 @@ class MainActivity : ComponentActivity() {
             web?.let { finishPlaybackPage(it, stoppedOrigin) }
             web = null
             displayedOrigin = null
-            librariesMenu?.let { rootView?.removeView(it) }
-            librariesMenu = null
         }
         localAddress = null
         pendingLocalToken = null
@@ -191,21 +189,29 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun hostButton() = Button(this).apply {
-        text = if (web == null) "Server on this device" else "Libraries"
+        text = if (web == null) "Servers" else "Libraries"
         setOnClickListener {
-            if (web == null) HostEntry.open(this@MainActivity, HostEntry.REQUEST)
-            else {
-                val sources = registry?.available().orEmpty()
-                val labels = sources.map { it.label } + listOf("All libraries", "Add server", "Settings · Server")
-                android.app.AlertDialog.Builder(this@MainActivity).setTitle("Libraries")
-                    .setItems(labels.toTypedArray()) { _, index ->
-                        val choice = sources.getOrNull(index)
-                        if (choice?.local == true || index == sources.size + 2) HostEntry.open(this@MainActivity, HostEntry.REQUEST)
-                        else if (choice != null) registry?.choose(choice.id)?.let { openWeb(it.origin) }
-                        else if (index == sources.size) chooseCombinedLibraries()
-                        else askAddress()
-                    }.setNeutralButton("Manage server") { _, _ -> manageServer() }.show()
+            if (web == null) {
+                HostEntry.open(this@MainActivity, HostEntry.REQUEST)
+                return@setOnClickListener
             }
+            val sources = registry?.available().orEmpty()
+            val actions = listOf("All libraries", "Add server", "Servers")
+            val menu = AlertDialog.Builder(this@MainActivity).setTitle("Libraries")
+                .setItems((actions + sources.map { it.label }).toTypedArray()) { _, index ->
+                    when (index) {
+                        0 -> chooseCombinedLibraries()
+                        1 -> askAddress()
+                        2 -> HostEntry.open(this@MainActivity, HostEntry.REQUEST)
+                        else -> {
+                            val choice = sources[index - actions.size]
+                            if (choice.local) HostEntry.open(this@MainActivity, HostEntry.REQUEST)
+                            else registry?.choose(choice.id)?.let { openWeb(it.origin) }
+                        }
+                    }
+                }
+            if (sources.any { !it.local }) menu.setNeutralButton("Manage saved servers") { _, _ -> manageServer() }
+            menu.show()
         }
     }
 
@@ -664,8 +670,6 @@ class MainActivity : ComponentActivity() {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             addressForm?.let { root.removeView(it) }
             addressForm = null
-            librariesMenu?.let { root.removeView(it) }
-            librariesMenu = null
             val old = web
             val retained = playingPage?.takeIf { playingOrigin == url }
             if (old != null && old !== retained) {
@@ -784,14 +788,21 @@ class MainActivity : ComponentActivity() {
     private fun showLibrary(root: FrameLayout, page: WebView, origin: String) {
         web = page
         displayedOrigin = origin
-        if (page.parent == null) root.addView(page, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-        page.bringToFront()
-        if (HostEntry.available(this)) {
-            librariesMenu = hostButton().also { menu ->
-                root.addView(menu, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.TOP))
+        val pages = if (registry == null) root else libraryPages ?: FrameLayout(this).also { container ->
+            val chrome = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                fitsSystemWindows = true
+                setBackgroundColor(Color.BLACK)
+                addView(hostButton(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT).apply { gravity = Gravity.END })
+                addView(container, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
             }
+            root.addView(chrome, 0, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT))
+            libraryPages = container
         }
+        if (page.parent == null) pages.addView(page, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        page.bringToFront()
         if (rootView !== root) {
             rootView = root
             setContentView(root)

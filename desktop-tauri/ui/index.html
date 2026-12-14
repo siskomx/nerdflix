@@ -11,7 +11,10 @@
 </head>
 <body>
 <main>
-  <button type="button" id="all-libraries" hidden>All libraries</button>
+  <nav id="library-navigation" aria-label="Library navigation" hidden>
+    <button type="button" id="servers-tab" aria-controls="connection-settings" aria-pressed="true">Servers</button>
+    <button type="button" id="all-libraries" aria-controls="combined" aria-pressed="false">All libraries</button>
+  </nav>
   <section id="combined" hidden></section>
   <section id="connection-settings">
   <h1 id="settings-title">Connect to Nerdflix</h1>
@@ -19,28 +22,19 @@
     <label for="mode">Run Nerdflix as</label>
     <select id="mode" aria-describedby="mode-description">
       <option value="client">Client only</option>
-      <option value="server">Own server</option>
+      <option value="server">Host this device</option>
       <option value="mesh">Mesh</option>
     </select>
     <button type="submit">Save mode</button>
     <p id="mode-description"></p>
   </form>
   <p id="host-settings-status" role="status"></p>
-  <section id="local-library" hidden>
-    <h2>Local host</h2>
-    <button id="open-local" type="button">Start local host</button>
-    <button id="stop-local" type="button">Stop local host</button>
-    <details>
-      <summary>Local recordings</summary>
-      <button id="choose-recordings" type="button">Choose recording folder</button>
-      <form id="tuner">
-        <label for="tuner-url">HDHomeRun address</label>
-        <input id="tuner-url" type="url" placeholder="http://192.168.1.20" required>
-        <label for="tuner-guide">XMLTV guide URL</label>
-        <input id="tuner-guide" type="url">
-        <button type="submit">Import tuner channels</button>
-      </form>
-    </details>
+  <section id="local-library" class="server-panel" aria-labelledby="local-library-title" hidden>
+    <h2 id="local-library-title">Host this device</h2>
+    <div class="server-actions">
+      <button id="open-local" type="button">Start hosting</button>
+      <button id="stop-local" type="button">Stop hosting</button>
+    </div>
     <details>
       <summary>Add read-only WebDAV library</summary>
       <form id="webdav">
@@ -53,8 +47,20 @@
         <button type="submit">Add library</button>
       </form>
     </details>
+    <details>
+      <summary>Live TV and recordings</summary>
+      <p>Choose a recording folder and start hosting before importing tuner channels.</p>
+      <button id="choose-recordings" type="button">Choose recording folder</button>
+      <form id="tuner">
+        <label for="tuner-url">HDHomeRun address</label>
+        <input id="tuner-url" type="url" placeholder="http://192.168.1.20" required>
+        <label for="tuner-guide">XMLTV guide URL (optional)</label>
+        <input id="tuner-guide" type="url">
+        <button type="submit">Import tuner channels</button>
+      </form>
+    </details>
     <details id="lan-settings" hidden>
-      <summary>LAN sharing</summary>
+      <summary>LAN sharing and pairing</summary>
       <p>Use HTTP on a trusted local network. Pair each device before it can use the library.</p>
       <form id="lan-enable">
         <label for="lan-address">Private IPv4 address of this PC</label>
@@ -77,7 +83,8 @@
     </details>
     <p id="local-status" role="status"></p>
   </section>
-  <div id="remote-settings">
+  <section id="remote-settings" aria-labelledby="remote-settings-title">
+  <h2 id="remote-settings-title" hidden>Connect to a server</h2>
   <form id="connect-form">
     <label for="address">Server address</label>
     <input id="address" placeholder="http://nerdflix.local:8080" autocomplete="off" spellcheck="false" required>
@@ -85,17 +92,17 @@
   </form>
   <p><button id="find" type="button">Find local servers</button></p>
   <ul id="local-servers" hidden aria-label="Local servers"></ul>
-  <label id="remembered-label" for="remembered" hidden>Saved libraries</label>
+  <label id="remembered-label" for="remembered" hidden>Saved servers</label>
   <select id="remembered" hidden>
-    <option value="">Select a saved library</option>
+    <option value="">Select a saved server</option>
   </select>
-  <p id="library-actions" hidden>
-    <button id="rename-library" type="button">Rename library</button>
-    <button id="forget-library" type="button">Forget library</button>
+  <p id="library-actions" class="server-actions" hidden>
+    <button id="rename-library" type="button">Rename server</button>
+    <button id="forget-library" type="button">Forget server</button>
   </p>
   <p><button id="import" type="button">Import Electron server settings</button></p>
   <p id="status" role="status"></p>
-  </div>
+  </section>
   </section>
 </main>
 </body>
