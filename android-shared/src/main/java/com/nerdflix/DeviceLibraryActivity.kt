@@ -154,7 +154,14 @@ class DeviceLibraryActivity : ComponentActivity() {
         }
         val back = object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (full != null) exitFullscreen() else finish()
+                if (full != null) {
+                    exitFullscreen()
+                    return
+                }
+                // Step out of the open item before leaving the device library.
+                page.evaluateJavascript(
+                    "document.dispatchEvent(new Event('nerdflix-device-back', {cancelable:true}))"
+                ) { unhandled -> if (unhandled != "false" && !isFinishing) finish() }
             }
         }
         onBackPressedDispatcher.addCallback(this, back)

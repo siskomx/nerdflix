@@ -180,7 +180,14 @@ export function deviceLibrary(root, call = bridgeForPage()) {
     panel.append(image, element("p", "Looking up a poster sends this item's title to TMDB."), control, status);
     return panel;
   }
-  async function open(item) {
+  function backToGallery(event) {
+    if (!playing) return;
+    event.preventDefault();
+    player.querySelector(".device-close").click();
+  }
+  document.addEventListener("nerdflix-device-back", backToGallery);
+
+  async function open(item, opener) {
     try {
       close();
       source = item.id;
@@ -205,9 +212,15 @@ export function deviceLibrary(root, call = bridgeForPage()) {
         media.onpause = save;
         media.onended = save;
       } else media.alt = item.title;
-      player.replaceChildren(element("h2", item.title), button("Close", close), media);
+      const dismiss = button("Close", () => {
+        close();
+        (opener.isConnected ? opener : filter).focus();
+      });
+      dismiss.className = "device-close";
+      player.replaceChildren(element("h2", item.title), dismiss, media);
       if (item.kind === "video") player.append(posterControls(item));
       playing = media;
+      dismiss.focus({ preventScroll: true });
       player.scrollIntoView({ block: "nearest" });
     } catch (error) { notice.textContent = error.message; }
   }
@@ -234,7 +247,7 @@ export function deviceLibrary(root, call = bridgeForPage()) {
       const content = document.createDocumentFragment();
       for (const item of response.result) if (ids.has(item.id)) {
         const text = item.series ? item.series + " · S" + item.season + " E" + item.episode : item.title;
-        const node = button(text, () => open(item));
+        const node = button(text, () => open(item, node));
         if (item.kind === "video") {
           let path;
           try { path = localStorage.getItem(keyFor(item)); } catch {}
@@ -285,6 +298,7 @@ export function deviceLibrary(root, call = bridgeForPage()) {
   root.append(actions, posters, player, gallery);
   loadFolders().catch(error => { notice.textContent = error.message; });
   return () => {
+    document.removeEventListener("nerdflix-device-back", backToGallery);
     generation++;
     clearTimeout(timer);
     automatic.checked = false;
