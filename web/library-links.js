@@ -2,11 +2,14 @@ import { bus, getToken, getProfile } from "./api.js";
 import { h, btn } from "./ui.js";
 import { combinedView } from "./combined.js";
 import librarySession from "./combined-source.js";
+import { browserBatch } from "./library-engine.js";
 
 // Each origin stays signed in independently. Only a tab opened by this page
 // and explicitly approved by the user can return data over its private port.
 const links = new Map();
-let incoming, active, pending;
+let incoming, active, pending, nextSource = 0;
+let localSource;
+let viewState = {};
 function disconnectAll() {
   pending?.channel?.close();
   pending = null;
@@ -16,6 +19,8 @@ function disconnectAll() {
   for (const link of links.values()) link.remove();
   links.clear();
   active?.stop();
+  localSource = null;
+  viewState = {};
 }
 for (const event of ["tokenchange", "profilechange", "signout"]) bus.addEventListener(event, disconnectAll);
 window.addEventListener("storage", e => {
@@ -25,11 +30,11 @@ window.addEventListener("pagehide", disconnectAll);
 
 function localRequest() {
   const run = librarySession();
-  return cmd => {
+  return (cmd, signal) => {
     if (localStorage.getItem("hmp_token") !== getToken() || localStorage.getItem("hmp_profile") !== getProfile()) {
       return Promise.resolve({ error: "Sign-in changed. Reload this tab." });
     }
-    return run(cmd);
+    return run(cmd, signal);
   };
 }
 
@@ -37,22 +42,29 @@ function connectTab(tab, origin, port) {
   const callbacks = new Map();
   let next = 0;
   const link = {
-    origin, id: origin, label: new URL(origin).host, port,
-    call(cmd) {
+    origin, id: origin, coreId: "browser-" + ++nextSource, session: "link-" + nextSource,
+    label: new URL(origin).host, port,
+    call(cmd, signal) {
       if (tab.closed) return Promise.resolve({ error: "Tab closed. Disconnect and add again." });
       if (cmd.op === "open") tab.focus();
       return new Promise(resolve => {
         const id = ++next;
-        const timer = setTimeout(() => {
-          callbacks.delete(id);
-          resolve({ error: "Unavailable" });
-        }, 8000);
+        const cancel = () => {
+          port.postMessage({ cancel: id });
+          callbacks.get(id)?.({ error: "Unavailable" });
+        };
+        const timer = setTimeout(cancel, 8000);
         callbacks.set(id, result => {
           clearTimeout(timer);
+          signal?.removeEventListener("abort", cancel);
           callbacks.delete(id);
           resolve(result);
         });
-        port.postMessage({ id, cmd });
+        if (signal?.aborted) cancel();
+        else {
+          signal?.addEventListener("abort", cancel, { once: true });
+          port.postMessage({ id, cmd });
+        }
       });
     },
     remove() {
@@ -68,7 +80,7 @@ function connectTab(tab, origin, port) {
   port.onmessage = ({ data }) => {
     if (data?.disconnect) {
       link.remove();
-      active?.view.refresh();
+      active?.view.reconcile();
     } else {
       callbacks.get(data?.id)?.(data.result);
     }
@@ -87,11 +99,15 @@ export async function allLibraries(session, setLeave) {
   }
   if (!session.isCurrent()) return h("div");
   const root = h("section");
-  const sources = [{ id: location.origin, label: "This server", origin: location.origin, call: localRequest() }, ...links.values()];
+  localSource ??= {
+    id: location.origin, coreId: "local", session: "local-" + ++nextSource, label: "This server",
+    origin: location.origin, call: localRequest(),
+  };
+  const sources = [localSource, ...links.values()];
   const address = h("input", { type: "text", placeholder: "http://nerdflix.local:8080", "aria-label": "Library address" });
   const tip = h("span", { class: "nf-tip" }, "Add a trusted server and keep its signed-in tab open.");
   const form = h("form", { class: "nf-controls" }, address, h("button", { type: "submit" }, "Add server"), tip);
-  const view = combinedView(root, sources, form);
+  const view = combinedView(root, sources, form, { batch: browserBatch, engine: "wasm", state: viewState });
   function stop() {
     pending?.channel?.close();
     pending = null;
@@ -160,7 +176,10 @@ export function approveLibrary(session, setLeave) {
       if (!session.isCurrent()) return finish();
       const run = localRequest();
       incoming = port;
+      const requests = new Map();
       const close = () => {
+        for (const controller of requests.values()) controller.abort();
+        requests.clear();
         if (incoming === port) incoming = null;
         port.postMessage({ disconnect: true });
         port.close();
@@ -168,9 +187,17 @@ export function approveLibrary(session, setLeave) {
       };
       port.onmessage = async ({ data }) => {
         if (data?.disconnect || !session.isCurrent()) return close();
+        if (Number.isSafeInteger(data?.cancel)) {
+          requests.get(data.cancel)?.abort();
+          return;
+        }
         if (!Number.isSafeInteger(data?.id) || !data.cmd) return;
-        const result = await run(data.cmd);
-        if (session.isCurrent()) port.postMessage({ id: data.id, result });
+        const controller = new AbortController();
+        requests.set(data.id, controller);
+        try {
+          const result = await run(data.cmd, controller.signal);
+          if (session.isCurrent() && !controller.signal.aborted) port.postMessage({ id: data.id, result });
+        } finally { requests.delete(data.id); }
       };
       port.postMessage("approved");
       box.replaceChildren(h("h1", null, "Library connected"), h("p", null, "Keep this tab open for " + e.origin + "."),

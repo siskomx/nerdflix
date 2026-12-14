@@ -2673,6 +2673,7 @@ dependencies = [
  "fs2",
  "nerdflix-agent",
  "nerdflix-client",
+ "nerdflix-library-core",
  "nerdflix-server",
  "open",
  "rand 0.9.5",
@@ -2690,6 +2691,14 @@ dependencies = [
  "webview2-com",
  "windows",
  "windows-future",
+]
+
+[[package]]
+name = "nerdflix-library-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

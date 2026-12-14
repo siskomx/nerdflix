@@ -39,10 +39,10 @@ toggle.onclick = async () => {
       const existing = sources.findIndex(s => s.id === library.id);
       if (existing >= 0) {
         sources.splice(existing, 1);
-        view.refresh();
+        view.reconcile();
       } else {
         const session = crypto.randomUUID();
-        const source = { ...library, async call(request) {
+        const source = { ...library, session, async call(request) {
           const result = await invoke("combined_library", { id: library.id, session, request })
             .catch(error => ({ error: String(error) }));
           if (library.id === "local" && result.localOrigin) source.origin = result.localOrigin;
@@ -62,5 +62,8 @@ toggle.onclick = async () => {
   root.hidden = false;
   settings.hidden = true;
   toggle.textContent = "Back to connections";
-  view = combinedView(root, sources, controls);
+  view = combinedView(root, sources, controls, {
+    engine: "native-rust",
+    batch: request => invoke("combined_batch", { input: JSON.stringify(request) }).then(JSON.parse),
+  });
 };

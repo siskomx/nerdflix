@@ -15,6 +15,7 @@ hybrid-host = [
 ]
 
 [dependencies]
+nerdflix-library-core = { path = "../library-core" }
 nerdflix-server = { path = "../server-rust", optional = true }
 rand = { version = "0.9", optional = true }
 nerdflix-agent = { path = "../desktop-native" }

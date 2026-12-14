@@ -460,6 +460,7 @@ fn main() {
             find_servers,
             remembered_servers,
             combined::combined_library,
+            combined::combined_batch,
             manage_saved_library,
             local_library,
             legacy::import_electron_server,

@@ -9,6 +9,7 @@ fn main() {
         "find_servers",
         "remembered_servers",
         "combined_library",
+        "combined_batch",
         "manage_saved_library",
         "local_library",
         "import_electron_server",

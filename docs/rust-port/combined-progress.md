@@ -1,3 +1,5 @@
 # Shared library implementation progress
 
 - Phase 1 complete. `library-core/` and the golden hybrid fixture cover source ordering, explicit copy selection, session-bound actions and per-copy progress. The locked Rust suite passed all four cases on the bounded retry after correcting integer-versus-float assertions in the fixture test. Next, wire the browser and Windows adapters.
+
+- Phase 2A complete. The browser loads same-origin Wasm and Windows invokes the native Rust batch from local setup. The shared renderer validates references against the current view and keeps an explicit JavaScript fallback. Both container images and fresh Android host builds already copy the full web tree, including the packaged Wasm assets. Chrome passed the bounded retry after the fixture began waiting for the peer's URL navigation. The isolated Windows hybrid build and WebView2 smoke passed on the first run. Both checks exercised source order, duplicate IDs, retry, Beta-only mutation and title navigation, and progress rewind and completion. Next, wire TV and phone.

@@ -9,18 +9,20 @@ import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 const { chromium } = createRequire(import.meta.url)("playwright-core");
-const errors = [], writes = [], opened = [];
+const errors = [], writes = [], opened = [], progressWrites = [];
 async function fixture(name) {
   const item = { id: 7, title: name, type: "movie", genres: [], tmdbId: 42, duration: 90 };
+  item.progress = { pos: name === "Alpha" ? 180 : 420, duration: 1200, watched: false, resumable: true };
   const host = createServer(async (req, res) => {
     const path = new URL(req.url, "http://localhost").pathname;
     if (path.startsWith("/api/")) {
       if (path === "/api/media/7") opened.push(name);
+      if (path === "/api/media/7/progress" || path === "/api/media/7/watched") progressWrites.push(name);
       if (req.headers.authorization && req.headers.authorization !== "Bearer " + name) errors.push(name);
       const routes = {
         "/api/me": { kind: "device", profile: 1, profileKids: false, locked: false, profileName: name },
         "/api/health": { ok: true },
-        "/api/home": { stats: { items: 1 }, continueWatching: [item], movies: [item], recentlyAdded: [item] },
+        "/api/home": { stats: { items: 1 }, continueWatching: item.progress.resumable ? [item] : [], movies: [item], recentlyAdded: [item] },
         "/api/watchlist": item.watchlist ? [item] : [], "/api/collections": [],
         "/api/search": { items: [item] }, "/api/media/7": item,
       };
@@ -35,10 +37,11 @@ async function fixture(name) {
       const file = await readFile(new URL("../../web/" + (path === "/" ? "index.html" : path.slice(1)), import.meta.url));
       if (path === "/") return res.writeHead(200, { "content-type": "text/html" }).end(
         file.toString().replace("<head>", '<head><script>localStorage.setItem("hmp_token","' + name + '")</script>'));
-      res.writeHead(200, { "content-type": path.endsWith(".css") ? "text/css" : "text/javascript" }).end(file);
+      res.writeHead(200, { "content-type": path.endsWith(".wasm") ? "application/wasm" : path.endsWith(".css") ? "text/css" : "text/javascript" }).end(file);
     } catch { res.writeHead(404).end(); }
   }).listen(0, "127.0.0.1");
   await once(host, "listening");
+  host.item = item;
   host.origin = "http://127.0.0.1:" + host.address().port;
   return host;
 }
@@ -84,9 +87,25 @@ try {
     const peer = await pending;
     await peer.getByText("Allow", { exact: true }).click({ timeout: 6000 });
   }
+  const engine = executable ? "native-rust" : "wasm";
+  await page.locator('[data-library-engine="' + engine + '"]').waitFor({ state: "attached" });
   const grid = page.locator(".nf-grid").first();
-  await grid.locator("select option").nth(1).waitFor({ state: "attached" });
-  assert.equal(await grid.locator("article").count(), 1);
+  const resume = page.locator('.nf-grid[data-section="resume"]');
+  await resume.locator("select option").nth(1).waitFor({ state: "attached" });
+  assert.equal(await resume.locator("article").count(), 1);
+  await resume.locator("select").selectOption("1");
+  await resume.getByText("7 min in", { exact: true }).waitFor();
+  b.item.progress.pos = 90;
+  await page.getByText("Refresh", { exact: true }).evaluate(button => button.click());
+  await resume.getByText("1 min in", { exact: true }).waitFor();
+  b.item.progress = { pos: 1200, duration: 1200, watched: true, resumable: false };
+  await page.getByText("Refresh", { exact: true }).evaluate(button => button.click());
+  await resume.locator('select option[value=""]').waitFor({ state: "attached" });
+  assert.equal(await resume.locator(".nf-open").isDisabled(), true);
+  await resume.locator("select").selectOption("0");
+  await resume.getByText("3 min in", { exact: true }).waitFor();
+  assert.deepEqual(progressWrites, []);
+  assert.deepEqual(writes, []);
   b.offline = true;
   await page.locator(".nf-top input").evaluate(input => {
     input.value = "clip"; input.dispatchEvent(new KeyboardEvent("keydown", {key:"Enter"}));
@@ -107,9 +126,13 @@ try {
   await grid.locator(".nf-open").evaluate(b => b.click());
   for (let n = 0; !opened.length && n < 30; n++) await delay(100);
   assert.deepEqual(opened, ["Beta"]);
-  if (!executable) assert.ok(browser.contexts()[0].pages().some(p => p.url() === b.origin + "/#/title/7"));
+  if (!executable) {
+    const peer = browser.contexts()[0].pages().find(p => p.url().startsWith(b.origin + "/"));
+    assert.ok(peer, "approved library tab");
+    await peer.waitForURL(b.origin + "/#/title/7");
+  }
   assert.deepEqual(errors, []);
-  console.log(executable ? "Windows" : "Web", "passed duplicate IDs, partial outage, isolated watchlist and title routing.");
+  console.log(executable ? "Windows" : "Web", "passed with " + engine + ": duplicate IDs, partial outage, progress refresh, isolated watchlist and title routing.");
 } catch (err) {
   console.error(browser?.contexts().flatMap(c => c.pages().map(p => p.url())),
     (await page?.locator("#combined, #view").first().textContent({timeout:1000}).catch(() => ""))?.trim().slice(0,400));

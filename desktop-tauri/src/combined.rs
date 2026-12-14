@@ -22,6 +22,26 @@ async fn evaluate(player: &WebviewWindow, script: String) -> Result<Value, Strin
     serde_json::from_str(&raw).map_err(|_| "Invalid player response".into())
 }
 
+fn allow_combined(window: &WebviewWindow, connection: &Connection) -> Result<(), String> {
+    if !connection.independent_servers
+        || window.label() != "setup"
+        || !window.url().is_ok_and(|url| local_document(&url, "/index.html"))
+    {
+        return Err("Open the local library selector".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) fn combined_batch(
+    window: WebviewWindow,
+    connection: State<'_, Connection>,
+    input: String,
+) -> Result<String, String> {
+    allow_combined(&window, &connection)?;
+    Ok(nerdflix_library_core::batch_json(&input))
+}
+
 #[tauri::command]
 pub(crate) async fn combined_library(
     window: WebviewWindow,
@@ -30,14 +50,7 @@ pub(crate) async fn combined_library(
     session: String,
     request: Value,
 ) -> Result<Value, String> {
-    if !connection.independent_servers
-        || window.label() != "setup"
-        || !window
-            .url()
-            .is_ok_and(|url| local_document(&url, "/index.html"))
-    {
-        return Err("Open the local library selector".into());
-    }
+    allow_combined(&window, &connection)?;
     let app = window.app_handle();
     let (player, origin) = if id == "local" {
         let p = app

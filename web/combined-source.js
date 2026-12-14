@@ -8,10 +8,13 @@ export default function librarySession() {
   const current = () => token && location.origin === origin &&
     localStorage.getItem("hmp_token") === token && localStorage.getItem("hmp_profile") === profile;
   const validId = (id) => Number.isSafeInteger(id) && id > 0;
-  async function get(path, method = "GET") {
+  async function get(path, method = "GET", signal) {
     if (!current()) throw Error("Sign in again");
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4500);
+    const cancel = () => controller.abort();
+    if (signal?.aborted) cancel();
+    else signal?.addEventListener("abort", cancel, { once: true });
+    const timer = setTimeout(cancel, 4500);
     try {
       const headers = { authorization: "Bearer " + token };
       if (profile) headers["x-profile"] = profile;
@@ -20,7 +23,10 @@ export default function librarySession() {
       });
       if (!response.ok) throw Error(response.status === 401 ? "Sign in again" : "Unavailable");
       return method === "GET" ? await response.json() : true;
-    } finally { clearTimeout(timer); }
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", cancel);
+    }
   }
   function items(rows) {
     return (Array.isArray(rows) ? rows : []).filter(i => i && validId(i.id) &&
@@ -34,26 +40,30 @@ export default function librarySession() {
     return (Array.isArray(rows) ? rows : []).filter(i => i && typeof i.key === "string")
       .map(i => ({ type: "show", key: i.key, title: i.title, poster: i.poster, year: i.year }));
   }
-  return async function request(command) {
+  return async function request(command, signal) {
     try {
-      const me = await get("/api/me");
+      const read = path => get(path, "GET", signal);
+      const me = await read("/api/me");
       if (!validId(me.profile) || me.profileKids !== false || me.locked !== false ||
-          (me.kind === "admin" && (await get("/api/pin")).set !== false)) {
+          (me.kind === "admin" && (await read("/api/pin")).set !== false)) {
         return { error: "Requires an unlocked adult profile" };
       }
       if (owner !== undefined && owner !== me.profile) return { error: "Profile changed" };
+      if (command.ownerProfile !== undefined && command.ownerProfile !== String(me.profile)) {
+        return { error: "Profile changed" };
+      }
       owner = me.profile;
       const { op, id, key, query, saved } = command;
       let data;
       if (op === "home") {
-        const h = await get("/api/home");
+        const h = await read("/api/home");
         data = { resume: items(h.continueWatching), recent: items(h.recentlyAdded),
           movies: items(h.movies), shows: shows(h.shows) };
       } else if (op === "search" && typeof query === "string" && query.trim() && query.length <= 200) {
-        const r = await get("/api/search?q=" + encodeURIComponent(query));
+        const r = await read("/api/search?q=" + encodeURIComponent(query));
         data = { results: [...items(r.items), ...shows(r.shows)] };
       } else if (op === "watchlist") {
-        data = { saved: items(await get("/api/watchlist")).map(i => ({ ...i, watchlist: true })) };
+        data = { saved: items(await read("/api/watchlist")).map(i => ({ ...i, watchlist: true })) };
       } else if (op === "save" && validId(id) && typeof saved === "boolean") {
         await get("/api/watchlist/" + id, saved ? "PUT" : "DELETE");
         data = {};
@@ -62,7 +72,7 @@ export default function librarySession() {
         location.hash = validId(id) ? "#/title/" + id : "#/show/" + encodeURIComponent(key);
         data = {};
       } else return { error: "Unsupported request" };
-      return current() ? { data, profile: me.profileName } : { error: "Profile changed" };
+      return current() ? { data, profile: me.profileName, profileId: String(me.profile) } : { error: "Profile changed" };
     } catch (error) {
       return { error: error.message === "Sign in again" ? error.message : "Unavailable" };
     }
