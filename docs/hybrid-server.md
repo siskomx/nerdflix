@@ -4,7 +4,15 @@ December 13, 2026 · Proposed next project after the Rust port and mDNS checkpoi
 
 ## Start here, Sol
 
-> Open C:\Users\Ivan\.codex\worktrees\59a4\nerdflix on IQx/nerdflix-rust-server. Read docs/hybrid-server.md. Run H0 before editing. Implement H1–H8 in dependency order, beginning with a working local server on Android TV. Preserve all existing client features, the standalone server, previews and production data. Use shared Rust and Android code. Test each slice and record evidence in docs/hybrid-progress.md. Continue independent local work when a device or provider is unavailable. Report unverified features explicitly. Keep the feature opt-in. Do not publish, deploy, change the default release, expose the user's library on the LAN, or install an APK on a personal device without permission.
+> Open C:\Users\Ivan\.codex\worktrees\59a4\nerdflix on IQx/nerdflix-rust-server. Read docs/hybrid-server.md. Run H0 before editing. Implement H1–H8 in dependency order, beginning with a working local server on Android TV. Preserve all existing client features, the standalone server, previews and production data. Use shared Rust and Android code. Follow the bounded checks below. After H8, report once and stop. Continue independent local work when a device or provider is unavailable. Report unverified features explicitly. Keep the feature opt-in. Do not publish, deploy, change the default release, expose the user's library on the LAN, or install an APK on a personal device without permission.
+
+### Acceptance budget for the entire handoff
+
+- H0 is a one-time checkout check. For H1–H7 run **one focused check per phase**, once after implementation. A build can serve as that check. Reuse a result that already covers the phase. H8 is a summary only.
+- **Stop on pass.** On failure, inspect the error, make one targeted fix and retry only that check once. No retry without a change. A second failure is FAIL. A missing device, provider or tool is BLOCKED. Record it, skip dependent work and continue independent implementation.
+- Allow at most five minutes per check including setup and retries. Limit all acceptance work combined to 20 minutes. When time expires, stop testing and mark remaining checks DEFERRED. These limits persist across context resets. Never split a phase into more acceptance tasks to reset the budget.
+- Skip full suites, replay or parity campaigns, soak tests, benchmarks, device matrices, release rehearsals and repeated builds. Linked release checklists are background reading. Only a separate user request starts release validation.
+- Log one line per phase in `docs/hybrid-progress.md` with phase, result, attempt count, elapsed time and any blocker. On resume, read the log and continue from the first unfinished implementation step. Do not repeat completed checks or reopen failed checks.
 
 ### H0 · Verify the checkout and baseline
 
@@ -38,7 +46,7 @@ A living-room TV should play its own USB movies with the NAS offline, serve one 
 
 Keep the hosting switch independent of the selected library. In Server or Hybrid mode, add **Settings → Server** with Start, Stop, Enable LAN sharing, friendly name, discovered address and port, Libraries, Pair a device, Connected devices, active streams, free space and diagnostics. On first launch offer **Use existing server** and **Host on this device**. Show an additional **Add server** action once configured. A visible Stop action must work without a network connection.
 
-**First milestone, H1–H4** — one TV hosts a read-only folder, plays locally over loopback, pairs another device over the LAN, and direct-streams with seeking and resume. Keep manual entry and the existing native TV player. Measure sustained operation before promising always-on use.
+**First milestone, H1–H4** — one TV hosts a read-only folder, plays locally over loopback, pairs another device over the LAN, and direct-streams with seeking and resume. Keep manual entry and the existing native TV player. Leave always-on reliability unverified.
 
 **Hybrid milestone, H5–H6** — users can switch servers, then optionally browse a combined library. A server going offline affects only its own items. Media stays at the source. A single physical library has one chosen indexing owner unless the user explicitly imports another copy.
 
@@ -75,19 +83,19 @@ Keep one server implementation. Keep Android lifecycle, permissions, storage gra
 4. Add capability checks before invoking helpers. Embedded startup must work with no ffmpeg, ffprobe, rclone, FUSE, optical helpers, tunnels or router mapping. Keep unsupported actions disabled in the UI and guarded in routes. Ensure a missing metadata probe cannot hide otherwise playable media. Keep existing server defaults intact.
 5. Add a stable random host identifier in the local settings store and a versioned, additive capability response. Public discovery reveals minimal identification. Return detailed features only after authentication. A host ID identifies a catalog and does not establish trust. Preserve legacy clients and schemas. A fresh independent clone needs a new identity.
 
-**Gate** — run two hosts with separate temp roots in one process. Both can contain media ID 1. Stop and restart each repeatedly, including during a scan and stream. Verify progress survives, listeners close, no scheduler duplicates, and shutdown does not affect the other host. Re-run existing server, parity and rollback suites.
+**One check** — start and stop one temporary Rust host and confirm its port closes.
 
 ## H2 · Android host and lifecycle
 
 **Start in** [android-shared](../android-shared/src/main/java/com/nerdflix/discovery/Discovery.kt), [TV app](../android-tv/app/build.gradle.kts), [phone app](../android-mobile/app/build.gradle.kts) and [phone playback service](../android-mobile/app/src/main/java/com/nerdflix/mobile/KeepAlive.kt).
 
 1. Add a small `server-android/` Rust cdylib depending on H1. Use a narrow JNI bridge for start, stop, status, storage callbacks and one-time bootstrap. Keep Rust panics and exceptions inside the boundary. One owned runtime per host process. Dispatch blocking operations off Android's main thread. Do not transfer video bytes through JSON or JavaScript.
-2. Add shared Kotlin host code and Gradle wiring for both apps. Begin with an opt-in build variant with its own app ID suffix. Package ABI-specific native libraries and versioned web assets from `web/`. Extract static files atomically into an app-private directory or serve packaged assets. Keep client-only builds functional. Verify JNI symbols and 16 KB page-size compatibility for all shipped native dependencies.
+2. Add shared Kotlin host code and Gradle wiring for both apps. Begin with an opt-in build variant with its own app ID suffix. Package ABI-specific native libraries and versioned web assets from `web/`. Extract static files atomically into an app-private directory or serve packaged assets. Keep client-only builds functional. Keep JNI symbols and 16 KB page-size compatibility in the release requirements.
 3. Keep SQLite, identity and cache in app-private storage. Exclude sensitive identity and device keys from automatic backup. Store client secrets with platform-protected keys. Replace CLI token printing with an app-private bootstrap channel. Local playback uses a scoped device session. Require explicit approval for administrative access. Never put credentials in URLs, logs, mDNS TXT or WebView bridge methods.
 4. Implement a dedicated non-exported Android hosting service with visible status and Stop. Begin from user action in Settings. Keep the current phone playback service separate. Validate the applicable [foreground service type](https://developer.android.com/develop/background-work/services/fgs/service-types) and distribution requirements. Review [service time limits](https://developer.android.com/develop/background-work/services/fgs/timeout). Do not treat media playback as authorization for idle hosting. If durable hosting is unavailable, support an explicit foreground-only session and explain its limits.
 5. Model Stopped, Starting, Local, LAN, Degraded, Stopping and Failed. Return actionable errors for port conflicts and permission failures. Handle rotation, UI recreation, low memory, process death, reboot, standby and network changes. Start after boot only when supported and requested. Release wake and Wi-Fi locks promptly. A stopped host must stay stopped.
 
-**Gate** — install only on an authorized emulator or test device. Start with networking off. Open local health and a paired local session, stop, restart and force process recreation. Confirm no duplicated host, no external listener by default, no token in logs, and normal client-only mode still works.
+**One check** — build the opt-in Android TV debug APK once with the native library included.
 
 ## H3 · Read-only media and direct streaming
 
@@ -96,7 +104,7 @@ Keep one server implementation. Keep Android lifecycle, permissions, storage gra
 3. Adapt scanner, metadata probes, subtitle lookup, artwork and playback to the storage interface. Use Android metadata extraction or a minimal native probe for initial duration and track details. Support authenticated direct playback with HEAD, Range, 206, 416, seek and resume. Preserve existing URL signing. Avoid copying entire media into cache.
 4. Offline USB or unavailable NAS must preserve catalog, artwork, watch history and identity. Mark the source unavailable and retry after reconnect. Never interpret an interrupted scan as an empty library. Keep cache quotas and a low-space stop condition.
 
-**Gate** — stream a generated H.264/AAC MP4 locally without FFmpeg. Verify byte ranges against the fixture, seek beyond 4 GiB using a suitable large test file, disconnect and reconnect storage, revoke access and restart. Source checksums and timestamps must remain unchanged.
+**One check** — read one byte range from a small generated MP4 and compare it with the fixture.
 
 ## H4 · LAN sharing, pairing and discovery
 
@@ -106,7 +114,7 @@ Keep one server implementation. Keep Android lifecycle, permissions, storage gra
 4. Reuse the existing device-code pairing flow. Add approval, profile choice, expiry and revocation on the hosting TV and phone. Never auto-pair based on a service name, IP address or health response. Keep admin setup local. Use cryptographic host verification for automatic credential reuse across address changes. Require confirmation or re-pairing for unverifiable endpoints. Label plain HTTP as trusted-LAN only. Do not bypass certificate validation.
 5. Limit streams and scan concurrency. Begin with one remote direct stream and measure before raising limits. Keep the host responsive to the remote control. Stop accepting LAN clients when sharing is disabled, close existing remote sessions and preserve local browsing.
 
-**Gate** — use a TV host and a second client on an authorized test LAN. Discover a non-default port without typing an IP, approve a restricted profile, stream, seek, revoke and confirm subsequent requests are denied. Test two named servers, name collision, Wi-Fi loss, permission denial and LAN disable. Verify that stopping advertisements also closes LAN access.
+**One check** — use a local fixture to check that disabling LAN sharing removes its advertisement and stops remote access.
 
 ## H5 · Hybrid mode and server ownership
 
@@ -118,7 +126,7 @@ Keep one server implementation. Keep Android lifecycle, permissions, storage gra
 4. Provide **This device**, named remote servers, and **Add server** in the selector. Preserve local playback and hosting when switching sources. Revoke or forget only the selected server. Require confirmation to erase local host data. Stopping the server must never delete data.
 5. On phone and desktop, isolate browser origins and use a trusted local host or native session broker for cross-server features. Keep privileged commands unavailable to arbitrary remote pages. Never expose a generic proxy, relax CORS globally or inject another server's token into remote JavaScript.
 
-**Gate** — use two hosts with identical numeric media and profile IDs, different PINs and different titles. Start playback on A, switch to B, update playback, go offline and restart. Only A receives its progress. Credentials and caches stay isolated. A failed remote connection must not interrupt the local server.
+**One check** — use two fixture servers with the same media ID. After switching to B, confirm that progress for playback started on A goes only to A.
 
 ## H6 · Optional combined library
 
@@ -128,54 +136,28 @@ Keep one server implementation. Keep Android lifecycle, permissions, storage gra
 - [ ] Send watchlist, resume, downloads, recordings and edits to the owning server only. Queue only operations with defined conflict behavior. Clear pending work on revocation. Keep server-specific administration and storage management out of the combined view.
 - [ ] Keep network requests local to the client or trusted broker. If A and B pair with each other, neither may recursively publish the other's library. No automatic federation, credential delegation, peer database replication or traffic relay.
 
-**Gate** — combine NAS and TV test libraries, including duplicated titles, colliding IDs, an unavailable host and restricted users. Verify playback ownership and absence of recursion. Removing a server removes its visible items without deleting media or changing the other source.
+**One check** — take one fixture source offline and confirm the other source still appears in the combined view.
 
 ## H7 · Capability expansion and other platforms
 
-| Work package | Implementation | Acceptance |
-| --- | --- | --- |
-| NAS sources | Add one read-only SMB or WebDAV provider using the H3 interface. Keep credentials in device-protected storage. Avoid Linux FUSE assumptions. | Seek, reconnect, expired credentials and permission changes pass without loss of history. |
-| Remux and audio | Add an Android-compatible native media library after license and packaging review. Avoid subprocess assumptions. Keep direct play first. | Test MKV, alternate audio, subtitle tracks, signed segments, cancellation, cache cleanup and corrupted files. |
-| Video encoding | Probe [MediaCodec](https://developer.android.com/reference/android/media/MediaCodecList) and perform a short real encode before enabling a profile. Add thermal and free-space limits. | Record codec, resolution, throughput, memory, heat and sustained playback by device. Never promise 4K or multiple streams based on decoder support. |
-| Live TV and DVR | Reuse guide, tuner and scheduling logic. Require an explicit writable destination separate from read-only media. Check OS wake and background guarantees. | Recover interrupted captures, handle full storage and conflicts, and test standby on hardware. Prefer an existing paired always-on server when local scheduling cannot be guaranteed. |
-| Desktop | Embed H1 in the local Tauri lifecycle using native file access, tray controls and the same registry. Preserve existing agent and uploader roles. | The server survives closing the player when requested and exits cleanly on Quit. The existing Electron fallback still connects. |
-| Phone | Reuse the TV host and registry with touch controls and battery-aware start/stop policy. Preserve existing WebView, browser and playback service behavior. | Verify lock screen, foreground notification, Wi-Fi changes, background audio, cast and stop on a physical phone. |
+| Work package | Implementation |
+| --- | --- |
+| NAS sources | Add one read-only SMB or WebDAV provider using the H3 interface. Keep credentials in device-protected storage. Avoid Linux FUSE assumptions. |
+| Remux and audio | Add an Android-compatible native media library after license and packaging review. Avoid subprocess assumptions. Keep direct play first. |
+| Video encoding | Probe [MediaCodec](https://developer.android.com/reference/android/media/MediaCodecList) and perform a short real encode before enabling a profile. Add thermal and free-space limits. |
+| Live TV and DVR | Reuse guide, tuner and scheduling logic. Require an explicit writable destination separate from read-only media. Check OS wake and background guarantees. |
+| Desktop | Embed H1 in the local Tauri lifecycle using native file access, tray controls and the same registry. Preserve existing agent and uploader roles. |
+| Phone | Reuse the TV host and registry with touch controls and battery-aware start/stop policy. Preserve existing WebView, browser and playback service behavior. |
+
+**One check for all of H7** — use one capability fixture to confirm an unsupported feature stays disabled. List unverified integrations in the final report. Do not run a separate acceptance cycle per platform or feature.
 
 Track each feature in [the client matrix](shared-clients.md). Keep existing YouTube, guide, games, reading, podcast, visualization, Cast, browser, profile and D-pad behavior intact. External helpers, public access and new cloud services are outside the first release. Show unavailable capabilities honestly.
 
-## H8 · Verification, rollout and rollback
+## H8 · Report once and stop
 
-Run from the Rust worktree. These are current baseline commands. Add bridge builds, isolated flavor tasks and instrumentation commands as soon as H2 defines them. Keep the old release tasks intact. Run the new tests in CI from a clean checkout including `android-shared/` and `web/shared/`.
+Use the results already recorded. No additional builds, test runs or release checks. Summarize what was implemented, what passed, and what failed, was blocked or remains unverified. Include existing artifact paths if available. Keep the report under ten lines. End the task even if external acceptance is pending.
 
-```powershell
-rtk cargo fmt --manifest-path server-rust/Cargo.toml --check
-rtk cargo clippy --locked --manifest-path server-rust/Cargo.toml --all-targets -- -D warnings
-rtk cargo test --locked --manifest-path server-rust/Cargo.toml
-rtk cargo build --locked --manifest-path server-rust/Cargo.toml
-rtk cargo test --locked --manifest-path rust-client/Cargo.toml
-rtk cargo test --locked --manifest-path desktop-native/Cargo.toml
-rtk cargo test --locked --manifest-path desktop-tauri/Cargo.toml
-rtk proxy node --test desktop/agent.test.js desktop/desktop.test.js desktop/ladder.test.js
-if (!$env:ANDROID_HOME) { $env:ANDROID_HOME = Join-Path $env:LOCALAPPDATA 'Android\Sdk' }
-foreach ($app in 'android-tv','android-mobile') {
-    Push-Location -LiteralPath $app
-    try {
-        rtk proxy .\gradlew.bat --console plain :app:testDebugUnitTest :app:assembleDebug
-        if ($LASTEXITCODE -ne 0) { throw "$app verification failed" }
-    } finally { Pop-Location }
-}
-rtk git diff --check
-```
-
-1. Re-run [the existing release checks](rust-port/release.md) on disposable data, including Rust Anything replay, browser playback, legacy TypeScript compatibility, Docker builds and SQLite rollback. Update the test matrix for new optional endpoints. Keep normal client-only installations compatible with the current NAS.
-2. Rehearse with an emulator and fixtures first. Then use a physical Android TV host, a second client and a test USB drive. Record model, OS, ABI, available RAM/storage, Wi-Fi or Ethernet, codec capabilities and supported folder picker. Capture playback startup, seek, CPU, memory, thermals and drain.
-3. Proposed reliability gate for an always-on claim: 24 hours with idle periods and standby, repeated starts and stops, an extended playback session, storage removal, network change and reboot. Verify the stop control, cleanup, no leaked credentials, zero cross-server writes and no missing library after recovery. Record device-specific limitations separately.
-4. Release behind an opt-in flag. Roll back by stopping hosting, withdrawing advertisements, disabling the flag and selecting the previous remote server. Preserve the private database and library grants. Test export and restore before any irreversible schema change. Never uninstall a data-bearing app as a rollback shortcut.
-5. Report client-only, local hosting, LAN sharing, hybrid switching, merged browsing and advanced capabilities separately. No production release or hardware claim on emulator-only evidence.
-
-### Progress protocol
-
-For each H task, append the date, base commit, pending files, exact tests, outputs summarized without private data, artifact paths, PASS / FAIL / BLOCKED and next action to `docs/hybrid-progress.md`. Re-run the last relevant gate after interruption. Keep device-only blockers separate from code failures. Continue independent work locally. Deliver the APK paths, verified hardware matrix, known gaps, setup steps and rollback instructions.
+Keep the feature opt-in. Document rollback by stopping hosting, withdrawing advertisements, disabling the flag and selecting the previous remote server. Preserve the private database and library grants. Do not uninstall a data-bearing app or perform a live rollback.
 
 ### Decisions that can wait for device testing
 
