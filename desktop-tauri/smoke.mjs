@@ -61,10 +61,27 @@ async function openApp(args = []) {
   await once(portReservation, "listening");
   const port = portReservation.address().port;
   await new Promise((resolve) => portReservation.close(resolve));
+  const flags = "--remote-debugging-port=" + port + " --remote-debugging-address=127.0.0.1";
+  // Elevated WebView2 hosts ignore environment overrides since runtime 150.
+  // Scope the temporary setting to this executable on disposable GitHub runners.
+  if (process.env.NERDFLIX_CI_WEBVIEW_POLICY === "github-hosted") {
+    const key = String.raw`HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments`;
+    const value = [key, "/v", "nerdflix-desktop-preview.exe"];
+    execFileSync("reg.exe", ["add", ...value, "/t", "REG_SZ", "/d", flags, "/f"], { windowsHide: true });
+    try {
+      return await connectApp(args, port, flags);
+    } finally {
+      execFileSync("reg.exe", ["delete", ...value, "/f"], { windowsHide: true });
+    }
+  }
+  return connectApp(args, port, flags);
+}
+
+async function connectApp(args, port, flags) {
   const launched = performance.now();
   app = spawn(exe, args, {
     env: { ...process.env, NERDFLIX_DESKTOP_PROFILE: profile, NERDFLIX_TEST_DISABLE_DISC_WATCH: "1",
-      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=" + port + " --remote-debugging-address=127.0.0.1" },
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: flags },
     windowsHide: true, stdio: ["ignore", "inherit", "inherit"],
   });
   const endpoint = "http://127.0.0.1:" + port;
