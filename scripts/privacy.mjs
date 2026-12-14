@@ -40,6 +40,18 @@ export function issues(line) {
   return [...found];
 }
 
+export function binaryIssues(bytes) {
+  const found = new Set();
+  // Native and Wasm panic strings are commonly NUL-separated. Also inspect
+  // UTF-16LE strings at either byte alignment in Windows executables.
+  for (const text of [bytes.toString("latin1"), bytes.toString("utf16le"), bytes.subarray(1).toString("utf16le")]) {
+    for (const [str] of text.matchAll(/[ -~]{5,}/g)) {
+      for (const kind of issues(str)) found.add(kind);
+    }
+  }
+  return found;
+}
+
 function main() {
   const [mode, a, b] = process.argv.slice(2);
   const reviewed = new Set(readFileSync(new URL("./privacy-fixtures.sha256", import.meta.url), "utf8").trim().split(/\s+/));
@@ -81,6 +93,10 @@ function main() {
       offset = end + 2 + Number(length);
       if (bytes[0] === 255 && bytes[1] === 254) scan(bytes.toString("utf16le"), path);
       else if (!bytes.includes(0)) scan(bytes.toString(), path);
+      else for (const kind of binaryIssues(bytes)) {
+        failures++;
+        console.error(path + " — embedded " + kind);
+      }
     }
   }
   function commit(id) {
