@@ -1,17 +1,18 @@
-param([ValidateSet("arm64-v8a","x86_64")][string] $Abi="arm64-v8a", [switch] $ReuseNative)
+param([ValidateSet("arm64-v8a","x86_64","armeabi-v7a")][string] $Abi="arm64-v8a", [switch] $ReuseNative)
 $ErrorActionPreference="Stop"
 $repo=Split-Path $PSScriptRoot
 $sdk=if($env:ANDROID_HOME){$env:ANDROID_HOME}else{Join-Path $env:LOCALAPPDATA 'Android/Sdk'}
 $ndk=Join-Path $sdk 'ndk/29.0.14206865/toolchains/llvm/prebuilt/windows-x86_64/bin'
-$target=if($Abi -eq 'arm64-v8a'){'aarch64-linux-android'}else{'x86_64-linux-android'}
+$target=switch($Abi){"arm64-v8a"{"aarch64-linux-android"}"armeabi-v7a"{"armv7-linux-androideabi"}default{"x86_64-linux-android"}}
+$clangTarget=if($Abi -eq "armeabi-v7a"){"armv7a-linux-androideabi"}else{$target}  # ponytail: armv7 clang triple differs from the Rust one
 $rustKey=$target.ToUpperInvariant().Replace('-','_')
 $cKey=$target.Replace('-','_')
 $clang=Join-Path $ndk 'clang.exe'
 if (!(Test-Path -LiteralPath $clang)) { throw "Android NDK 29 is unavailable" }
 [Environment]::SetEnvironmentVariable("CARGO_TARGET_${rustKey}_LINKER",$clang,'Process')
-[Environment]::SetEnvironmentVariable("CARGO_TARGET_${rustKey}_RUSTFLAGS","-C link-arg=--target=${target}26 -C link-arg=-Wl,-z,max-page-size=16384",'Process')
+[Environment]::SetEnvironmentVariable("CARGO_TARGET_${rustKey}_RUSTFLAGS","-C link-arg=--target=${clangTarget}26 -C link-arg=-Wl,-z,max-page-size=16384",'Process')
 [Environment]::SetEnvironmentVariable("CC_$cKey",$clang,'Process')
-[Environment]::SetEnvironmentVariable("CFLAGS_$cKey","--target=${target}26",'Process')
+[Environment]::SetEnvironmentVariable("CFLAGS_$cKey","--target=${clangTarget}26",'Process')
 [Environment]::SetEnvironmentVariable("AR_$cKey",(Join-Path $ndk 'llvm-ar.exe'),'Process')
 $env:CARGO_TARGET_DIR=Join-Path $repo 'server-rust/target'
 if (!$ReuseNative) {
