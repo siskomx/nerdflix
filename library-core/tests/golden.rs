@@ -92,6 +92,16 @@ fn newest_valid_resume_snapshot_can_rewind_or_complete() {
     assert_eq!(group["variants"][0]["progress"]["pos"], 180.0);
     assert!(group["selected"].is_null());
     assert!(completed["action"].is_null());
+    request["sources"][1]["rows"]["resume"][0]["progress"]["watched"] = json!(false);
+    request["sources"][1]["rows"]["resume"][0]["progress"]["pos"] = json!(0.0);
+    let next_up = batch(&request);
+    assert_eq!(
+        next_up["rows"][0]["groups"][0]["variants"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
 }
 
 #[test]

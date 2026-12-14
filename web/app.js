@@ -28,6 +28,7 @@ async function qrCode(text) {
 }
 const player = createPlayer(document.getElementById("player"));
 window.addEventListener("nerdflix:close-player", (event) => {
+  if (event.detail?.mediaId && String(player.item?.id) !== event.detail.mediaId) return;
   event.preventDefault();
   player.close();
 });
@@ -455,7 +456,7 @@ const views = {
         d.tagline ? h("p", { class: "tag" }, d.tagline) : null,
         h("p", { class: "ov" }, d.overview || "No synopsis yet. Run a metadata refresh in Settings."),
         h("div", { class: "actions" }, ...playButtons(d).children, watchlistBtn(d, session), playlistBtn([d.id]), canManage(me) ? playlistBtn([d.id], "/api/collections", "Add to collection", "Collection", session) : null, canManage(me) ? btn("Edit details", "", () => editDialog(d, session).catch((e) => toast(e.message))) : null, downloadBtn(d), me.kind === "admin" ? deleteBtn(d, () => { location.hash = "#/movies"; }, session) : null,
-          btn(d.progress?.watched ? "Mark unwatched" : "Mark watched", "", async () => { try { await session.action(`/api/media/${d.id}/watched`, { method: "POST", body: { watched: !d.progress?.watched } }); if (session.isCurrent()) route(); } catch (e) { toast(e.message); } })))),
+          btn(d.progress?.watched ? "Mark unwatched" : "Mark watched", "", async () => { try { await session.action(`/api/media/${d.id}/watched`, { method: "POST", body: { watched: !d.progress?.watched } }); if (session.isCurrent()) { window.dispatchEvent(new Event("nerdflix:progress-saved")); route(); } } catch (e) { toast(e.message); } })))),
       d.versions?.length ? h("div", { class: "versions" }, h("span", { class: "note" }, "Versions"), d.versions.map((v) => h("a", { class: "btn pill" + (v.id === d.id ? " on" : ""), href: "#/title/" + v.id }, [v.resolution, v.size ? fmtBytes(v.size) : null].filter(Boolean).join(" · ") || "File " + v.id))) : null,
       d.similar?.length ? rail("More like this", d.similar) : null, castCrew(m), studioRow(m), detailsTable(d), canManage(me) ? matchPanel(d.id, false, d.title, d.year) : null, tmdbNote());
   },

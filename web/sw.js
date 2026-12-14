@@ -1,6 +1,6 @@
 // App-shell cache so the installed app opens instantly and shows its chrome offline. API and media are never cached here.
 const SHELL_PREFIX = "hmp-shell-";
-const V = SHELL_PREFIX + "v25";
+const V = SHELL_PREFIX + "v26";
 const SHELL = ["./", "app.css", "app.js", "home.js", "shared/home.json", "api.js", "ui.js", "player.js", "offline.js", "audiofx.js", "viz.js", "zap.js", "eq.js", "avatars.js", "live-ts.js", "tv-favourites.js", "logo.svg", "manifest.webmanifest", "vendor/hls.min.js", "vendor/mpegts.js"];
 SHELL.push("combined.css", "combined.js", "combined-source.js", "library-links.js", "library-engine.js");
 self.addEventListener("install", (e) => { e.waitUntil(caches.open(V).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())); });

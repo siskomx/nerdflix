@@ -76,7 +76,7 @@ private class ReceiverPlayback(
  */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chans: List<LiveChannel> = emptyList(), onNumber: (String) -> Boolean = { false }, onPick: (LiveChannel) -> Unit = {}, pool: List<LiveChannel> = chans, favs: Set<String> = emptySet(), zapMode: String = "All", onFav: () -> Unit = {}, onZapMode: () -> Unit = {}, onNext: (Item) -> Unit = {}, queueNext: (Item) -> Item? = { null }, hidden: Boolean = false, onMini: () -> Unit = {}) {
+fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chans: List<LiveChannel> = emptyList(), onNumber: (String) -> Boolean = { false }, onPick: (LiveChannel) -> Unit = {}, pool: List<LiveChannel> = chans, favs: Set<String> = emptySet(), zapMode: String = "All", onFav: () -> Unit = {}, onZapMode: () -> Unit = {}, onNext: (Item) -> Unit = {}, queueNext: (Item) -> Item? = { null }, hidden: Boolean = false, onMini: () -> Unit = {}, onProgressSettled: () -> Unit = {}) {
     val ctx = LocalContext.current
     var error by remember { mutableStateOf("") }
     val owner = remember { Api.playbackOwner(item) }
@@ -258,9 +258,10 @@ fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chan
             if (at > 1 || sessions.isNotEmpty()) Thread {
                 kotlinx.coroutines.runBlocking {
                     if (at > 1) runCatching { Api.saveProgress(owner, item.id, at, total) }
+                    onProgressSettled()
                     for (session in sessions) runCatching { Api.stopSession(owner, session) }
                 }
-            }.start()
+            }.start() else onProgressSettled()
         }
     }
     DisposableEffect(menu) { // discover Cast devices only while the menu is open

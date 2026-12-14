@@ -6,11 +6,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -29,12 +32,14 @@ import com.nerdflix.host.LibraryBatchException
 import com.nerdflix.host.LibraryCard
 import com.nerdflix.host.LibraryItem
 import com.nerdflix.host.LibraryProgress
+import com.nerdflix.host.LibraryRef
 import com.nerdflix.host.LibrarySnapshot
 import com.nerdflix.host.LibraryVariant
 import com.nerdflix.host.LibraryView
 import com.nerdflix.host.libraryQuery
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -119,7 +124,7 @@ internal fun CombinedPinDialog(label: String, session: SourceConnection, onCance
     }
 }
 
-private data class SourceTitles(val recent: List<Item>, val continuing: List<Item>, val pinRequired: Boolean = false)
+internal data class SourceTitles(val recent: List<Item>, val continuing: List<Item>, val pinRequired: Boolean = false)
 
 private fun Item.libraryCard(source: CombinedSource) = LibraryCard(source, this, LibraryItem(
     type, id.toString(), tmdbId?.takeIf { it > 0 }?.toString(),
@@ -138,51 +143,67 @@ private fun LibraryVariant<Item>.description(): String = listOfNotNull(
 
 private fun LibraryVariant<Item>.connection() = card.source.session.forMedia(reference.kind, reference.id)
 
+internal class CombinedBrowseState(primaryGrant: CombinedPinGrant?) {
+    var search by mutableStateOf("")
+    var query by mutableStateOf("")
+    var watchlistOnly by mutableStateOf(false)
+    var unlocked by mutableStateOf(setOfNotNull(primaryGrant?.session))
+    var view by mutableStateOf<LibraryView<Item>?>(null)
+    var batchGeneration by mutableLongStateOf(0)
+    var restoreFocus: LibraryRef? = null
+    val results = mutableStateMapOf<String, CombinedResult<SourceTitles>>()
+    val scroll = LazyListState()
+    val reload = Channel<List<CombinedSource>>(capacity = 12)
+
+    fun changeMode(nextQuery: String, watchlist: Boolean) {
+        if (query == nextQuery && watchlistOnly == watchlist) return
+        query = nextQuery
+        watchlistOnly = watchlist
+        results.clear()
+        view = null
+        restoreFocus = null
+    }
+}
+
 @Composable
 internal fun CombinedLibrary(
     sources: List<CombinedSource>,
-    primaryGrant: CombinedPinGrant?,
+    state: CombinedBrowseState,
     onPlay: (Item) -> Unit,
 ) {
-    var search by remember { mutableStateOf("") }
-    var query by remember { mutableStateOf("") }
-    var watchlistOnly by remember { mutableStateOf(false) }
-    val showWatchlist = watchlistOnly
-    val currentQuery = if (showWatchlist) "" else query
-    val results = remember(sources, currentQuery, showWatchlist) { mutableStateMapOf<String, CombinedResult<SourceTitles>>() }
-    val retries = remember(sources, currentQuery, showWatchlist) { Channel<CombinedSource>(capacity = 12) }
-    var unlocked by remember(sources) { mutableStateOf(setOfNotNull(primaryGrant?.session)) }
+    val showWatchlist = state.watchlistOnly
+    val currentQuery = if (showWatchlist) "" else state.query
+    val results = state.results
     var pinFor by remember(sources, currentQuery, showWatchlist) { mutableStateOf<CombinedSource?>(null) }
     var watchlistFor by remember(sources, currentQuery, showWatchlist) { mutableStateOf<LibraryVariant<Item>?>(null) }
     val mode = if (showWatchlist) "watchlist" else if (currentQuery.isBlank()) "home" else "search"
     val mainSection = when (mode) { "watchlist" -> "saved"; "search" -> "results"; else -> "recent" }
-    var batchGeneration by remember(sources, mode, currentQuery) { mutableLongStateOf(0) }
     fun snapshot(): LibrarySnapshot<Item> {
         val ordered = sources.mapNotNull { results[it.session.owner.serverId] }
         val rows = mapOf(
             "resume" to ordered.flatMap { result -> result.data?.continuing.orEmpty().map { it.libraryCard(result.source) } },
             mainSection to ordered.flatMap { result -> result.data?.recent.orEmpty().map { it.libraryCard(result.source) } },
         )
-        return LibrarySnapshot(sources, rows, mode, currentQuery, batchGeneration)
+        return LibrarySnapshot(sources, rows, mode, currentQuery, state.batchGeneration)
     }
-    var view by remember(sources, mode, currentQuery) { mutableStateOf<LibraryView<Item>?>(null) }
     var batchError by remember(sources, mode, currentQuery) { mutableStateOf(false) }
     LaunchedEffect(sources, mode, currentQuery, results.toMap()) {
         try {
-            val revision = ++batchGeneration
+            val revision = ++state.batchGeneration
             val next = snapshot().assemble()
-            if (revision == batchGeneration) view = next
+            if (revision == state.batchGeneration) state.view = next
             batchError = false
         } catch (e: LibraryBatchException) {
-            view = null
+            state.view = null
             batchError = true
         }
     }
     LaunchedEffect(sources, currentQuery, showWatchlist) {
         val slots = Semaphore(3)
-        suspend fun loadSources(selection: List<CombinedSource>) {
-            val authorized = unlocked
-            combinedSources(selection, slots) { connection ->
+        val active = mutableMapOf<String, Job>()
+        fun loadSource(source: CombinedSource): Job = launch {
+            val authorized = state.unlocked
+            combinedSources(listOf(source), slots) { connection ->
                 val viewer = libraryJson.parseToJsonElement(connection.combinedRequest("GET", "/api/me")).jsonObject
                 check(viewer["profile"]?.jsonPrimitive?.contentOrNull == connection.owner.profileId)
                 check(viewer["profileKids"]?.jsonPrimitive?.booleanOrNull != true)
@@ -206,37 +227,45 @@ internal fun CombinedLibrary(
                 }
             }.collect { result -> results[result.source.session.owner.serverId] = result }
         }
-        launch { loadSources(sources) }
-        for (source in retries) loadSources(listOf(source))
+        fun load(selection: List<CombinedSource>) {
+            for (source in selection) {
+                val id = source.session.owner.serverId
+                active.remove(id)?.cancel()
+                active[id] = loadSource(source)
+            }
+        }
+        load(sources.filter { it.session.owner.serverId !in results })
+        for (selection in state.reload) load(selection)
     }
 
     Column(Modifier.fillMaxSize().padding(38.dp), Arrangement.spacedBy(12.dp)) {
         Text("All libraries")
-        BasicTextField(search, { search = it.take(200) }, singleLine = true, textStyle = TextStyle(color = Color.White))
+        BasicTextField(state.search, { state.search = it.take(200) }, singleLine = true, textStyle = TextStyle(color = Color.White))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Pill("Search libraries") { watchlistOnly = false; query = libraryQuery(search) }
-            Pill("Watchlist", selected = showWatchlist) { watchlistOnly = !showWatchlist }
+            Pill("Search libraries") { state.changeMode(libraryQuery(state.search), false) }
+            Pill("Watchlist", selected = showWatchlist) { state.changeMode(state.query, !showWatchlist) }
+            Pill("Refresh") { state.reload.trySend(sources) }
         }
         if (batchError) Text("Couldn't process these libraries.")
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyColumn(state = state.scroll, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             for (source in sources) {
                 val serverId = source.session.owner.serverId
-                val state = results[serverId]
+                val result = results[serverId]
                 item(key = "header:$serverId") {
                     val status = when {
-                        state == null -> " · Loading"
-                        state.data == null -> " · Unavailable"
-                        state.data.pinRequired -> " · PIN required"
+                        result == null -> " · Loading"
+                        result.data == null -> " · Unavailable"
+                        result.data.pinRequired -> " · PIN required"
                         else -> ""
                     }
                     Text(source.label + status)
-                    if (state?.data?.pinRequired == true) {
+                    if (result?.data?.pinRequired == true) {
                         Pill("Unlock " + source.label) { pinFor = source }
                     }
-                    if (state != null && state.data == null) {
+                    if (result != null && result.data == null) {
                         Pill("Retry " + source.label) {
                             val failure = results[serverId]
-                            if (failure != null && failure.data == null && retries.trySend(source).isSuccess) {
+                            if (failure != null && failure.data == null && state.reload.trySend(listOf(source)).isSuccess) {
                                 results.remove(serverId)
                             }
                         }
@@ -248,9 +277,9 @@ internal fun CombinedLibrary(
                 (if (currentQuery.isEmpty()) "Home" else "Search") to mainSection,
             )
             for ((heading, section) in sections) {
-                val groups = view?.rows?.get(section).orEmpty()
+                val groups = state.view?.rows?.get(section).orEmpty()
                 if (groups.isEmpty()) {
-                    if (view != null && showWatchlist && results.size == sources.size && results.values.all { it.data?.pinRequired == false }) {
+                    if (state.view != null && showWatchlist && results.size == sources.size && results.values.all { it.data?.pinRequired == false }) {
                         item { Text("Your watchlist is empty.") }
                     }
                     continue
@@ -262,10 +291,19 @@ internal fun CombinedLibrary(
                         for (choice in group.variants) key(choice.reference) {
                             val item = choice.card.item
                             val label = if (group.variants.size == 1) item.label + " · " + choice.description() else choice.description()
+                            val focus = remember { FocusRequester() }
+                            LaunchedEffect(choice.reference) {
+                                if (state.restoreFocus == choice.reference && runCatching { focus.requestFocus() }.getOrDefault(false)) {
+                                    state.restoreFocus = null
+                                }
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Pill(label, modifier = Modifier.weight(1f)) {
-                                    if (results[choice.reference.owner.serverId]?.data != null) {
-                                        onPlay(item.copy(source = choice.connection()))
+                                Pill(label, modifier = Modifier.weight(1f).focusRequester(focus)) {
+                                    val current = results[choice.reference.owner.serverId]?.data
+                                    val row = if (section == "resume") current?.continuing else current?.recent
+                                    row.orEmpty().firstOrNull { it.id == item.id && it.type == item.type }?.let {
+                                        state.restoreFocus = choice.reference
+                                        onPlay(it.copy(source = choice.connection()))
                                     }
                                 }
                                 Pill("Watchlist", modifier = Modifier.semantics {
@@ -280,8 +318,8 @@ internal fun CombinedLibrary(
     }
     pinFor?.let { source ->
         CombinedPinDialog(source.label, source.session, onCancel = { pinFor = null }) { grant ->
-            unlocked = unlocked + grant.session
-            if (retries.trySend(source).isSuccess) results.remove(source.session.owner.serverId)
+            state.unlocked = state.unlocked + grant.session
+            if (state.reload.trySend(listOf(source)).isSuccess) results.remove(source.session.owner.serverId)
             pinFor = null
         }
     }
@@ -294,9 +332,9 @@ internal fun CombinedLibrary(
                 val viewer = libraryJson.parseToJsonElement(session.combinedRequest("GET", "/api/me")).jsonObject
                 check(viewer["profile"]?.jsonPrimitive?.contentOrNull == session.owner.profileId)
                 check(viewer["profileKids"]?.jsonPrimitive?.booleanOrNull != true)
-                check(viewer["locked"]?.jsonPrimitive?.booleanOrNull == false || choice.card.source.session in unlocked)
-                val revision = batchGeneration
-                check(snapshot().assemble(action).action == action && revision == batchGeneration)
+                check(viewer["locked"]?.jsonPrimitive?.booleanOrNull == false || choice.card.source.session in state.unlocked)
+                val revision = state.batchGeneration
+                check(snapshot().assemble(action).action == action && revision == state.batchGeneration)
             },
         ) { saved ->
             val id = choice.reference.owner.serverId

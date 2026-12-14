@@ -423,7 +423,18 @@ export function createPlayer(root) {
     S.lastSave = Date.now();
     const d = total();
     if (!S.item || S.loadedOwner !== S.owner || S.channel || !d || (pos() < 1 && !final)) return; // channel viewing is not watch history
-    S.owner.session.api(`/api/media/${S.owner.id}/progress`, { method: "PUT", body: { pos: Math.min(pos(), d), duration: d }, keepalive: true }).catch(() => {});
+    const { session, id } = S.owner;
+    const write = session.api(`/api/media/${id}/progress`, {
+      method: "PUT", body: { pos: Math.min(pos(), d), duration: d }, keepalive: true,
+    }).then(() => {
+      if (final && session.isCurrent()) window.dispatchEvent(new Event("nerdflix:progress-saved"));
+    }).catch(() => {});
+    if (final) {
+      globalThis.nerdflixProgressPending = write;
+      void write.finally(() => {
+        if (globalThis.nerdflixProgressPending === write) delete globalThis.nerdflixProgressPending;
+      });
+    }
   }
 
   // ---- video events -----------------------------------------------------------------------

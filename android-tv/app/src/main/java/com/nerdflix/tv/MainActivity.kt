@@ -67,7 +67,9 @@ class MainActivity : ComponentActivity() {
 private class LocalSelection(val address: String, val device: String, val hostId: String)
 private class ReaderSelection(val kind: String, val id: String, val owner: Api.PlaybackOwner)
 private class PodcastSelection(val id: Int, val episode: Int?, val owner: Api.PlaybackOwner)
-private class CombinedSelection(val sources: List<CombinedSource>, val primaryGrant: CombinedPinGrant?)
+private class CombinedSelection(val sources: List<CombinedSource>, primaryGrant: CombinedPinGrant?) {
+    val state = CombinedBrowseState(primaryGrant)
+}
 private class CombinedEntryPin(val label: String, val session: SourceConnection, val onVerified: (CombinedPinGrant) -> Unit)
 
 @Composable
@@ -461,7 +463,7 @@ private fun Root(localSelection: LocalSelection?, selectionHandled: () -> Unit) 
         combined != null -> {
             val selection = combined!!
             BackHandler { combined = null }
-            CombinedLibrary(selection.sources, selection.primaryGrant, ::playCombined)
+            CombinedLibrary(selection.sources, selection.state, ::playCombined)
         }
         picking -> { BackHandler { picking = false }
             ProfileScreen(
@@ -518,7 +520,18 @@ private fun Root(localSelection: LocalSelection?, selectionHandled: () -> Unit) 
             } } }
         }
     }
-    if (item != null) androidx.compose.runtime.key(item.source?.owner ?: item.id) { PlayerScreen(item, onExit = ::stopPlayback, onZap = { d -> zap(item, d) }, chans = channelsFor(item), onNumber = { t -> tuneNumber(item, t) }, onPick = { continueLive(item, it) }, pool = zapPool(item), favs = favouritesFor(item), zapMode = zapMode, onFav = { togglePlayerFavourite(item) }, onZapMode = { cycleZap(item) }, onNext = { playing = it }, hidden = mini, onMini = { mini = true }, queueNext = { cur -> queue.indexOfFirst { it.id == cur.id && it.source?.owner == cur.source?.owner }.let { if (it >= 0) queue.getOrNull(it + 1) else null } }) }
+    if (item != null) androidx.compose.runtime.key(item.source?.owner ?: item.id) {
+        val controller = combined
+        val owner = item.source?.owner
+        val refreshSource = controller?.sources?.firstOrNull {
+            owner != null && it.session.owner.serverId == owner.serverId && it.session.owner.profileId == owner.profileId
+        }
+        PlayerScreen(item, onExit = ::stopPlayback, onZap = { d -> zap(item, d) }, chans = channelsFor(item), onNumber = { t -> tuneNumber(item, t) }, onPick = { continueLive(item, it) }, pool = zapPool(item), favs = favouritesFor(item), zapMode = zapMode, onFav = { togglePlayerFavourite(item) }, onZapMode = { cycleZap(item) }, onNext = { playing = it }, hidden = mini, onMini = { mini = true }, queueNext = { cur -> queue.indexOfFirst { it.id == cur.id && it.source?.owner == cur.source?.owner }.let { if (it >= 0) queue.getOrNull(it + 1) else null } }, onProgressSettled = {
+            if (controller != null && refreshSource != null) scope.launch {
+                if (combined === controller) controller.state.reload.trySend(listOf(refreshSource))
+            }
+        })
+    }
     combinedPin?.let { request ->
         CombinedPinDialog(request.label, request.session, onCancel = { combinedPin = null }) { grant ->
             if (combinedPin === request) {

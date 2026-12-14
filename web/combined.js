@@ -51,7 +51,7 @@ function fallbackBatch(request) {
       const reference = { owner, kind: item.kind, id: item.id }, own = refKey(reference);
       if (seen.has(own)) continue;
       seen.add(own);
-      if (section === "resume" && item.progress && (item.progress.watched || !item.progress.resumable)) continue;
+      if (section === "resume" && item.progress?.watched) continue;
       visible.add(own);
       const key = groupKey(reference, item);
       if (!groups.has(key)) groups.set(key, { key, variants: [], selected: request.selections[key] || reference });
@@ -81,7 +81,10 @@ export function combinedView(root, sources, controls, { batch, engine, state = {
   const content = el("div", "nf-content");
   const notice = el("p", "nf-notice");
   notice.setAttribute("role", "status");
-  const entries = new Map(), pending = new Set();
+  const entries = state.entries ??= new Map();
+  const pending = new Set(), invalidated = new Set();
+  let invalidationTimer, restorePage = state.pageOffset;
+  const railOffsets = state.railOffsets ??= new Map();
   const selections = state.selections ??= Object.create(null);
   let mode = state.mode || "home", query = state.query || "", timer, disposed = false, generation = 0;
   input.value = query;
@@ -94,7 +97,9 @@ export function combinedView(root, sources, controls, { batch, engine, state = {
     for (const entry of entries.values()) entry.load?.abort();
     entries.clear();
     content.replaceChildren();
-    refresh();
+    railOffsets.clear();
+    restorePage = null;
+    loadSources(sources);
   }
   for (const [id, title] of [["home","Home"], ["resume","Continue watching"], ["watchlist","Watchlist"]]) {
     const tab = button(title, () => switchTo(id));
@@ -107,7 +112,7 @@ export function combinedView(root, sources, controls, { batch, engine, state = {
   };
   input.oninput = () => { clearTimeout(timer); timer = setTimeout(search, 350); };
   input.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); search(); } };
-  top.append(el("h1", "", "All libraries"), input, button("Refresh", () => refresh()));
+  top.append(el("h1", "", "All libraries"), input, button("Refresh", () => loadSources(sources)));
   root.replaceChildren(top, tabs, controls, status, notice, content);
 
   function snapshot(current) {
@@ -150,6 +155,7 @@ export function combinedView(root, sources, controls, { batch, engine, state = {
 
   function card(group, variants) {
     const wrap = el("article", "nf-title");
+    wrap.dataset.group = group.key;
     const open = button("", () => act("open"));
     open.className = "nf-open";
     const picker = el("select");
@@ -181,7 +187,12 @@ export function combinedView(root, sources, controls, { batch, engine, state = {
           }
         }
         const target = item.type === "show" ? { key: item.key } : { id: item.id };
-        const result = await source.call({ op, ...target, saved, ownerProfile: reference.owner.profileId });
+        const returning = op === "open" ? { id: source.id, session: source.session } : null;
+        if (returning) state.returnSource = returning;
+        const result = await source.call({ op, ...target, saved, ownerProfile: reference.owner.profileId }).catch(error => ({
+          error: error.message,
+        }));
+        if (result.error && state.returnSource === returning) delete state.returnSource;
         if (!currentOwner()) return;
         if (result.error) throw Error(result.error);
         if (op === "save") {
@@ -194,8 +205,7 @@ export function combinedView(root, sources, controls, { batch, engine, state = {
             latest.data.saved = latest.data.saved.filter(i => i.type !== item.type || i.id !== item.id);
           }
           notice.textContent = (saved ? "Added to " : "Removed from ") + source.label + " watchlist.";
-        } else {
-          state.returnSource = source.id;
+          if (latest.load && !latest.done) invalidate(source);
         }
       } catch (error) {
         if (currentOwner()) notice.textContent = source.label + " · " + error.message;
@@ -260,7 +270,7 @@ export function combinedView(root, sources, controls, { batch, engine, state = {
       const label = el("span", "", source.label + " · " + (entry?.error || entry?.profile || (entry?.data ? "Online" : "Loading…")));
       label.title = source.origin;
       chip.append(label);
-      if (entry?.error) chip.append(button("Retry", () => refresh(source)));
+      if (entry?.error) chip.append(button("Retry", () => loadSources([source])));
       if (source.remove) chip.append(button("Disconnect", () => {
         source.remove();
         reconcile();
@@ -272,7 +282,11 @@ export function combinedView(root, sources, controls, { batch, engine, state = {
     if (disposed || current !== generation) return;
     root.dataset.libraryEngine = used;
     const next = document.createDocumentFragment();
-    const offsets = new Map([...content.querySelectorAll(".nf-grid")].map(grid => [grid.dataset.section, grid.scrollLeft]));
+    saveRailOffsets();
+    const focused = document.activeElement;
+    const focusedCard = focused?.closest(".nf-title");
+    const focusSection = focusedCard?.closest(".nf-grid")?.dataset.section;
+    const focusControl = focused?.matches("select") ? "select" : focused?.matches(".nf-open") ? ".nf-open" : "button[aria-pressed]";
     const rails = [];
     for (const row of result.rows || []) {
       const groups = row.groups.flatMap(group => {
@@ -297,7 +311,26 @@ export function combinedView(root, sources, controls, { batch, engine, state = {
           sources.length ? "No libraries available. Check the sources above." : "Choose a library to begin."));
     }
     content.replaceChildren(next);
-    for (const grid of rails) grid.scrollLeft = offsets.get(grid.dataset.section) || 0;
+    for (const grid of rails) {
+      grid.scrollLeft = railOffsets.get(grid.dataset.section) || 0;
+      if (focusSection === grid.dataset.section && focusedCard) {
+        const match = [...grid.children].find(card => card.dataset.group === focusedCard.dataset.group);
+        match?.querySelector(focusControl)?.focus({ preventScroll: true });
+      }
+    }
+    if (restorePage != null && request.sources.length) {
+      const offset = restorePage;
+      requestAnimationFrame(() => {
+        if (root.isConnected && !disposed && current === generation) {
+          window.scrollTo(0, offset);
+          restorePage = null;
+        }
+      });
+    }
+  }
+
+  function saveRailOffsets() {
+    for (const grid of content.querySelectorAll(".nf-grid")) railOffsets.set(grid.dataset.section, grid.scrollLeft);
   }
 
   function reconcile() {
@@ -308,9 +341,26 @@ export function combinedView(root, sources, controls, { batch, engine, state = {
     render();
   }
 
-  function refresh(only) {
+  function invalidate(source) {
+    if (disposed || !sources.includes(source)) return;
+    invalidated.add(source);
+    if (!invalidationTimer) invalidationTimer = setTimeout(() => {
+      invalidationTimer = null;
+      const selection = [...invalidated];
+      invalidated.clear();
+      loadSources(selection);
+    }, 120);
+  }
+
+  function returnedSource() {
+    const owner = state.returnSource;
+    delete state.returnSource;
+    return owner && sources.find(s => s.id === owner.id && s.session === owner.session);
+  }
+
+  function loadSources(selection) {
     if (disposed) return;
-    for (const source of only ? [only] : sources) {
+    for (const source of selection) {
       if (!sources.includes(source)) continue;
       const previous = entries.get(source.id);
       previous?.load?.abort();
@@ -348,19 +398,25 @@ export function combinedView(root, sources, controls, { batch, engine, state = {
     }
     reconcile();
   }
-  refresh();
+  const returning = returnedSource();
+  loadSources(sources.filter(source => {
+    const entry = entries.get(source.id);
+    return source === returning || entry?.source !== source || !entry.done || entry.load?.signal.aborted;
+  }));
   return {
-    refresh, reconcile,
+    refresh(only) { loadSources(only ? [only] : sources); },
+    reconcile, invalidate,
     refreshReturned() {
-      const source = sources.find(s => s.id === state.returnSource);
-      delete state.returnSource;
-      if (source) refresh(source);
+      const source = returnedSource();
+      if (source) invalidate(source);
     },
     dispose() {
       disposed = true;
       clearTimeout(timer);
-      for (const entry of entries.values()) entry.load?.abort();
-      entries.clear();
+      clearTimeout(invalidationTimer);
+      saveRailOffsets();
+      if (root.isConnected) state.pageOffset = window.scrollY;
+      for (const entry of entries.values()) if (!entry.done) entry.load?.abort();
     },
   };
 }

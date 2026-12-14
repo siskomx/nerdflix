@@ -56,6 +56,7 @@ export default function librarySession() {
       const { op, id, key, query, saved } = command;
       let data;
       if (op === "home") {
+        await globalThis.nerdflixProgressPending;
         const h = await read("/api/home");
         data = { resume: items(h.continueWatching), recent: items(h.recentlyAdded),
           movies: items(h.movies), shows: shows(h.shows) };

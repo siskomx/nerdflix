@@ -5,11 +5,12 @@ import java.net.HttpURLConnection
 import java.net.Proxy
 import java.net.URI
 import java.util.Locale
+import java.util.UUID
 
 data class MediaOwner(val serverId: String, val profileId: String, val mediaKind: String, val mediaId: String)
 
 class SourceConnection(val owner: MediaOwner, val origin: String, private val credential: String) {
-    internal val libraryOwner by lazy { owner.libraryOwner() }
+    internal val sessionGeneration by lazy { UUID.randomUUID().toString() }
     internal fun matchesCredential(value: String) = credential == value
     fun forMedia(kind: String, id: String) = SourceConnection(owner.copy(mediaKind = kind, mediaId = id), origin, credential)
     internal fun authorizationHeader(): String? = credential.takeIf(String::isNotBlank)?.let { "Bearer $it" }

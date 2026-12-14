@@ -30,6 +30,7 @@ import java.io.IOException
 import java.net.URLEncoder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import org.json.JSONArray
@@ -100,9 +101,15 @@ private suspend fun fetchPhoneTitles(session: SourceConnection, tab: PhoneTab, q
     }
 }
 
+internal class PhoneLibraryReturn(
+    val reopen: () -> Unit,
+    val invalidate: () -> Unit,
+    val close: () -> Unit,
+)
+
 internal fun MainActivity.showPhoneLibraries(
     sources: List<CombinedSource>,
-    open: (CombinedSource, PhoneTitle) -> Unit,
+    open: (CombinedSource, PhoneTitle, PhoneLibraryReturn) -> Unit,
 ) {
     val contents = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
@@ -122,11 +129,12 @@ internal fun MainActivity.showPhoneLibraries(
     contents.addView(notice)
     contents.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
     val dialog = AlertDialog.Builder(this).setTitle("All libraries").setView(contents)
-        .setNegativeButton("Close", null).create()
+        .setNegativeButton("Close", null).setNeutralButton("Refresh", null).create()
     val results = linkedMapOf<String, CombinedResult<PhoneResults>>()
     val slots = Semaphore(3)
-    var requests: Job? = null
-    val retries = mutableListOf<Job>()
+    val loads = mutableMapOf<String, Job>()
+    val refreshes = mutableMapOf<String, Job>()
+    var closed = false
     var rendering: Job? = null
     val pending = mutableMapOf<LibraryRef, Job>()
     var view: LibraryView<PhoneTitle>? = null
@@ -135,6 +143,7 @@ internal fun MainActivity.showPhoneLibraries(
     var revision = 0L
     var generation = 0L
     lateinit var retry: (CombinedSource) -> Unit
+    lateinit var refreshOwner: (CombinedSource) -> Unit
 
     fun mainSection() = when (tab) {
         PhoneTab.Home -> "recent"
@@ -183,7 +192,6 @@ internal fun MainActivity.showPhoneLibraries(
                     ))
                 }
                 notice.text = if (action.saved) "Added to ${source.label} Watchlist." else "Removed from ${source.label} Watchlist."
-                assemble()
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -191,6 +199,7 @@ internal fun MainActivity.showPhoneLibraries(
             } finally {
                 pending.remove(owner)
                 button.isEnabled = true
+                if (dialog.isShowing && revision == expected) assemble()
             }
         }
     }
@@ -212,9 +221,22 @@ internal fun MainActivity.showPhoneLibraries(
                     items.addView(Button(this).apply {
                         text = listOfNotNull(source.label, item.resolution).joinToString(" · ")
                         setOnClickListener {
-                            if (ownsCombinedSession(source)) {
-                                dialog.dismiss()
-                                open(source, item)
+                            val current = results[choice.reference.owner.serverId]?.data
+                            val row = if (section == "resume") current?.continuing else current?.recent
+                            if (ownsCombinedSession(source) && row.orEmpty().any { it.id == item.id && it.kind == item.kind }) {
+                                dialog.hide()
+                                val returning = PhoneLibraryReturn(
+                                    reopen = {
+                                        if (!closed && ownsCombinedSession(source)) {
+                                            dialog.show()
+                                            assemble()
+                                            refreshOwner(source)
+                                        } else dialog.dismiss()
+                                    },
+                                    invalidate = { if (!closed && dialog.isShowing) refreshOwner(source) },
+                                    close = { if (!closed) dialog.dismiss() },
+                                )
+                                open(source, item, returning)
                             }
                         }
                     })
@@ -263,29 +285,39 @@ internal fun MainActivity.showPhoneLibraries(
         }
     }
 
-    fun load(selected: List<CombinedSource>): Job {
-        val generation = revision
+    fun load(source: CombinedSource) {
+        val expected = revision
+        val id = source.session.owner.serverId
         val mode = tab
         val term = filter
-        return lifecycleScope.launch {
-            combinedSources(selected, slots) { fetchPhoneTitles(it, mode, term) }.collect { result ->
-                if (dialog.isShowing && generation == revision && ownsCombinedSession(result.source)) {
-                    results[result.source.session.owner.serverId] = result
-                    assemble()
+        loads[id]?.cancel()
+        loads[id] = lifecycleScope.launch {
+            combinedSources(listOf(source), slots) { fetchPhoneTitles(it, mode, term) }.collect { result ->
+                if (!closed && expected == revision && ownsCombinedSession(result.source)) {
+                    results[id] = result
+                    if (dialog.isShowing) assemble()
                 }
             }
+        }
+    }
+    refreshOwner = { source ->
+        val id = source.session.owner.serverId
+        if (refreshes[id]?.isActive != true) refreshes[id] = lifecycleScope.launch {
+            delay(120)
+            if (!closed && dialog.isShowing && ownsCombinedSession(source)) load(source)
         }
     }
     retry = { source ->
         results.remove(source.session.owner.serverId)
         assemble()
-        retries.add(load(listOf(source)))
+        load(source)
     }
     fun refresh(mode: PhoneTab, term: String = "") {
         revision++
-        requests?.cancel()
-        retries.forEach { it.cancel() }
-        retries.clear()
+        loads.values.forEach { it.cancel() }
+        loads.clear()
+        refreshes.values.forEach { it.cancel() }
+        refreshes.clear()
         tab = mode
         filter = term
         results.clear()
@@ -293,7 +325,7 @@ internal fun MainActivity.showPhoneLibraries(
         notice.text = ""
         render()
         assemble()
-        requests = load(sources)
+        sources.forEach(::load)
     }
     fun search() {
         val text = libraryQuery(query.text.toString())
@@ -310,12 +342,14 @@ internal fun MainActivity.showPhoneLibraries(
         (action == EditorInfo.IME_ACTION_SEARCH).also { if (it) search() }
     }
     dialog.setOnDismissListener {
-        requests?.cancel()
-        retries.forEach { it.cancel() }
+        closed = true
+        loads.values.forEach { it.cancel() }
+        refreshes.values.forEach { it.cancel() }
         rendering?.cancel()
         pending.values.toList().forEach { it.cancel() }
     }
     dialog.show()
+    dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { sources.forEach(refreshOwner) }
     dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
     refresh(PhoneTab.Home)
 }

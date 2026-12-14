@@ -7,12 +7,14 @@ import { browserBatch } from "./library-engine.js";
 // Each origin stays signed in independently. Only a tab opened by this page
 // and explicitly approved by the user can return data over its private port.
 const links = new Map();
-let incoming, active, pending, nextSource = 0;
+let incoming, incomingCleanup, active, pending, nextSource = 0;
 let localSource;
 let viewState = {};
 function disconnectAll() {
   pending?.channel?.close();
   pending = null;
+  incomingCleanup?.();
+  incomingCleanup = null;
   incoming?.postMessage({ disconnect: true });
   incoming?.close();
   incoming = null;
@@ -81,6 +83,8 @@ function connectTab(tab, origin, port) {
     if (data?.disconnect) {
       link.remove();
       active?.view.reconcile();
+    } else if (data?.progress) {
+      active?.view.invalidate(link);
     } else {
       callbacks.get(data?.id)?.(data.result);
     }
@@ -108,7 +112,13 @@ export async function allLibraries(session, setLeave) {
   const tip = h("span", { class: "nf-tip" }, "Add a trusted server and keep its signed-in tab open.");
   const form = h("form", { class: "nf-controls" }, address, h("button", { type: "submit" }, "Add server"), tip);
   const view = combinedView(root, sources, form, { batch: browserBatch, engine: "wasm", state: viewState });
+  const onFocus = () => view.refreshReturned();
+  const onProgress = () => { if (session.isCurrent()) view.invalidate(localSource); };
+  window.addEventListener("focus", onFocus);
+  window.addEventListener("nerdflix:progress-saved", onProgress);
   function stop() {
+    window.removeEventListener("focus", onFocus);
+    window.removeEventListener("nerdflix:progress-saved", onProgress);
     pending?.channel?.close();
     pending = null;
     active = null;
@@ -177,10 +187,20 @@ export function approveLibrary(session, setLeave) {
       const run = localRequest();
       incoming = port;
       const requests = new Map();
-      const close = () => {
+      const onProgress = () => { if (session.isCurrent()) port.postMessage({ progress: true }); };
+      window.addEventListener("nerdflix:progress-saved", onProgress);
+      function cleanup() {
+        window.removeEventListener("nerdflix:progress-saved", onProgress);
         for (const controller of requests.values()) controller.abort();
         requests.clear();
-        if (incoming === port) incoming = null;
+      }
+      incomingCleanup = cleanup;
+      const close = () => {
+        cleanup();
+        if (incoming === port) {
+          incoming = null;
+          incomingCleanup = null;
+        }
         port.postMessage({ disconnect: true });
         port.close();
         box.replaceChildren(h("p", null, "Disconnected."));

@@ -193,9 +193,8 @@ fn section_row(section: Section, request: &Request, visible: &mut HashSet<Refere
             if !seen.insert(reference.clone()) {
                 continue;
             }
-            if section == Section::Resume
-                && item.progress.is_some_and(|p| p.watched || !p.resumable)
-            {
+            // The server also includes next-up and short starts in this row.
+            if section == Section::Resume && item.progress.is_some_and(|p| p.watched) {
                 continue;
             }
             let key = grouping_key(&reference, item);

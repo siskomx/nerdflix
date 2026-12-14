@@ -16,7 +16,10 @@ async function update() {
   if (root.hidden) toggle.hidden = !(await available()).length;
 }
 update().catch(() => {});
-window.addEventListener("focus", () => update().catch(() => {}));
+window.addEventListener("focus", () => {
+  if (root.hidden) update().catch(() => {});
+  else view?.refreshReturned();
+});
 toggle.onclick = async () => {
   if (!root.hidden) {
     view.dispose();

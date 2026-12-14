@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
+const progressOnly = process.argv.includes("--progress-only");
 const { chromium } = createRequire(import.meta.url)("playwright-core");
 const errors = [], writes = [], opened = [], progressWrites = [];
 async function fixture(name) {
@@ -19,6 +20,7 @@ async function fixture(name) {
       if (path === "/api/media/7") opened.push(name);
       if (path === "/api/media/7/progress" || path === "/api/media/7/watched") progressWrites.push(name);
       if (req.headers.authorization && req.headers.authorization !== "Bearer " + name) errors.push(name);
+      if (path === "/api/home") host.homeReads++;
       const routes = {
         "/api/me": { kind: "device", profile: 1, profileKids: false, locked: false, profileName: name },
         "/api/health": { ok: true },
@@ -41,6 +43,7 @@ async function fixture(name) {
     } catch { res.writeHead(404).end(); }
   }).listen(0, "127.0.0.1");
   await once(host, "listening");
+  host.homeReads = 0;
   host.item = item;
   host.origin = "http://127.0.0.1:" + host.address().port;
   return host;
@@ -96,8 +99,35 @@ try {
   await resume.locator("select").selectOption("1");
   await resume.getByText("7 min in", { exact: true }).waitFor();
   b.item.progress.pos = 90;
-  await page.getByText("Refresh", { exact: true }).evaluate(button => button.click());
+  const alphaReads = a.homeReads, betaReads = b.homeReads;
+  if (progressOnly && !executable) {
+    const golden = JSON.parse(await readFile(new URL("../../test-fixtures/hybrid/library-batch.json", import.meta.url)));
+    const result = await page.evaluate(async input => {
+      const { browserBatch } = await import("/library-engine.js");
+      return browserBatch(input);
+    }, golden.request);
+    assert.deepEqual(result.action, golden.request.action);
+    const recent = result.rows.find(row => row.section === "recent");
+    assert.deepEqual(recent.groups.map(group => group.variants.map(v => v.reference.owner.serverId)), golden.expected.recentOwners);
+    const peer = browser.contexts()[0].pages().find(p => p.url().startsWith(b.origin + "/"));
+    assert.ok(peer, "approved library tab");
+    await peer.evaluate(() => {
+      dispatchEvent(new Event("nerdflix:progress-saved"));
+      dispatchEvent(new Event("nerdflix:progress-saved"));
+    });
+  } else if (progressOnly) {
+    await resume.locator(".nf-open").evaluate(button => button.click());
+    for (let n = 0; !opened.length && n < 30; n++) await delay(100);
+    assert.deepEqual(opened, ["Beta"]);
+    await page.evaluate(() => dispatchEvent(new Event("focus")));
+  } else {
+    await page.getByText("Refresh", { exact: true }).evaluate(button => button.click());
+  }
   await resume.getByText("1 min in", { exact: true }).waitFor();
+  if (progressOnly) {
+    assert.equal(a.homeReads, alphaReads);
+    assert.equal(b.homeReads, betaReads + 1);
+  }
   b.item.progress = { pos: 1200, duration: 1200, watched: true, resumable: false };
   await page.getByText("Refresh", { exact: true }).evaluate(button => button.click());
   await resume.locator('select option[value=""]').waitFor({ state: "attached" });
@@ -106,6 +136,9 @@ try {
   await resume.getByText("3 min in", { exact: true }).waitFor();
   assert.deepEqual(progressWrites, []);
   assert.deepEqual(writes, []);
+  if (progressOnly) {
+    console.log("Progress refresh passed with " + engine + ".");
+  } else {
   b.offline = true;
   await page.locator(".nf-top input").evaluate(input => {
     input.value = "clip"; input.dispatchEvent(new KeyboardEvent("keydown", {key:"Enter"}));
@@ -133,6 +166,7 @@ try {
   }
   assert.deepEqual(errors, []);
   console.log(executable ? "Windows" : "Web", "passed with " + engine + ": duplicate IDs, partial outage, progress refresh, isolated watchlist and title routing.");
+  }
 } catch (err) {
   console.error(browser?.contexts().flatMap(c => c.pages().map(p => p.url())),
     (await page?.locator("#combined, #view").first().textContent({timeout:1000}).catch(() => ""))?.trim().slice(0,400));

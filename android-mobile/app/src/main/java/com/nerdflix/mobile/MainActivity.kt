@@ -69,6 +69,14 @@ class MainActivity : ComponentActivity() {
     private var browserWeb: WebView? = null
     private var rootView: FrameLayout? = null
     private var rememberingLibrary: Job? = null
+    private data class CombinedPage(
+        val source: CombinedSource,
+        val title: PhoneTitle,
+        val returning: PhoneLibraryReturn,
+        var allowReturn: Boolean = true,
+    )
+
+    private var combinedPage: CombinedPage? = null
     private val backCallback = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
             val overlay = browserWeb
@@ -82,6 +90,7 @@ class MainActivity : ComponentActivity() {
                     addressForm = null
                     updateBackCallback()
                 }
+                main != null && returnFromCombined(main) -> Unit
                 main?.canGoBack() == true -> main.goBack()
                 else -> {
                     isEnabled = false
@@ -209,7 +218,12 @@ class MainActivity : ComponentActivity() {
                 }
                 .setPositiveButton("Browse") { _, _ ->
                     val chosen = sources.filterIndexed { index, _ -> selected[index] }
-                    if (chosen.isNotEmpty()) showPhoneLibraries(chosen, ::openCombinedTitle)
+                    if (chosen.isNotEmpty()) {
+                        combinedPage?.returning?.close()
+                        combinedPage = null
+                        updateBackCallback()
+                        showPhoneLibraries(chosen, ::openCombinedTitle)
+                    }
                 }
                 .setNegativeButton("Cancel", null).show()
         }
@@ -221,31 +235,68 @@ class MainActivity : ComponentActivity() {
                 server.profiles.any { it.id == source.session.owner.profileId && source.session.matchesCredential(it.credential) }
         } == true
 
-    private fun openCombinedTitle(source: CombinedSource, title: PhoneTitle) {
+    private fun openCombinedTitle(source: CombinedSource, title: PhoneTitle, returning: PhoneLibraryReturn) {
         val currentPage = web
         lifecycleScope.launch {
             val available = try { source.session.isPairedAdult() } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) { false }
-            if (web !== currentPage) return@launch
-            val sources = registry ?: return@launch
-            val server = sources.list().firstOrNull { it.id == source.session.owner.serverId && it.origin == source.session.origin }
-            val verified = server?.profiles?.any { it.id == source.session.owner.profileId && source.session.matchesCredential(it.credential) } == true
-            if (!available || !verified) {
+            if (web !== currentPage) {
+                returning.close()
+                return@launch
+            }
+            val sources = registry
+            val server = sources?.list()?.firstOrNull { it.id == source.session.owner.serverId && it.origin == source.session.origin }
+            if (!available || server == null || !ownsCombinedSession(source)) {
+                returning.reopen()
                 Toast.makeText(this@MainActivity, "Open this library and verify its paired profile before trying again.", Toast.LENGTH_LONG).show()
                 return@launch
             }
-            sources.choose(server.id)
-            openWeb(server.origin, source to title)
+            checkNotNull(sources).choose(server.id)
+            openWeb(server.origin, CombinedPage(source, title, returning))
         }
     }
 
-    private fun navigateCombinedTitle(page: WebView, source: CombinedSource, title: PhoneTitle) {
+    private fun returnFromCombined(page: WebView): Boolean {
+        val current = combinedPage?.takeIf { it.allowReturn && it.source.session.origin == displayedOrigin } ?: return false
+        current.allowReturn = false
+        if (!ownsCombinedSession(current.source)) {
+            current.returning.close()
+            combinedPage = null
+            return false
+        }
         lifecycleScope.launch {
+            val origin = current.source.session.origin
+            val token = browserCredential(page, origin)?.opt("token") as? String
+            if (page !== web || combinedPage !== current || token == null || !current.source.session.matchesCredential(token) ||
+                !ownsCombinedSession(current.source)) {
+                current.returning.close()
+                if (combinedPage === current) combinedPage = null
+            } else {
+                page.evaluateJavascript("""
+                    if (location.origin === ${JSONObject.quote(origin)}) {
+                      window.dispatchEvent(new CustomEvent("nerdflix:close-player", {
+                        cancelable: true, detail: { mediaId: "${current.title.id}" }
+                      }));
+                    }
+                """.trimIndent(), null)
+                current.returning.reopen()
+            }
+            updateBackCallback()
+        }
+        return true
+    }
+
+    private fun navigateCombinedTitle(page: WebView, request: CombinedPage) {
+        lifecycleScope.launch {
+            val (source, title, returning) = request
             val origin = source.session.origin
             val token = browserCredential(page, origin)?.opt("token") as? String
-            if (page !== web || displayedOrigin != origin) return@launch
-            if (token == null || !source.session.matchesCredential(token)) {
+            if (combinedPage !== request || page !== web || displayedOrigin != origin) return@launch
+            if (token == null || !source.session.matchesCredential(token) || !ownsCombinedSession(source)) {
+                combinedPage = null
+                returning.reopen()
+                updateBackCallback()
                 Toast.makeText(this@MainActivity, "Sign in to this library with the paired profile to open this title.", Toast.LENGTH_LONG).show()
                 return@launch
             }
@@ -445,6 +496,16 @@ class MainActivity : ComponentActivity() {
                     syncPlaybackService(true)
                 }
                 "paused" -> if (source === playingPage) syncPlaybackService(false)
+                "progress-saved" -> {
+                    val current = combinedPage
+                    if (source === web && current != null && origin == current.source.session.origin) lifecycleScope.launch {
+                        val token = browserCredential(source, origin)?.opt("token") as? String
+                        if (source === web && combinedPage === current && token != null &&
+                            current.source.session.matchesCredential(token) && ownsCombinedSession(current.source)) {
+                            current.returning.invalidate()
+                        }
+                    }
+                }
                 "browser" -> if (source === web) openBrowser()
                 "session-cleared" -> if (source === web && reset != null) {
                     reset?.remove()
@@ -468,18 +529,23 @@ class MainActivity : ComponentActivity() {
                 playing: on => NerdflixLibrary.postMessage(on ? "playing" : "paused"),
                 openBrowser: () => NerdflixLibrary.postMessage("browser")
               });
+              window.addEventListener("nerdflix:progress-saved", () => NerdflixLibrary.postMessage("progress-saved"));
             }
         """.trimIndent(), origins)
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun openWeb(url: String, requestedTitle: Pair<CombinedSource, PhoneTitle>? = null) {
+    private fun openWeb(url: String, requestedTitle: CombinedPage? = null) {
         rememberingLibrary?.cancel()
+        if (requestedTitle == null) combinedPage?.returning?.close()
+        combinedPage = requestedTitle
         var pendingTitle = requestedTitle
         val hybrid = registry != null
         if (registry?.needsBrowserReset(url) == true && (
                 !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) ||
                 !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT))) {
+            combinedPage = null
+            requestedTitle?.returning?.close()
             askAddress("Update Android System WebView before signing in to this library again.")
             return
         }
@@ -508,7 +574,7 @@ class MainActivity : ComponentActivity() {
                 retained.alpha = 1f
                 retained.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
                 showLibrary(root, retained, url)
-                requestedTitle?.let { navigateCombinedTitle(retained, it.first, it.second) }
+                requestedTitle?.let { navigateCombinedTitle(retained, it) }
                 return
             }
         }
@@ -571,7 +637,7 @@ class MainActivity : ComponentActivity() {
                         }
                     } else if (registry == null && u.startsWith(url)) learnAddresses(v)
                     if (hybrid) {
-                        pendingTitle?.let { navigateCombinedTitle(v, it.first, it.second); pendingTitle = null }
+                        pendingTitle?.let { navigateCombinedTitle(v, it); pendingTitle = null }
                         rememberingLibrary?.cancel()
                         rememberingLibrary = lifecycleScope.launch { rememberBrowserSession(v, url) }
                     }
@@ -706,6 +772,8 @@ class MainActivity : ComponentActivity() {
     }.start()
 
     override fun onDestroy() {
+        combinedPage?.returning?.close()
+        combinedPage = null
         if (registry != null) {
             closeBrowser()
             val pages = (listOfNotNull(web, playingPage) + retiringPages).distinct()
@@ -721,6 +789,6 @@ class MainActivity : ComponentActivity() {
 
     private fun updateBackCallback() {
         // At the root, leave Back to the platform so its normal task behavior still applies.
-        backCallback.isEnabled = fullscreen != null || browser != null || (addressForm != null && web != null) || web?.canGoBack() == true
+        backCallback.isEnabled = fullscreen != null || browser != null || (addressForm != null && web != null) || combinedPage?.allowReturn == true || web?.canGoBack() == true
     }
 }

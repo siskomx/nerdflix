@@ -1,6 +1,5 @@
 package com.nerdflix.host
 
-import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -85,6 +84,9 @@ internal object LibraryNative {
             false
         } catch (_: SecurityException) {
             false
+        }.also { native ->
+            java.util.logging.Logger.getLogger("NerdflixLibraries")
+                .info(if (native) "Combined libraries use native Rust" else "Combined libraries use Kotlin fallback")
         }
     }
 
@@ -173,7 +175,7 @@ private fun fallbackBatch(input: LibraryRequest): LibraryWireResult {
         for (source in input.sources) for (item in source.rows[section].orEmpty()) {
             val ref = LibraryRef(source.owner, item.kind, item.id)
             if (!seen.add(ref)) continue
-            if (section == "resume" && item.progress?.let { it.watched || !it.resumable } == true) continue
+            if (section == "resume" && item.progress?.watched == true) continue
             visible += ref
             groups.getOrPut(libraryKey(ref, item)) { mutableListOf() }
                 .add(LibraryWireVariant(ref, section == "saved" || item.watchlist, item.progress))
@@ -199,4 +201,5 @@ private fun libraryKey(ref: LibraryRef, item: LibraryItem): String {
     return JsonArray(parts).toString()
 }
 
-internal fun MediaOwner.libraryOwner() = LibraryOwner(serverId, profileId, UUID.randomUUID().toString())
+private val SourceConnection.libraryOwner: LibraryOwner
+    get() = LibraryOwner(owner.serverId, owner.profileId, sessionGeneration)
