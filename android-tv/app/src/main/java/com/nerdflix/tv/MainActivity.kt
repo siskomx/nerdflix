@@ -503,13 +503,22 @@ private fun Root(localSelection: LocalSelection?, look: TvLook, changeLook: (TvL
             )
         }
         else -> androidx.compose.foundation.layout.Column {
+            val bookmarks = remember(featureOwner) { TvBookmarks(ctx, featureOwner) }
+            val update = androidx.compose.runtime.key(featureOwner) {
+                val updateScope = rememberCoroutineScope()
+                remember { if (Updater.supported(ctx)) TvUpdate(ctx, featureOwner, updateScope) else null }
+            }
+            LaunchedEffect(bookmarks, tab) {
+                if (tab == "Browser" || tab == "Settings") bookmarks.refresh()
+            }
+            LaunchedEffect(update) { update?.check(manual = false) }
             if (!browserFs) { TopBar(tab, { tab = it }, { picking = true }, nowPlaying = item?.takeIf { mini && it.isAudioTrack }?.title, onNowPlaying = { mini = false })
             if (hostSettings != null) Pill("Libraries") { chooseServer() }
-            UpdateBanner() }
+            if (update != null && tab != "Settings") UpdateBanner(update) }
             androidx.compose.runtime.key(rev) { androidx.compose.animation.Crossfade(tab, animationSpec = androidx.compose.animation.core.tween(200), label = "tab") { tab -> when (tab) {
                 "Movies" -> MoviesTab({ movie = it }, playSingle)
                 "Web" -> WebCatalogue(featureOwner) { webTitle = it }
-                "Settings" -> ProfileSettings(featureOwner, look, changeLook, ::chooseServer)
+                "Settings" -> ProfileSettings(featureOwner, look, changeLook, ::chooseServer, bookmarks, update)
                 "Shows" -> ShowsTab { show = it }
                 "Music" -> MusicTab({ album = it }, ::startPlayback, { goTab(it) })
                 "Podcasts" -> PodcastsTab { pod = PodcastSelection(it, null, Api.mediaOwner("podcast", it.toString())) }
@@ -535,7 +544,7 @@ private fun Root(localSelection: LocalSelection?, look: TvLook, changeLook: (TvL
                 "Watchlist" -> WatchlistTab(playSingle)
                 "History" -> HistoryTab(playSingle)
                 "YouTube" -> YouTubeTab { u, t -> yt = u to t }
-                "Browser" -> BrowserTab({ u, r, t -> webv = Triple(u, r, t) }, { browserFs = it })
+                "Browser" -> BrowserTab(featureOwner, bookmarks, { u, r, t -> webv = Triple(u, r, t) }, { browserFs = it })
                 else -> HomeScreen(onPlay = playSingle, onShow = { show = it }, onExtra = { extra, owner ->
                     extra.destination?.let { id ->
                         val mediaOwner = owner.forMedia(extra.type, id.toString())

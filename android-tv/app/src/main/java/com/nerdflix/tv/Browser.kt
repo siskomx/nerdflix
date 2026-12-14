@@ -153,7 +153,12 @@ private val VIDEO_RESTORE_JS = """
 @OptIn(ExperimentalTvMaterial3Api::class)
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-fun BrowserTab(onPlayUrl: (url: String, referer: String, title: String) -> Unit = { _, _, _ -> }, onFullscreen: (Boolean) -> Unit = {}) {
+internal fun BrowserTab(
+    browserOwner: Api.PlaybackOwner,
+    bookmarks: TvBookmarks,
+    onPlayUrl: (url: String, referer: String, title: String) -> Unit,
+    onFullscreen: (Boolean) -> Unit,
+) {
     var web by remember { mutableStateOf<WebView?>(null) }
     var addr by remember { mutableStateOf(lastUrl) }
     var canBack by remember { mutableStateOf(false) }
@@ -176,51 +181,34 @@ fun BrowserTab(onPlayUrl: (url: String, referer: String, title: String) -> Unit 
     LaunchedEffect(pos, fs) { idle = false; delay(3000); idle = true }
     DisposableEffect(Unit) { onDispose { onFullscreen(false) } }
     val ctx = LocalContext.current
-    val prefs = remember { ctx.getSharedPreferences("browser", 0) }
-    // bookmarks live on this TV only: one "title<TAB>url" per line
-    var marks by remember { mutableStateOf(prefs.getString("marks", "")!!.lines().filter { '\t' in it }.map { it.substringBefore('\t') to it.substringAfter('\t') }) }
+    val marks = bookmarks.marks
     var panel by remember { mutableStateOf(false) }
     val found = remember { mutableStateListOf<SeenVideo>() }
     var vidPanel by remember { mutableStateOf(false) }
+    var download by remember { mutableStateOf<BrowserDownload?>(null) }
     var pageTitle by remember { mutableStateOf("") }
     val topFr = remember { androidx.compose.ui.focus.FocusRequester() }
     val vidFr = remember { androidx.compose.ui.focus.FocusRequester() }
     LaunchedEffect(panel, vidPanel) { if (panel || vidPanel) { delay(80); runCatching { (if (panel) topFr else vidFr).requestFocus() } } } // a side panel takes focus when it opens, else Down would steer the page cursor
     fun closePanel() { web?.requestFocus(); panel = false; vidPanel = false } // hand focus to the page first: a focused button that vanishes drops focus to the tab bar, which opens Home
-    val browserOwner = remember { Api.mediaOwner("browser", "") }
     val browserScope = rememberCoroutineScope()
-    var synced by remember { mutableStateOf(false) }
-    LaunchedEffect(browserOwner) {
-        try {
-            marks = Api.bookmarks(browserOwner).map { it.t to it.u }
-            synced = true
-        } catch (error: CancellationException) { throw error }
-        catch (_: Exception) {}
-        while (synced) {
+    LaunchedEffect(panel) { if (panel) bookmarks.refresh() }
+    LaunchedEffect(browserOwner, web, bookmarks.synchronized) {
+        val current = web ?: return@LaunchedEffect
+        while (bookmarks.synchronized) {
             val link = try { Api.suppliedUrl(browserOwner) }
             catch (error: CancellationException) { throw error }
             catch (_: Exception) { null }
-            link?.let { browserAddress(it)?.let { address -> web?.loadUrl(address) } }
+            link?.let { browserAddress(it)?.let(current::loadUrl) }
             delay(2500)
         }
     }
-    fun saveMarks(m: List<Pair<String, String>>) {
-        if (synced) {
-            browserScope.launch {
-                try {
-                    Api.saveBookmarks(browserOwner, m.map { (title, url) -> TvBookmark(title.take(200), url) })
-                    marks = m
-                } catch (error: CancellationException) { throw error }
-                catch (_: Exception) { android.widget.Toast.makeText(ctx, "Couldn't save bookmarks.", android.widget.Toast.LENGTH_SHORT).show() }
-            }
-        } else {
-            marks = m
-            prefs.edit().putString("marks", m.joinToString("\n") { "${it.first.replace('\t', ' ').replace('\n', ' ')}\t${it.second}" }).apply()
-        }
+    fun saveMarks(updated: List<TvBookmark>) {
+        browserScope.launch { bookmarks.replace(updated) }
     }
     LaunchedEffect(Unit) { Ads.load(ctx.filesDir); Ads.doh = runCatching { Api.dns() }.getOrDefault("").let { if (Regex("[0-9a-f]{6}").matches(it)) "https://dns.nextdns.io/$it" else it } }
-    BackHandler(enabled = panel || vidPanel) { closePanel() }
     BackHandler(enabled = canBack && !cursor) { web?.goBack() }
+    BackHandler(enabled = panel || vidPanel) { closePanel() }
     LaunchedEffect(web) { while (true) { delay(2000); web?.evaluateJavascript(VIDEO_COUNT_JS) { videos = it?.trim('"')?.toIntOrNull() ?: 0 } } }
     BackHandler(enabled = pageFs) { web?.evaluateJavascript(VIDEO_RESTORE_JS, null); pageFs = false; ifr = false }
     BackHandler(enabled = custom != null) { customCb?.onCustomViewHidden(); custom = null; customCb = null }
@@ -296,6 +284,13 @@ fun BrowserTab(onPlayUrl: (url: String, referer: String, title: String) -> Unit 
         }) {
         AndroidView(factory = { c -> WebView(c).apply {
             (ctx as? android.app.Activity)?.let { configureExternalBrowser(this, it) }
+            setDownloadListener { url, agent, disposition, mime, length ->
+                if (download == null) {
+                    panel = false
+                    vidPanel = false
+                    download = BrowserDownload(this, url.orEmpty(), agent, disposition, mime, length)
+                }
+            }
             settings.javaScriptEnabled = true; settings.domStorageEnabled = true; settings.mediaPlaybackRequiresUserGesture = false
             settings.setSupportZoom(true); settings.builtInZoomControls = true; settings.displayZoomControls = false
             settings.loadWithOverviewMode = true; settings.useWideViewPort = true
@@ -331,18 +326,40 @@ fun BrowserTab(onPlayUrl: (url: String, referer: String, title: String) -> Unit 
         custom?.let { v -> AndroidView(factory = { (v.parent as? ViewGroup)?.removeView(v); v }, modifier = Modifier.fillMaxSize()) }
         if (panel && !fs) Column(Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(340.dp).background(Color(0xEE111111)).padding(12.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Bookmarks", fontSize = 20.sp)
-            val here = web?.url ?: addr
-            if (marks.any { it.second == here }) Button(onClick = { saveMarks(marks.filter { it.second != here }); runCatching { topFr.requestFocus() } }, modifier = Modifier.fillMaxWidth().focusRequester(topFr)) { Text("★ Remove this page") }
-            else Button(onClick = { saveMarks(marks + ((web?.title?.takeIf { it.isNotBlank() } ?: here) to here)); runCatching { topFr.requestFocus() } }, modifier = Modifier.fillMaxWidth().focusRequester(topFr)) { Text("＋ Bookmark this page") }
+            val here = web?.url?.let { browserAddress(it) }
+            val savedHere = marks.any { it.u == here }
+            if (here != null && bookmarks.editable) {
+                Button(onClick = {
+                    val title = web?.title?.takeIf { it.isNotBlank() } ?: here
+                    saveMarks(if (savedHere) marks.filter { it.u != here } else marks + TvBookmark(title.take(200), here))
+                }, modifier = Modifier.fillMaxWidth().focusRequester(topFr)) {
+                    Text(if (savedHere) "★ Remove this page" else "＋ Bookmark this page")
+                }
+            } else {
+                Button(onClick = { browserScope.launch { bookmarks.refresh() } },
+                    modifier = Modifier.fillMaxWidth().focusRequester(topFr)) { Text("Reload bookmarks") }
+            }
+            if (bookmarks.message.isNotEmpty()) Text(bookmarks.message)
             if (marks.isEmpty()) Text("No bookmarks yet", color = Color.Gray)
-            for ((t, u) in marks) Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Button(onClick = { web?.loadUrl(u); closePanel() }, modifier = Modifier.weight(1f)) { Text(t, maxLines = 1) }
-                Button(onClick = { saveMarks(marks - (t to u)); runCatching { topFr.requestFocus() } }) { Text("✕") }
+            for (mark in marks) Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Button(onClick = { browserAddress(mark.u)?.let { web?.loadUrl(it) }; closePanel() }, modifier = Modifier.weight(1f)) {
+                    Text(mark.t.ifBlank { mark.u }, maxLines = 1)
+                }
+                if (bookmarks.editable) Button(onClick = { runCatching { topFr.requestFocus() }; saveMarks(marks - mark) },
+                    enabled = !bookmarks.busy) { Text("✕") }
             }
         }
         if (vidPanel && !fs) Column(Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(420.dp).background(Color(0xEE111111)).padding(12.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Detected videos", fontSize = 20.sp)
             for ((n, f) in found.withIndex()) Button(onClick = { closePanel(); goFull() }, modifier = Modifier.fillMaxWidth().then(if (n == 0) Modifier.focusRequester(vidFr) else Modifier)) { Text(pageTitle.ifBlank { "Video" } + "  ·  " + (MEDIA.find(f.url)?.groupValues?.get(1)?.uppercase() ?: ""), maxLines = 1) }
+        }
+        download?.let { request ->
+            key(request) {
+                BrowserDownloadDialog(request) {
+                    download = null
+                    web?.post { web?.requestFocus() }
+                }
+            }
         }
         if (videos > 0 && !fs && !panel && !vidPanel) Button(onClick = { goFull() }, modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp)) { Text("FULLSCREEN ⛶") } // as BrowseHere: a pill over the video, reached with Down from the toolbar
         if (fs && showCtl && custom == null && st[1] > 0) Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0xCC000000)).padding(horizontal = 40.dp, vertical = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
