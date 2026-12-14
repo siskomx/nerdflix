@@ -62,6 +62,7 @@ fun friendlyError(message: String?, code: String? = null): String {
     return when {
         server.isNotEmpty() -> server.replaceFirstChar { it.uppercase() } + "."
         m.startsWith("HTTP 404") -> "This is no longer on the server."
+        m.startsWith("HTTP 410") -> "This file is not available on the server."
         m.startsWith("HTTP 5") -> "The server could not start this. Try again in a moment."
         code?.contains("NETWORK") == true || m.contains("connect", true) || m.contains("timeout", true) || m.contains("resolve", true) -> "Cannot reach the server. Check the network."
         code?.contains("DECOD") == true || code?.contains("UNSUPPORTED") == true || code?.contains("PARSING") == true -> "This format isn't supported on this TV."
