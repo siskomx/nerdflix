@@ -83,22 +83,43 @@ pub(crate) fn allowed(method: &Method, route: Option<&str>) -> bool {
     if *method == Method::GET {
         return !matches!(
             family,
-            "devices" | "invites" | "storage" | "library" | "libraries" | "openapi" | "settings"
+            "devices"
+                | "invites"
+                | "storage"
+                | "library"
+                | "libraries"
+                | "openapi"
+                | "settings"
+                | "vpn"
         );
     }
-    matches!(
-        (*method == Method::POST, route),
-        (
-            true,
+    match *method {
+        Method::POST => matches!(
+            route,
             "/pair/start"
                 | "/pair/poll"
                 | "/media/{id}/playback"
-                | "/profile/pin/verify"
+                | "/media/{id}/watched"
+                | "/live/channels/{id}/playback"
                 | "/pin/verify"
-        )
-    ) || (*method == Method::PUT
-        && matches!(
+                | "/profile/pin/verify"
+                | "/profile/tv-open"
+        ),
+        Method::PUT => matches!(
             route,
-            "/media/{id}/progress" | "/books/{id}/progress" | "/comics/{id}/progress"
-        ))
+            "/media/{id}/progress"
+                | "/books/{id}/progress"
+                | "/comics/{id}/progress"
+                | "/profile/langs"
+                | "/profile/look"
+                | "/profile/bookmarks"
+                | "/tv/favs"
+                | "/watchlist/{id}"
+        ),
+        Method::DELETE => matches!(
+            route,
+            "/continue/{type}/{id}" | "/history" | "/history/{id}" | "/watchlist/{id}"
+        ),
+        _ => false,
+    }
 }

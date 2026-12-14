@@ -180,9 +180,14 @@ fn stream_url(row: &Value) -> ApiResult<Stream> {
 }
 
 pub async fn resolve(state: Shared, id: i64) -> ApiResult<Stream> {
+    resolve_channel(state, id, true).await
+}
+
+async fn resolve_channel(state: Shared, id: i64, include_hidden: bool) -> ApiResult<Stream> {
     let row=with_db(state.clone(),move|db,_|{
         rows(db,"SELECT c.ref,c.stream_url,c.grp,c.source_id,s.type,s.url,s.username,s.password,s.max_conn,
-            s.use_vpn,s.public_streams FROM live_channels c JOIN live_sources s ON s.id=c.source_id WHERE c.id=? AND s.enabled=1",[id])?
+            s.use_vpn,s.public_streams FROM live_channels c JOIN live_sources s ON s.id=c.source_id
+            WHERE c.id=?1 AND s.enabled=1 AND (?2 OR c.hidden=0)",params![id, include_hidden])?
             .pop().ok_or_else(ApiError::missing)
     }).await?;
     let mut stream = stream_url(&row)?;
@@ -204,9 +209,11 @@ async fn playback(
     State(state): State<Shared>,
     Extension(p): Extension<Principal>,
     Path(id): Path<i64>,
+    lan: Option<Extension<crate::host_listener::LanClient>>,
     body: Option<Json<Value>>,
 ) -> ApiResult<Response> {
-    let stream = resolve(state.clone(), id).await?;
+    let lan = lan.is_some();
+    let stream = resolve_channel(state.clone(), id, !lan).await?;
     let body = body.map_or(Value::Null, |Json(body)| body);
     if !state.capabilities.transcode && body["transport"] == "mpegts"
         && body["audio"].is_null() && body["sub"].is_null()
@@ -221,16 +228,21 @@ async fn playback(
             "mode":"direct","live":true,"url":format!("/api/stream/live/{id}/channel.ts?exp={exp}&sig={sig}")
         })).into_response());
     }
-    if let Some(replace) = body["replace"].as_str() {
+    if let Some(replace) = body["replace"].as_str().filter(|_| !lan) {
         state.playback.stop_user(replace, p.profile);
     }
     if body["direct"] == true
         && stream.plain
         && stream.proxy.is_none()
-        && (stream.radio || stream.public_streams && network::host_is_public(&stream.url))
+        && ((!lan && stream.radio) || stream.public_streams && network::host_is_public(&stream.url))
         && stream.url.query().is_none()
         && stream.url.fragment().is_none()
     {
+        if lan && stream.trusted.as_deref() == stream.url.host_str() {
+            network::client_for(&stream.url, None, Duration::from_secs(5))
+                .await
+                .map_err(|_| ApiError::forbidden("stream address is not public"))?;
+        }
         if body["preview"] != true {
             note_view(&state, p.profile, id).await;
         }
@@ -240,7 +252,7 @@ async fn playback(
         )
         .into_response());
     }
-    if !state.capabilities.transcode {
+    if lan || !state.capabilities.transcode {
         return Err(ApiError::forbidden("this host can play live TV only in a client with direct MPEG-TS support"));
     }
     let track = |key: &str| body[key].as_i64().filter(|index| (0..64).contains(index));
@@ -279,6 +291,7 @@ async fn transport_stream(
     State(state): State<Shared>,
     Path(id): Path<i64>,
     Query(ticket): Query<TransportTicket>,
+    lan: Option<Extension<crate::host_listener::LanClient>>,
     method: Method,
 ) -> ApiResult<Response> {
     if state.capabilities.transcode || !state.auth.verify_live_transport(id, ticket.exp, &ticket.sig) {
@@ -287,7 +300,7 @@ async fn transport_stream(
     if method != Method::GET {
         return Ok(StatusCode::METHOD_NOT_ALLOWED.into_response());
     }
-    let stream = resolve(state.clone(), id).await?;
+    let stream = resolve_channel(state.clone(), id, lan.is_none()).await?;
     let Some(tuner) = state.playback.reserve_tuner(stream.source, stream.max) else {
         return Ok((StatusCode::CONFLICT, Json(json!({"error":"all tuners busy"}))).into_response());
     };

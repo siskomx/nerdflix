@@ -7,7 +7,8 @@ use std::{
 use axum::{
     Extension, Json,
     extract::State,
-    http::Method,
+    http::{Method, header::CACHE_CONTROL},
+    response::IntoResponse,
     routing::{get, post, put},
 };
 use nerdflix_library_core::preferences::{
@@ -203,14 +204,16 @@ async fn send_to_tv(
 async fn take_tv_open(
     State(state): State<Shared>,
     Extension(p): Extension<Principal>,
-) -> ApiResult {
-    let url = state
-        .tv_open
-        .0
-        .lock()
-        .map_err(ApiError::internal)?
-        .remove(&p.profile)
+    method: Method,
+) -> ApiResult<impl IntoResponse> {
+    let mut pending = state.tv_open.0.lock().map_err(ApiError::internal)?;
+    let entry = if method == Method::HEAD {
+        pending.get(&p.profile).cloned()
+    } else {
+        pending.remove(&p.profile)
+    };
+    let url = entry
         .filter(|(at, _)| at.elapsed() < OPEN_TTL)
         .map(|(_, url)| url);
-    Ok(Json(json!({"url": url})))
+    Ok(([(CACHE_CONTROL, "private, no-store")], Json(json!({"url": url}))))
 }
