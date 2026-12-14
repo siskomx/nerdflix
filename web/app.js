@@ -2,15 +2,17 @@
 import { featured, homeItems, homeRows } from "./home.js";
 import { eqState, levelingOn, setEq, setLeveling } from "./audiofx.js";
 import { BANDS, PRESETS, simpleToBands } from "./eq.js";
-import { api, bus, getToken, setToken, getProfile, setProfile, img, fmtDur, fmtBytes, fmtClock, epLabel, langName } from "./api.js";
+import { api, bus, captureSession, getToken, setToken, getProfile, setProfile, img, fmtDur, fmtBytes, fmtClock, epLabel, langName } from "./api.js";
 import { h, icon, btn, toast, card, rail, dropdown, skeleton, empty, tintOf, coverflow } from "./ui.js";
 import * as offline from "./offline.js";
+import { attachLiveTransport, isLiveTransport, liveTransport } from "./live-ts.js";
+import { guideFavourites } from "./tv-favourites.js";
 import { createPlayer } from "./player.js";
 import { AVATARS, AVATAR_ART, defaultAvatar } from "./avatars.js";
 // Admin only: removes the file from disk (and its subtitles), then the library entry. `after` runs once it is gone.
-const deleteBtn = (d, after) => btn("Delete", "", async () => {
+const deleteBtn = (d, after, session = captureSession()) => btn("Delete", "", async () => {
   if (!confirm(`Delete “${d.title}” from disk? This cannot be undone.`)) return;
-  try { await api("/api/media/" + d.id, { method: "DELETE" }); toast("Deleted"); after(); } catch (e) { toast(e.message); }
+  try { await session.action("/api/media/" + d.id, { method: "DELETE" }); toast("Deleted"); if (session.isCurrent()) after(); } catch (e) { toast(e.message); }
 });
 const canManage = (me) => me?.kind === "admin" || me?.kind === "manager"; // library-content tools; security and infrastructure stay admin-only
 
@@ -24,6 +26,10 @@ async function qrCode(text) {
   return h("div", { class: "qr", role: "img", "aria-label": "QR code with the pairing link", innerHTML: q.createSvgTag({ cellSize: 5, margin: 2, scalable: true }) });
 }
 const player = createPlayer(document.getElementById("player"));
+window.addEventListener("nerdflix:close-player", (event) => {
+  event.preventDefault();
+  player.close();
+});
 let heroTimer = 0;
 let chooseProfile = async () => {}; // set by profileSwitcher: the PIN-aware profile change, also used by the Who's watching page
 let leave = null; // set by a view that holds a resource (the TV preview stream) to release when the route changes
@@ -66,6 +72,7 @@ async function signIn() {
   const tokenIn = h("input", { type: "password", placeholder: "Admin token", autocomplete: "off", "aria-label": "Admin token" });
   const msg = h("p", { class: "note" });
   const codeBox = h("div", { class: "code", hidden: true });
+  const codeOnly = location.hash === "#/pair";
   const submit = async () => {
     setToken(tokenIn.value.trim());
     try { await api("/api/me"); location.reload(); } catch { setToken(null); msg.textContent = "That token was not accepted."; }
@@ -74,15 +81,29 @@ async function signIn() {
     try {
       const p = await api("/api/pair/start", { method: "POST", body: { name: navigator.userAgentData?.platform ? `Browser on ${navigator.userAgentData.platform}` : "Web browser" } });
       codeBox.hidden = false;
-      const qr = await qrCode(`${location.origin}/#/approve/${p.code}`).catch(() => null);
-      codeBox.replaceChildren(h("div", { class: "big" }, p.code), qr, h("p", { class: "note" }, "Scan with a phone that is signed in, or approve this code from Settings on a signed-in device."));
+      const qr = codeOnly ? null : await qrCode(`${location.origin}/#/approve/${p.code}`).catch(() => null);
+      const instructions = codeOnly
+        ? "Enter this code in Server settings on the hosting device."
+        : "Scan with a phone that is signed in, or approve this code from Settings on a signed-in device.";
+      codeBox.replaceChildren(h("div", { class: "big" }, p.code), qr, h("p", { class: "note" }, instructions));
       const t = setInterval(async () => {
         const r = await api("/api/pair/poll", { method: "POST", body: { code: p.code, pollSecret: p.pollSecret } }).catch(() => ({ status: "expired" }));
-        if (r.status === "approved" && r.token) { clearInterval(t); setToken(r.token); location.reload(); }
+        if (r.status === "approved" && r.token) {
+          clearInterval(t);
+          setToken(r.token);
+          if (codeOnly) history.replaceState(history.state, "", "#/");
+          location.reload();
+        }
         else if (r.status === "expired" || r.status === "denied") { clearInterval(t); codeBox.hidden = true; msg.textContent = "Code expired. Try again."; }
       }, 2000);
     } catch (e) { msg.textContent = e.message; }
   };
+  if (codeOnly) {
+    root.replaceChildren(h("div", { class: "login-card" }, h("h1", null, "Pair with Nerdflix"),
+      h("p", null, "Ask the hosting device to approve this browser."),
+      btn("Get pairing code", "primary", pair), codeBox, msg));
+    return;
+  }
   const invite = location.hash.match(/^#\/join\/([\w-]+)$/)?.[1];
   if (invite) {
     const nameIn = h("input", { type: "text", placeholder: "Name this device", "aria-label": "Device name", maxlength: 60, value: navigator.userAgentData?.platform ? `Browser on ${navigator.userAgentData.platform}` : "" });
@@ -105,16 +126,19 @@ const rating = (r) => (r ? h("span", { class: "chip" }, "★ " + r.toFixed(1)) :
 const chips = (...xs) => h("div", { class: "chips" }, xs.filter(Boolean).map((x) => (x instanceof Node ? x : h("span", { class: "chip" }, x))));
 const secHead = (t) => h("h2", { class: "sec" }, t);
 document.addEventListener("hmp:quick", (e) => {
-  const { item, action } = e.detail;
-  if (action === "play") play(item, { fresh: !item.progress?.resumable });
-  else toggleWatchlist(item, { replaceChildren() {} }).catch((err) => toast(err.message));
+  const { item, action, session } = e.detail;
+  if (!session.isCurrent()) return;
+  if (action === "play") play(item, { fresh: !item.progress?.resumable, session });
+  else toggleWatchlist(item, null, session).catch((err) => toast(err.message));
 });
-async function toggleWatchlist(item, b) {
+async function toggleWatchlist(item, b, session) {
   const on = !item.watchlist;
-  await api(`/api/watchlist/${item.id}`, { method: on ? "PUT" : "DELETE" });
+  await session.action(`/api/watchlist/${item.id}`, { method: on ? "PUT" : "DELETE" });
   item.watchlist = on;
-  b.replaceChildren(icon(on ? "check" : "plus", 18), on ? "In watchlist" : "Watchlist");
-  toast(on ? "Added to watchlist" : "Removed from watchlist");
+  if (session.isCurrent()) {
+    b?.replaceChildren(icon(on ? "check" : "plus", 18), on ? "In watchlist" : "Watchlist");
+    toast(on ? "Added to watchlist" : "Removed from watchlist");
+  }
 }
 
 function playButtons(item, queue) {
@@ -127,13 +151,19 @@ function playButtons(item, queue) {
 
 // Save for offline (movies, episodes, tracks). Shows progress while the server prepares and the browser stores it.
 function downloadBtn(item) {
-  if (!offline.supported() || !["movie", "episode", "track"].includes(item.type)) return null;
+  const owner = offline.currentOwner();
+  if (!owner || !["movie", "episode", "track"].includes(item.type)) return null;
   const b = h("button", { class: "btn", type: "button" });
-  const label = () => { b.replaceChildren(icon(offline.has(item.id) ? "check" : "plus", 18), offline.has(item.id) ? "Downloaded" : "Download"); b.disabled = false; };
+  const label = () => {
+    const saved = offline.has(item, owner);
+    b.replaceChildren(icon(saved ? "check" : "plus", 18), saved ? "Downloaded" : "Download");
+    b.disabled = false;
+  };
   b.onclick = async () => {
-    if (offline.has(item.id)) { await offline.remove(item.id); toast("Download removed"); return label(); }
+    if (offline.currentOwner() !== owner) return;
+    if (offline.has(item, owner)) { await offline.remove(item, owner); toast("Download removed"); return label(); }
     b.disabled = true;
-    try { await offline.download(item, (p) => { b.textContent = p === "preparing" ? "Preparing…" : Math.round(p * 100) + "%"; }); toast("Saved for offline"); }
+    try { await offline.download(item, (p) => { b.textContent = p === "preparing" ? "Preparing…" : Math.round(p * 100) + "%"; }, owner); toast("Saved for offline"); }
     catch (e) { toast(e.message); }
     label();
   };
@@ -141,9 +171,9 @@ function downloadBtn(item) {
   return b;
 }
 
-function watchlistBtn(item) {
+function watchlistBtn(item, session = captureSession()) {
   const b = h("button", { class: "btn", type: "button" }, icon(item.watchlist ? "check" : "plus", 18), item.watchlist ? "In watchlist" : "Watchlist");
-  b.onclick = () => toggleWatchlist(item, b);
+  b.onclick = () => toggleWatchlist(item, b, session).catch((err) => toast(err.message));
   return b;
 }
 
@@ -185,15 +215,17 @@ const artImg = (src) => h("img", { class: "art", src, alt: "", loading: "lazy", 
 
 // ---- views ---------------------------------------------------------------------------------
 // "Add to playlist/collection" menu: lists the existing ones on open, plus a way to start a new one.
-function playlistBtn(ids, base = "/api/playlists", label = "Add to playlist", noun = "Playlist") {
+function playlistBtn(ids, base = "/api/playlists", label = "Add to playlist", noun = "Playlist", session = captureSession()) {
   const menu = h("div", { class: "menu", hidden: true });
   const trigger = btn(label, "", async () => {
     if (!menu.hidden) { menu.hidden = true; return; }
+    if (!session.isCurrent()) return;
     try {
-      const lists = await api(base);
-      const add = async (id) => { menu.hidden = true; try { const r = await api(`${base}/${id}/items`, { method: "POST", body: { ids } }); toast(r.added ? `Added ${r.added}` : "Already in there"); } catch (e) { toast(e.message); } };
+      const lists = await session.api(base);
+      if (!session.isCurrent()) return;
+      const add = async (id) => { menu.hidden = true; try { const r = await session.action(`${base}/${id}/items`, { method: "POST", body: { ids } }); toast(r.added ? `Added ${r.added}` : "Already in there"); } catch (e) { toast(e.message); } };
       menu.replaceChildren(...lists.map((p) => h("button", { class: "mi", type: "button", onclick: () => add(p.id) }, p.name)),
-        h("button", { class: "mi", type: "button", onclick: async () => { const n = prompt(noun + " name"); if (!n?.trim()) return; try { add((await api(base, { method: "POST", body: { name: n } })).id); } catch (e) { toast(e.message); } } }, "New " + noun.toLowerCase() + "…"));
+        h("button", { class: "mi", type: "button", onclick: async () => { const n = prompt(noun + " name"); if (!n?.trim()) return; try { add((await session.action(base, { method: "POST", body: { name: n } })).id); } catch (e) { toast(e.message); } } }, "New " + noun.toLowerCase() + "…"));
       menu.hidden = false;
     } catch (e) { toast(e.message); }
   });
@@ -201,19 +233,28 @@ function playlistBtn(ids, base = "/api/playlists", label = "Add to playlist", no
 }
 
 // Admin edit form: fields stay locked against rescans/refreshes; empty field = clear the edit. Poster is a TMDB image path (/abc.jpg).
-async function editDialog(d) {
-  const e = await api(`/api/media/${d.id}/edits`);
+async function editDialog(d, session) {
+  if (!session.isCurrent()) return;
+  const e = await session.api(`/api/media/${d.id}/edits`);
+  if (!session.isCurrent()) return;
   const title = h("input", { value: e.title ?? d.title, "aria-label": "Title" }), year = h("input", { type: "number", value: e.year ?? d.year ?? "", "aria-label": "Year" }),
     ov = h("textarea", { rows: 5, "aria-label": "Overview" }, e.overview ?? d.overview ?? ""), poster = h("input", { value: e.poster ?? "", placeholder: "/abc123.jpg (TMDB image path)", "aria-label": "Poster path" }),
     into = h("input", { type: "number", placeholder: "Title id to merge into", "aria-label": "Merge into id" });
+  const save = async (action, method, body, message) => {
+    try {
+      await session.action(`/api/media/${d.id}/${action}`, { method, body });
+      dlg.close();
+      if (session.isCurrent()) { if (message) toast(message); route(); }
+    } catch (error) { toast(error.message); }
+  };
   const dlg = h("dialog", { class: "editdlg" }, h("h2", null, "Edit details"),
     h("label", null, "Title", title), h("label", null, "Year", year), h("label", null, "Overview", ov), h("label", null, "Poster", poster),
-    h("div", { class: "row" }, btn("Merge into", "", async () => { try { await api(`/api/media/${d.id}/merge`, { method: "POST", body: { into: Number(into.value) } }); dlg.close(); route(); } catch (x) { toast(x.message); } }), into,
-      btn("Split off", "", async () => { try { await api(`/api/media/${d.id}/split`, { method: "POST" }); dlg.close(); route(); } catch (x) { toast(x.message); } })),
+    h("div", { class: "row" }, btn("Merge into", "", () => save("merge", "POST", { into: Number(into.value) })), into,
+      btn("Split off", "", () => save("split", "POST"))),
     h("div", { class: "row" }, btn("Save", "primary", async () => {
       const body = { title: title.value.trim() || null, year: year.value ? Number(year.value) : null, overview: ov.value.trim() || null, poster: poster.value.trim() || null };
-      try { await api(`/api/media/${d.id}/edits`, { method: "PUT", body }); dlg.close(); route(); } catch (x) { toast(x.message); }
-    }), btn("Reset", "", async () => { try { await api(`/api/media/${d.id}/edits`, { method: "PUT", body: { title: null, year: null, overview: null, poster: null, showKey: null } }); dlg.close(); toast("Edits cleared; rescan or refresh restores scanned data"); route(); } catch (x) { toast(x.message); } }),
+      await save("edits", "PUT", body);
+    }), btn("Reset", "", () => save("edits", "PUT", { title: null, year: null, overview: null, poster: null, showKey: null }, "Edits cleared. Rescan or refresh to restore scanned data.")),
       btn("Cancel", "", () => dlg.close())));
   dlg.addEventListener("close", () => dlg.remove());
   document.body.append(dlg); dlg.showModal();
@@ -238,7 +279,8 @@ async function playAlbum(key) {
 }
 
 const views = {
-  async home() {
+  async home(_arg, session) {
+    const { api } = session;
     const d = await api("/api/home");
     const s = d.stats;
     const movies = homeItems(d.movies), recent = homeItems(d.recentlyAdded);
@@ -257,8 +299,8 @@ const views = {
       return root;
     }
     // Continue row: media (movies, episodes, audiobooks/tracks) + in-progress podcasts and books; each has a remove button
-    const dismiss = (url) => async (e) => { e.preventDefault(); e.stopPropagation(); try { await api(url, { method: "DELETE" }); route(); } catch (x) { toast(x.message); } };
-    const contRow = [...homeItems(d.continueWatching).map((i) => h("div", { class: "cont" }, card(i, { onclick: (e) => { e.preventDefault(); play(i); } }),
+    const dismiss = (url) => async (e) => { e.preventDefault(); e.stopPropagation(); try { await session.action(url, { method: "DELETE" }); if (session.isCurrent()) route(); } catch (x) { toast(x.message); } };
+    const contRow = [...homeItems(d.continueWatching).map((i) => h("div", { class: "cont" }, card(i, { onclick: (e) => { e.preventDefault(); if (session.isCurrent()) play(i, { session }); } }),
         i.nextUp ? null : h("button", { class: "ib cx", title: "Remove from Continue", "aria-label": "Remove from Continue", onclick: dismiss("/api/history/" + i.id) }, icon("close", 14)))),
       ...homeItems(d.continueExtras).map((x) => h("div", { class: "cont" }, h("a", { class: "card", href: x.href },
         h("div", { class: "poster ph" }, h("div", { class: "bar" }, h("i", { style: { width: Math.round(x.pct * 100) + "%" } }))), h("div", { class: "ct" }, x.title), h("div", { class: "cs" }, x.sub)),
@@ -397,20 +439,20 @@ const views = {
       canManage(me) ? matchPanel(all[0].id, true, d.title) : null, castCrew(m), tmdbNote());
   },
 
-  async title(id) {
-    const [d, me] = await Promise.all([api("/api/media/" + id), api("/api/me")]);
+  async title(id, session) {
+    const [d, me] = await Promise.all([session.api("/api/media/" + id), session.api("/api/me")]);
     const m = d.meta;
     if (d.type === "episode") {
       return h("div", { class: "detail" }, backdrop(d), h("div", { class: "dhead" }, h("div", { class: "dinfo" }, h("h1", null, `${d.title} · ${epLabel(d)}`), chips(rating(d.rating), d.resolution, fmtDur(d.duration)),
-        h("p", { class: "ov" }, d.overview || ""), playButtons(d), watchlistBtn(d), me.kind === "admin" ? deleteBtn(d, () => history.back()) : null)));
+        h("p", { class: "ov" }, d.overview || ""), playButtons(d), watchlistBtn(d, session), me.kind === "admin" ? deleteBtn(d, () => history.back(), session) : null)));
     }
     return h("div", { class: "detail" }, backdrop(d), h("div", { class: "dhead" },
       h("div", { class: "dposter", style: { backgroundImage: d.poster ? `url(${img(d.poster, "w342")})` : "", viewTransitionName: d.poster ? "hero" : "" } }),
       h("div", { class: "dinfo" }, h("h1", null, d.title), chips(d.year, rating(d.rating), d.certification, fmtDur(d.duration), d.resolution, ...d.genres),
         d.tagline ? h("p", { class: "tag" }, d.tagline) : null,
         h("p", { class: "ov" }, d.overview || "No synopsis yet. Run a metadata refresh in Settings."),
-        h("div", { class: "actions" }, ...playButtons(d).children, watchlistBtn(d), playlistBtn([d.id]), canManage(me) ? playlistBtn([d.id], "/api/collections", "Add to collection", "Collection") : null, canManage(me) ? btn("Edit details", "", () => editDialog(d)) : null, downloadBtn(d), me.kind === "admin" ? deleteBtn(d, () => { location.hash = "#/movies"; }) : null,
-          btn(d.progress?.watched ? "Mark unwatched" : "Mark watched", "", async (e) => { await api(`/api/media/${d.id}/watched`, { method: "POST", body: { watched: !d.progress?.watched } }); route(); })))),
+        h("div", { class: "actions" }, ...playButtons(d).children, watchlistBtn(d, session), playlistBtn([d.id]), canManage(me) ? playlistBtn([d.id], "/api/collections", "Add to collection", "Collection", session) : null, canManage(me) ? btn("Edit details", "", () => editDialog(d, session).catch((e) => toast(e.message))) : null, downloadBtn(d), me.kind === "admin" ? deleteBtn(d, () => { location.hash = "#/movies"; }, session) : null,
+          btn(d.progress?.watched ? "Mark unwatched" : "Mark watched", "", async () => { try { await session.action(`/api/media/${d.id}/watched`, { method: "POST", body: { watched: !d.progress?.watched } }); if (session.isCurrent()) route(); } catch (e) { toast(e.message); } })))),
       d.versions?.length ? h("div", { class: "versions" }, h("span", { class: "note" }, "Versions"), d.versions.map((v) => h("a", { class: "btn pill" + (v.id === d.id ? " on" : ""), href: "#/title/" + v.id }, [v.resolution, v.size ? fmtBytes(v.size) : null].filter(Boolean).join(" · ") || "File " + v.id))) : null,
       d.similar?.length ? rail("More like this", d.similar) : null, castCrew(m), studioRow(m), detailsTable(d), canManage(me) ? matchPanel(d.id, false, d.title, d.year) : null, tmdbNote());
   },
@@ -453,21 +495,14 @@ const views = {
   },
 
   // One guide for library channels and live sources. Rows are normalised to {key, label, name, slots, tune}.
-  async tv() {
+  async tv(_arg, session) {
+    const { api } = session;
+    const revision = routeRevision;
     const hours = 3, win = hours * 3_600_000, half = 1_800_000;
     let at = Math.floor(Date.now() / half) * half;
     const me = await api("/api/me"), isAdmin = canManage(me);
-    const read = (k) => { try { return JSON.parse(localStorage.getItem(k) || "[]"); } catch { return []; } };
-    // Keys are "t<id>" (library channel) or "l<id>" (live); old per-kind lists are carried over once.
-    const local = localStorage.getItem("hmp_favs") ? read("hmp_favs") : [...read("hmp_tvfavs").map((i) => "t" + i), ...read("hmp_livefavs").map((i) => "l" + i)];
-    // Favourites live on the server per profile; this browser's old list seeds an empty one once. Offline, the local list still works.
-    const srv = await api("/api/tv/favs").catch(() => null);
-    const favs = new Set(srv && (srv.length || !local.length) ? srv : local);
-    const saveFavs = () => {
-      try { localStorage.setItem("hmp_favs", JSON.stringify([...favs])); } catch { /* ignore */ }
-      api("/api/tv/favs", { method: "PUT", body: [...favs] }).catch(() => {});
-    };
-    if (srv && !srv.length && local.length) saveFavs();
+    const canRecord = me.canRecord ?? isAdmin;
+    const { favourites: favs, save: saveFavs, importLegacy } = await guideFavourites(session, me);
     const guideAt = () => api(`/api/tv/guide?at=${at}&hours=${hours}`).catch(() => []);
     let lib = await guideAt();
     let group = "", q = "", onlyFavs = false, rows = [], groups = [];
@@ -484,21 +519,28 @@ const views = {
       }
       return out;
     };
-    const grid = h("div", { class: "tvgrid" }), note = h("span", { class: "note" }), prev = guidePreview();
-    leave = prev.stop;
+    const current = () => revision === routeRevision && session.isCurrent();
+    if (!current()) return h("div");
+    const grid = h("div", { class: "tvgrid" }), note = h("span", { class: "note" }), prev = guidePreview(session);
     // The preview video follows the channel you rest on after a short pause (so a quick sweep does not churn tuners); the first favourite, else the first live channel, starts by itself.
-    let dwell = 0, onair = null;
-    const follow = (r) => { clearTimeout(dwell); if (r.live && r.key !== onair) dwell = setTimeout(() => { onair = r.key; prev.live({ id: r.id, name: r.name }); }, 300); };
-    const stopThen = (f) => () => { prev.stop(); onair = null; f(); };
-    const show = (r, b) => b ? prev.show({ title: b.title + (b.n > 1 ? ` (+${b.n - 1} more)` : ""), meta: `${r.label} ${r.name} · ${clock(b.start)}–${clock(b.end)}${onNow(b) ? " · on now" : ""}`, text: b.text, image: b.image, watch: r.tune, record: isAdmin && r.live && b.n === 1 && b.end > Date.now() ? (series, o) => api("/api/recordings", { method: "POST", body: { channelId: r.id, title: b.title, start: b.start, stop: b.end, series, ...o } }).then(() => toast(series ? "Every airing will be recorded" : "Scheduled"), (e) => toast(e.message)) : null }) : prev.show({ title: r.name, meta: `${r.label} ${r.name} · no guide data`, watch: r.tune });
+    let dwell = 0, onair = null, timer = 0, generation = 0;
+    leave = () => { clearTimeout(dwell); clearTimeout(timer); prev.stop(); };
+    const follow = (r) => { clearTimeout(dwell); if (r.live && r.key !== onair) dwell = setTimeout(() => { if (current()) { onair = r.key; prev.live({ id: r.id, name: r.name }); } }, 300); };
+    const stopThen = (f) => () => { if (current()) { prev.stop(); onair = null; f(); } };
+    const show = (r, b) => b ? prev.show({ title: b.title + (b.n > 1 ? ` (+${b.n - 1} more)` : ""), meta: `${r.label} ${r.name} · ${clock(b.start)}–${clock(b.end)}${onNow(b) ? " · on now" : ""}`, text: b.text, image: b.image, watch: r.tune, record: canRecord && r.live && b.n === 1 && b.end > Date.now() ? (series, o) => session.action("/api/recordings", { method: "POST", body: { channelId: r.id, title: b.title, start: b.start, stop: b.end, series, ...o } }).then(() => toast(series ? "Every airing will be recorded" : "Scheduled"), (e) => toast(e.message)) : null }) : prev.show({ title: r.name, meta: `${r.label} ${r.name} · no guide data`, watch: r.tune });
     const draw = () => {
       const phone = matchMedia("(max-width:700px)").matches; // phones list what is on now and next per channel instead of a wide timeline
       const head = h("div", { class: "tvrow tvhead" }, h("div", { class: "tvch" }), h("div", { class: "tvtrack" }, [...Array(hours * 2)].map((_, i) => h("span", { class: "tvtick", style: { left: (i / (hours * 2)) * 100 + "%" } }, clock(at + i * 1_800_000)))));
       const body = rows.map((r) => h("div", { class: "tvrow" },
         h("div", { class: "tvch" },
-          h("button", { class: "star" + (favs.has(r.key) ? " on" : ""), title: "Favourite", "aria-label": "Favourite " + r.name, onclick: () => { favs.has(r.key) ? favs.delete(r.key) : favs.add(r.key); saveFavs(); onlyFavs ? load() : draw(); } }, "★"),
+          h("button", { class: "star" + (favs.has(r.key) ? " on" : ""), title: "Favourite", "aria-label": "Favourite " + r.name, onclick: () => {
+            if (!current()) return;
+            favs.has(r.key) ? favs.delete(r.key) : favs.add(r.key);
+            saveFavs().catch((e) => toast(e.message));
+            onlyFavs ? load() : draw();
+          } }, "★"),
           h("span", { class: "tvn" }, r.label), h("button", { class: "tvname linkish", onclick: r.tune }, r.name),
-          isAdmin && r.live ? h("button", { class: "star hide", title: "Hide this channel", "aria-label": "Hide " + r.name, onclick: async () => { await api("/api/live/channels/" + r.id, { method: "PUT", body: { hidden: true } }); load(); } }, "✕") : null),
+          isAdmin && r.live ? h("button", { class: "star hide", title: "Hide this channel", "aria-label": "Hide " + r.name, onclick: async () => { try { await session.action("/api/live/channels/" + r.id, { method: "PUT", body: { hidden: true } }); load(); } catch (e) { toast(e.message); } } }, "✕") : null),
         h("div", { class: "tvtrack" }, r.slots.length ? r.slots.map((b) => {
           const l = pct(b.start), w = pct(b.end) - l;
           return w < 0.3 ? null : h("button", { class: "tvslot" + (onNow(b) ? " live" : "") + (b.n > 1 ? " mix" : ""), style: { left: l + "%", width: w + "%" }, title: `${b.title}${b.n > 1 ? ` and ${b.n - 1} more` : ""} · ${clock(b.start)}–${clock(b.end)}${b.text && b.n === 1 ? "\n" + b.text : ""}`, onclick: r.tune, onmouseenter: () => { show(r, b); follow(r); }, onfocus: () => { show(r, b); follow(r); } },
@@ -511,30 +553,36 @@ const views = {
       if (first && !onair && !player.item) { onair = first.key; prev.live({ id: first.id, name: first.name }); }
     };
     const load = async () => {
+      if (!current()) return;
+      const request = ++generation;
       let g = { channels: [], total: 0, groups }, err = "";
       if (group !== "__lib") try { g = await api("/api/live/guide?" + liveQuery()); } catch (e) { err = e.message; } // 403 for kids profiles: library channels only
+      if (!current() || request !== generation) return;
       if (g.groups.length) groups = g.groups;
       const mine = (!group || group === "__lib") ? lib.filter((r) => (!q || r.name.toLowerCase().includes(q.toLowerCase())) && (!onlyFavs || favs.has("t" + r.id))) : [];
       rows = [
-        ...g.channels.map((c) => ({ key: "l" + c.id, id: c.id, live: true, label: c.label, name: c.name, slots: c.slots.map((s) => ({ start: s.start, end: s.stop, n: 1, title: s.title, text: s.desc })), tune: stopThen(() => player.tuneLive({ id: c.id, number: c.number, name: c.name }, g.channels)) })),
-        ...mine.map((r) => ({ key: "t" + r.id, label: String(r.number), name: r.name, slots: blocks(r.slots), tune: stopThen(() => player.tune(r.id, mine.map((x) => x.id))) })),
+        ...g.channels.map((c) => ({ key: "l" + c.id, id: c.id, live: true, label: c.label, name: c.name, slots: c.slots.map((s) => ({ start: s.start, end: s.stop, n: 1, title: s.title, text: s.desc })), tune: stopThen(() => player.tuneLive({ id: c.id, number: c.number, name: c.name }, g.channels, session)) })),
+        ...mine.map((r) => ({ key: "t" + r.id, label: String(r.number), name: r.name, slots: blocks(r.slots), tune: stopThen(() => player.tune(r.id, mine.map((x) => x.id), session)) })),
       ];
       note.textContent = err && !err.includes("not allowed") ? err : g.total > g.channels.length ? `Showing ${g.channels.length} of ${g.total} live channels. Search or pick a group to narrow it.` : `${rows.length} channel${rows.length === 1 ? "" : "s"}`;
       draw();
     };
     await load();
-    if (!rows.length) return h("div", null, h("h1", null, "TV"), empty(isAdmin ? "No channels yet. Add an HDHomeRun, Xtream or M3U source under Settings, Live TV, or scan your library for channels made from your own files." : "No channels yet."));
-    let timer = 0;
+    const recordingsLink = () => canRecord ? h("a", { class: "btn", href: "#/recordings" }, "Recordings") : null;
+    if (!rows.length) return h("div", null, h("h1", null, "TV"), recordingsLink(), empty(isAdmin ? "No channels yet. Add an HDHomeRun, Xtream or M3U source under Settings, Live TV, or scan your library for channels made from your own files." : "No channels yet."));
+    const importButton = importLegacy ? btn("Import old favourites", "", async () => {
+      try { await importLegacy(); if (current()) { importButton.remove(); load(); } } catch (e) { toast(e.message); }
+    }) : null;
     const search = h("input", { type: "search", placeholder: "Search channels", "aria-label": "Search channels", oninput: (e) => { clearTimeout(timer); timer = setTimeout(() => { q = e.target.value.trim(); load(); }, 250); } });
     const sel = h("select", { "aria-label": "Group", onchange: (e) => { group = e.target.value; load(); } }, h("option", { value: "" }, "All channels"), lib.length ? h("option", { value: "__lib" }, "My channels") : null, groups.map((g) => h("option", { value: g }, g)));
     // Jump to a later window (the guide data runs a few hours to days ahead, depending on the source).
     const jump = h("select", { "aria-label": "Jump to time", onchange: async (e) => { at = Math.floor((Date.now() + Number(e.target.value) * 3_600_000) / half) * half; lib = await guideAt(); load(); } },
       [["Now", 0], ["In 3 hours", 3], ["In 6 hours", 6], ["In 12 hours", 12], ["Tomorrow", 24]].map(([t, v]) => h("option", { value: v }, t)));
     return h("div", null, h("h1", null, "TV"), prev.el,
-      h("div", { class: "actions" }, search, groups.length ? sel : null, jump, h("label", null, h("input", { type: "checkbox", onchange: (e) => { onlyFavs = e.target.checked; load(); } }), " Favourites only"), note),
+      h("div", { class: "actions" }, search, groups.length ? sel : null, jump, h("label", null, h("input", { type: "checkbox", onchange: (e) => { onlyFavs = e.target.checked; load(); } }), " Favourites only"), importButton, recordingsLink(), note),
       grid);
   },
-  live() { return views.tv(); },
+  live(arg, session) { return views.tv(arg, session); },
 
   // Podcasts: subscribe by RSS URL; episodes stream through the server; position is saved per profile. No cover art: feed images live on third-party hosts the page should not contact.
   async podcasts() {
@@ -984,25 +1032,31 @@ const views = {
   async watchlist() { const l = await api("/api/watchlist"); return h("div", null, h("h1", null, "Watchlist"), l.length ? h("div", { class: "grid" }, l.map((i) => card(i))) : empty("Nothing saved.", "Use “Watchlist” on a title page, or the + on a poster.", "list")); },
   // Works with no server: reads the local index only.
   async downloads() {
-    const l = offline.list(), gb = (n) => (n / 1024 ** 3).toFixed(2);
+    const owner = offline.currentOwner(), l = offline.list(owner), gb = (n) => (n / 1024 ** 3).toFixed(2);
     const lim = h("select", { "aria-label": "Download limit", onchange: () => { offline.setQuota(Number(lim.value)); route(); } },
       [1, 2, 5, 10, 20].map((g) => h("option", { value: g * 1024 ** 3, selected: offline.quota() === g * 1024 ** 3 }, g + " GB")));
-    return h("div", null, h("h1", null, "Downloads"), h("p", { class: "cs" }, `${gb(offline.used())} GB of `, lim, ` used. Items expire after 30 days.`),
+    return h("div", null, h("h1", null, "Downloads"), h("p", { class: "cs" }, `${gb(offline.used(owner))} GB of `, lim, ` used. Items expire after 30 days.`),
       l.length ? h("div", { class: "list" }, l.map((e) => h("div", { class: "mi" },
-        h("button", { class: "mi", onclick: () => play({ ...e, offline: true }) }, h("span", null, e.title), h("span", { class: "grow" }), h("small", null, [epLabel(e), fmtBytes(e.size)].filter(Boolean).join(" · "))),
-        btn("Remove", "", async () => { await offline.remove(e.id); route(); })))) : empty("Nothing saved. Open a title and use Download."));
+        h("button", { class: "mi", onclick: () => {
+          if (owner === offline.currentOwner()) play({ ...e, offline: true }, { session: owner.session });
+        } }, h("span", null, e.title), h("span", { class: "grow" }), h("small", null, [epLabel(e), fmtBytes(e.size)].filter(Boolean).join(" · "))),
+        btn("Remove", "", async () => { await offline.remove(e, owner); route(); })))) : empty("Nothing saved. Open a title and use Download."));
   },
 
-  async recordings() {
-    const { recordings, rules } = await api("/api/recordings");
+  async recordings(_arg, session) {
+    const { recordings, rules } = await session.api("/api/recordings");
+    const remove = async (path) => {
+      try { await session.action(path, { method: "DELETE" }); if (session.isCurrent()) route(); }
+      catch (e) { toast(e.message); }
+    };
     const when = (r) => new Date(r.start).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit", day: "numeric", month: "short" });
     const label = { scheduled: "Scheduled", recording: "Recording now", done: "Saved to library", failed: "Failed", cancelled: "Cancelled" };
     return h("div", null, h("h1", null, "Recordings"),
       recordings.length ? h("div", { class: "list" }, recordings.map((r) => h("div", { class: "mi" },
         h("span", null, r.title), h("span", { class: "grow" }), h("small", null, [r.channel, when(r), label[r.status] + (r.error ? ": " + r.error : "")].join(" · ")),
-        btn(r.status === "scheduled" || r.status === "recording" ? "Cancel" : "Remove", "", async () => { await api("/api/recordings/" + r.id, { method: "DELETE" }); route(); })))) : empty("Nothing scheduled. Pick a programme in the TV guide and choose Record."),
+        btn(r.status === "scheduled" || r.status === "recording" ? "Cancel" : "Remove", "", () => remove("/api/recordings/" + r.id))))) : empty("Nothing scheduled. Pick a programme in the TV guide and choose Record."),
       rules.length ? h("div", null, h("h2", null, "Every airing"), h("div", { class: "list" }, rules.map((r) => h("div", { class: "mi" }, h("span", null, r.title), h("span", { class: "grow" }), h("small", null, [r.channel, r.keep ? "keep newest " + r.keep : "", r.deleteWatched ? "delete after watching" : ""].filter(Boolean).join(" · ")),
-        btn("Stop", "", async () => { await api("/api/recordings/rules/" + r.id, { method: "DELETE" }); route(); }))))) : null);
+        btn("Stop", "", () => remove("/api/recordings/rules/" + r.id)))))) : null);
   },
 
   async activity() {
@@ -1016,25 +1070,39 @@ const views = {
       recent.length ? h("div", { class: "list" }, recent.map((r) => h("div", { class: "mi" }, h("span", null, r.title + ep(r)), h("span", { class: "grow" }), h("small", null, `${r.profile} · ${r.watched ? "finished" : r.duration ? Math.round((r.pos / r.duration) * 100) + "%" : ""} · ${ago(r.updated)}`)))) : empty("No watch history yet."));
   },
 
-  async history() {
-    const l = await api("/api/history");
-    const clear = btn("Clear history", "", async () => { if (!confirm("Clear all watch history? Resume positions are forgotten too.")) return; await api("/api/history", { method: "DELETE" }); toast("History cleared"); route(); });
-    const cell = (i) => h("div", { class: "hcell" }, card(i), h("button", { class: "hx", type: "button", title: "Remove from history", "aria-label": "Remove from history", onclick: async () => { await api("/api/history/" + i.id, { method: "DELETE" }); route(); } }, "×"));
+  async history(_arg, session) {
+    const l = await session.api("/api/history");
+    const remove = async (suffix = "", message) => {
+      try {
+        await session.action("/api/history" + suffix, { method: "DELETE" });
+        if (session.isCurrent()) { if (message) toast(message); route(); }
+      } catch (e) { toast(e.message); }
+    };
+    const clear = btn("Clear history", "", () => {
+      if (confirm("Clear all watch history? Resume positions are forgotten too.")) remove("", "History cleared");
+    });
+    const cell = (i) => h("div", { class: "hcell" }, card(i), h("button", { class: "hx", type: "button", title: "Remove from history", "aria-label": "Remove from history", onclick: () => remove("/" + i.id) }, "×"));
     return h("div", null, h("div", { class: "sechead" }, h("h1", null, "History"), l.length ? clear : null), l.length ? h("div", { class: "grid" }, l.map(cell)) : empty("Nothing watched yet.", "Titles you play show up here so you can pick up where you left off.", "clock"));
   },
 
-  async search(q) {
+  async search(q, session) {
     q = decodeURIComponent(q || "");
-    const RK = "hmp_recent_searches", recent = () => { try { return JSON.parse(localStorage.getItem(RK) || "[]"); } catch { return []; } };
-    const r = q.trim() ? await api("/api/search?q=" + encodeURIComponent(q)) : { items: [], shows: [] };
-    if (q.trim() && (r.items.length || r.shows.length)) { try { localStorage.setItem(RK, JSON.stringify([q.trim(), ...recent().filter((x) => x.toLowerCase() !== q.trim().toLowerCase())].slice(0, 8))); } catch { /* ignore */ } }
+    const [account, r] = await Promise.all([
+      session.api("/api/me").catch(() => null),
+      q.trim() ? session.api("/api/search?q=" + encodeURIComponent(q)) : { items: [], shows: [] },
+    ]);
+    const RK = Number.isSafeInteger(account?.profile) ? `hmp_recent_searches_${account.profile}` : null;
+    const recent = () => { try { return RK ? JSON.parse(localStorage.getItem(RK) || "[]") : []; } catch { return []; } };
+    if (RK && session.isCurrent() && q.trim() && (r.items.length || r.shows.length)) {
+      try { localStorage.setItem(RK, JSON.stringify([q.trim(), ...recent().filter((x) => x.toLowerCase() !== q.trim().toLowerCase())].slice(0, 8))); } catch { /* ignore */ }
+    }
     const NAMES = { movie: "Movies", track: "Songs", book: "Books" };
     const groups = [["Shows", r.shows]];
     for (const i of r.items) { const n = NAMES[i.type] || "Other"; (groups.find((g) => g[0] === n) || groups[groups.push([n, []]) - 1])[1].push(i); }
     const found = groups.filter(([, l]) => l.length);
     return h("div", null, h("h1", null, q ? `Results for “${q}”` : "Search"),
       !q.trim() && recent().length ? h("div", { class: "recent" }, h("span", { class: "note" }, "Recent"), recent().map((x) => h("a", { class: "btn pill", href: "#/search/" + encodeURIComponent(x) }, x)),
-        h("button", { class: "linkish", onclick: () => { try { localStorage.removeItem(RK); } catch { /* ignore */ } route(); } }, "Clear")) : null,
+        h("button", { class: "linkish", onclick: () => { if (!session.isCurrent()) return; try { localStorage.removeItem(RK); } catch { /* ignore */ } route(); } }, "Clear")) : null,
       found.length ? found.map(([n, l]) => h("section", null, h("h2", { class: "sec" }, `${n} (${l.length})`), h("div", { class: "grid" }, l.map((i) => card(i))))) : empty(q ? "No matches." : "Type in the search box."));
   },
 
@@ -1657,7 +1725,7 @@ async function liveSourcesPanel() {
 
 // Preview strip above a guide grid: shows the programme under the pointer/focus (or the one on now), with a Watch button.
 // `live(ch)` also plays that live channel muted in the box on the right (one stream at a time, released by stop()).
-function guidePreview() {
+function guidePreview(sourceSession = null) {
   const art = h("div", { class: "pv-art" }), title = h("h2", null), meta = h("div", { class: "note" }), text = h("p", { class: "ov" }), go = h("button", { class: "btn primary", type: "button" }, "Watch live"), rec = h("span", { class: "pv-rec" });
   const padSel = h("select", null, h("option", { value: "0" }, "None"), h("option", { value: "60,300", selected: true }, "1 min before, 5 after"), h("option", { value: "300,900" }, "5 min before, 15 after"));
   const keepSel = h("select", null, h("option", { value: "" }, "All episodes"), ...[3, 5, 10].map((n) => h("option", { value: n }, "Newest " + n)));
@@ -1669,20 +1737,32 @@ function guidePreview() {
   const vbox = h("div", { class: "pv-vid" }, video, who, snd);
   vbox.hidden = true;
   const el = h("section", { class: "tvprev", "aria-live": "polite" }, art, h("div", { class: "pv-in" }, title, meta, text, go, rec), vbox);
-  let act = null, hls = null, sid = null, cur = null, gen = 0;
-  const release = (id) => id && api(`/api/hls/${id}`, { method: "DELETE", keepalive: true }).catch(() => {});
-  const drop = () => { hls?.destroy(); hls = null; video.removeAttribute("src"); video.load(); };
-  const stop = () => { gen++; cur = null; drop(); vbox.hidden = true; release(sid); sid = null; };
+  let act = null, hls = null, stopTransport = null, owner = null, sid = null, cur = null, gen = 0;
+  const release = (session, id) => id && session.api(`/api/hls/${id}`, { method: "DELETE", keepalive: true }).catch(() => {});
+  const drop = () => {
+    hls?.destroy(); hls = null;
+    stopTransport?.(); stopTransport = null;
+    video.removeAttribute("src"); video.load();
+  };
+  const stop = () => { gen++; cur = null; drop(); vbox.hidden = true; release(owner, sid); sid = null; owner = null; };
   go.onclick = () => { stop(); act?.(); };
   async function live(ch) {
-    if (cur === ch.id) return;
-    const mine = ++gen; cur = ch.id; const old = sid; sid = null;
+    const session = sourceSession ?? captureSession();
+    if (cur === ch.id && owner === session) return;
+    const old = owner === session ? sid : null;
+    if (owner !== session) release(owner, sid);
+    const mine = ++gen; cur = ch.id; owner = session; sid = null;
     drop(); who.textContent = ch.name; vbox.hidden = false;
     try {
-      const pb = await api(`/api/live/channels/${ch.id}/playback`, { method: "POST", body: { replace: old } });
-      if (mine !== gen) return release(pb.sid);
+      const pb = await session.api(`/api/live/channels/${ch.id}/playback`, { method: "POST", body: { replace: old, transport: liveTransport() } });
+      if (mine !== gen || !session.isCurrent()) {
+        release(session, pb.sid);
+        if (mine === gen) stop();
+        return;
+      }
       sid = pb.sid;
-      if (pb.mode === "hls" && window.Hls?.isSupported()) { hls = new window.Hls({ enableWorker: true, maxBufferLength: 20 }); hls.on(window.Hls.Events.ERROR, (_, d) => { if (d.fatal) stop(); }); hls.loadSource(pb.url); hls.attachMedia(video); }
+      if (isLiveTransport(pb)) stopTransport = attachLiveTransport(video, session.url(pb.url), stop);
+      else if (pb.mode === "hls" && window.Hls?.isSupported()) { hls = new window.Hls({ enableWorker: true, maxBufferLength: 20 }); hls.on(window.Hls.Events.ERROR, (_, d) => { if (d.fatal) stop(); }); hls.loadSource(pb.url); hls.attachMedia(video); }
       else video.src = pb.url;
       video.play().catch(() => {});
     } catch { if (mine === gen) stop(); } // all tuners busy or signal down: just no preview
@@ -1779,6 +1859,7 @@ for (const ev of ["play", "playing", "pause", "ended", "loadstart"]) document.ad
 let routeRevision = 0;
 async function route() {
   const revision = ++routeRevision;
+  const session = captureSession();
   clearInterval(heroTimer);
   leave?.(); leave = null;
   const [, name = "home", arg] = location.hash.replace(/^#/, "").split("/");
@@ -1791,14 +1872,14 @@ async function route() {
   nav.querySelector("a.more")?.classList.toggle("on", name === "more" || !!nav.querySelector("a.sec.on"));
   // Keep the old page (and its clicked poster) on screen for fast loads so the shared "hero" View Transition has something to morph from; slow loads get the skeleton.
   const wait = setTimeout(() => {
-    if (revision === routeRevision) view.replaceChildren(skeleton(8));
+    if (revision === routeRevision && session.isCurrent()) view.replaceChildren(skeleton(8));
   }, 250);
   try {
-    const el = await fn(arg ? decodeURIComponent(arg) : arg);
+    const el = await fn(arg ? decodeURIComponent(arg) : arg, session);
     clearTimeout(wait);
-    if (revision !== routeRevision) return;
+    if (revision !== routeRevision || !session.isCurrent()) return;
     const swap = () => {
-      if (revision !== routeRevision) return;
+      if (revision !== routeRevision || !session.isCurrent()) return;
       view.replaceChildren(el);
       window.scrollTo(0, 0);
       syncNow();
@@ -1825,10 +1906,15 @@ function avatarEl(p) {
 }
 
 // Admin only: "browse as" another profile. Hidden until at least one more profile exists.
-async function profileSwitcher(me) {
+async function profileSwitcher(me, accountSession = null) {
   document.getElementById("profile")?.remove();
   const list = me.kind === "admin" ? await api("/api/profiles").catch(() => []) : [];
   if (me.kind === "admin" && !list.some((p) => String(p.id) === getProfile())) setProfile(null);
+  const session = captureSession();
+  if (!offline.currentOwner(session)) {
+    await offline.confirmProfile(session, accountSession === session ? me : undefined).catch(() => {});
+    offline.purgeExpired().catch(() => {});
+  }
   const avatar = avatarEl;
   const choose = chooseProfile = async (p) => {
     // Leaving a restricted profile for the admin one asks for the PIN, when one is set (a lock for a shared browser, not real isolation).
@@ -1837,7 +1923,7 @@ async function profileSwitcher(me) {
       const ok = pin != null && await api("/api/pin/verify", { method: "POST", body: { pin } }).then(() => true, (e) => { toast(e.message); return false; });
       if (!ok) return;
     }
-    setProfile(p.id === 1 ? null : String(p.id)); profileSwitcher(me); route();
+    setProfile(p.id === 1 ? null : String(p.id)); await profileSwitcher(me); route();
   };
   const cur = list.find((p) => String(p.id) === (getProfile() ?? "1")) || list[0] || { id: 0, name: me.name || "Profile" };
   const menu = h("div", { class: "pmenu", hidden: true },
@@ -1855,14 +1941,22 @@ async function boot() {
   searchBox.addEventListener("input", () => { clearTimeout(searchTimer); const v = searchBox.value.trim(); if (v.length >= 2) searchTimer = setTimeout(() => { location.hash = "#/search/" + encodeURIComponent(v); }, 350); });
   window.addEventListener("hashchange", route);
   if (getToken()) {
-    try { const me = await api("/api/me"); await profileSwitcher(me); document.getElementById("login").hidden = true; document.body.classList.remove("signed-out"); route(); diskWarning(me); return; } catch (e) {
+    try {
+      const session = captureSession(), me = await session.api("/api/me");
+      await profileSwitcher(me, session);
+      document.getElementById("login").hidden = true; document.body.classList.remove("signed-out"); route(); diskWarning(me); return;
+    } catch (e) {
       // server unreachable (fetch itself failed) and something is saved: open the Downloads view so it can be played
-      if (e instanceof TypeError && offline.list().length) { document.getElementById("login").hidden = true; document.body.classList.remove("signed-out"); location.hash = "#/downloads"; route(); return; }
+      if (e instanceof TypeError && await offline.restoreProfile()) {
+        await offline.purgeExpired();
+        if (offline.list().length) {
+          document.getElementById("login").hidden = true; document.body.classList.remove("signed-out"); location.hash = "#/downloads"; route(); return;
+        }
+      }
     }
   }
   signIn();
 }
-offline.purgeExpired().catch(() => {});
 boot();
 
 // Header turns solid once the page scrolls (it floats over the hero on Home).

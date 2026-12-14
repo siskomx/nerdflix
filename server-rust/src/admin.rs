@@ -129,12 +129,13 @@ async fn storage(
     .map_err(ApiError::internal)?
 }
 
-pub fn start_backups(state: &Shared) {
+pub fn start_backups(state: &Shared) -> Vec<tokio::task::JoinHandle<()>> {
+    let mut tasks = Vec::new();
     if let Ok(target) = env::var("HEARTBEAT_URL")
         && let Ok(url) = crate::network::http_url(&target)
     {
         let heartbeat = std::sync::Arc::downgrade(state);
-        tokio::spawn(async move {
+        tasks.push(tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(300));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
@@ -151,10 +152,10 @@ pub fn start_backups(state: &Shared) {
                     let _ = CLIENT.get(url.clone()).send().await;
                 }
             }
-        });
+        }));
     }
     let state = std::sync::Arc::downgrade(state);
-    tokio::spawn(async move {
+    tasks.push(tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(3600));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -164,7 +165,8 @@ pub fn start_backups(state: &Shared) {
                 eprintln!("database backup failed: {error}");
             }
         }
-    });
+    }));
+    tasks
 }
 
 async fn run_backup(state: Shared) -> anyhow::Result<()> {

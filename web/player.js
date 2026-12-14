@@ -1,7 +1,8 @@
 // Persistent player: full overlay or mini bar, direct play / HLS (hls.js), subtitles, audio, quality, skip markers,
 // auto-next, progress saving and Cast (Remote Playback API).
-import { urlFor } from "./offline.js";
-import { api, fmtClock, epLabel, getProfile, getToken, img } from "./api.js";
+import { currentOwner as offlineOwner, urlFor } from "./offline.js";
+import { bus, captureSession, fmtClock, epLabel, img } from "./api.js";
+import { attachLiveTransport, isLiveTransport, liveTransport } from "./live-ts.js";
 import { h, icon, toast } from "./ui.js";
 import { setTrackGain } from "./audiofx.js";
 import { createViz, vizOn, setViz, STYLES, vizStyle, setVizStyle } from "./viz.js";
@@ -27,7 +28,10 @@ function deviceCaps() {
 }
 
 export function createPlayer(root) {
-  const S = { item: null, queue: [], qi: 0, pb: null, base: 0, hls: null, maxHeight: 0, subIdx: -1, saveTimer: 0, lastSave: 0, markers: [], mode: "hidden", cast: null, hideTimer: 0, resumeAt: 0, next: null, speed: 1, channel: null, chapters: [], sleep: null, trick: null };
+  const S = { item: null, owner: null, queue: [], qi: 0, pb: null, base: 0, hls: null, maxHeight: 0, subIdx: -1, saveTimer: 0, lastSave: 0, markers: [], mode: "hidden", cast: null, hideTimer: 0, resumeAt: 0, next: null, speed: 1, channel: null, chapters: [], sleep: null, trick: null };
+  const stopSession = (session, sid) => {
+    if (sid) session.api(`/api/hls/${sid}`, { method: "DELETE", keepalive: true }).catch(() => {});
+  };
   const video = h("video", { playsInline: true, preload: "auto", crossOrigin: "anonymous" });
   const castVid = h("video", { hidden: true, crossOrigin: "anonymous" });
   let active = video;
@@ -57,12 +61,16 @@ export function createPlayer(root) {
   const castBtn = h("button", { class: "ib", title: "Cast to TV", hidden: !canCast, onclick: () => startCast() }, icon("cast"));
   // Hands what is playing to another paired device (e.g. the TV app, which polls for it) and stops here.
   const tvBtn = h("button", { class: "ib txt", title: "Continue on another device", onclick: async () => {
-    const it = S.item; if (!it || it.type === "live") return;
-    const ds = await api("/api/devices").catch(() => []);
+    const owner = S.owner, it = S.item;
+    if (!it || it.type === "live") return;
+    const ds = await owner.session.api("/api/devices").catch(() => []);
+    if (S.owner !== owner) return;
     const d = ds.length === 1 ? ds[0] : ds[Number(prompt("Send to which device?\n" + ds.map((x, i) => `${i + 1}. ${x.name}`).join("\n"), "1")) - 1];
     if (!d) return toast("No device chosen");
-    await api("/api/handoff", { method: "POST", body: { deviceId: d.id, itemId: it.id, pos: pos() } });
-    toast("Sent to " + d.name); active.pause();
+    try {
+      await owner.session.api("/api/handoff", { method: "POST", body: { deviceId: d.id, itemId: it.id, pos: pos() } });
+      if (S.owner === owner) { toast("Sent to " + d.name); active.pause(); }
+    } catch (e) { if (S.owner === owner) toast(e.message); }
   } }, "TV");
   const skipBtn = h("button", { class: "btn primary skip", hidden: true });
   const nextCard = h("div", { class: "nextcard", hidden: true });
@@ -136,7 +144,7 @@ export function createPlayer(root) {
   function showRecs() {
     if (S.mode !== "full" || S.channel || !S.item || S.item.type === "track" || !S.similar?.length) return;
     recs.replaceChildren(h("div", { class: "recs-h" }, "More like this"),
-      h("div", { class: "recs-row" }, S.similar.slice(0, 12).map((s) => h("button", { class: "rec", onclick: () => start(s, { fresh: true }) },
+      h("div", { class: "recs-row" }, S.similar.slice(0, 12).map((s) => h("button", { class: "rec", onclick: () => start(s, { fresh: true, session: S.owner.session }) },
         s.poster ? h("img", { src: img(s.poster, "w342"), alt: "", loading: "lazy" }) : h("span", { class: "rec-n" }, s.title.slice(0, 1)),
         h("span", null, s.title), s.year ? h("small", null, s.year) : null))));
     recs.hidden = false;
@@ -183,33 +191,38 @@ export function createPlayer(root) {
 
   async function load(start, opts = {}) {
     const it = S.item;
+    const owner = S.owner;
+    if (!owner || !it) return;
     spinner.hidden = false; errBox.hidden = true;
     const old = S.pb?.sid;
+    const { session } = owner;
     teardownMedia();
     // A newer load (quick channel zaps, a seek during a slow tune) wins: the older answer is dropped and its session stopped so it cannot hold a tuner.
-    const guard = loadGuard(S, (p) => { if (p?.sid) api(`/api/hls/${p.sid}`, { method: "DELETE", keepalive: true }).catch(() => {}); });
+    const guard = loadGuard(S, (p) => stopSession(session, p?.sid));
     const stale = guard.stale;
     try {
       if (S.channel?.live) {
         // SAP / extra audio and picture subtitles: the server lists the stream's tracks; picking one restarts the tuner with it
-        const pb = await api(`/api/live/channels/${S.channel.id}/playback`, { method: "POST", body: { replace: old, audio: opts.audioIndex ?? S.audioIndex, sub: S.burn } });
+        const pb = await session.api(`/api/live/channels/${S.channel.id}/playback`, { method: "POST", body: { replace: old, audio: opts.audioIndex ?? S.audioIndex, sub: S.burn, transport: liveTransport() } });
         if (stale(pb)) return;
         setTrackGain(video, null); // no loudness data for live, but a previous track's gain must not carry over
         const lab = (t, i, what) => (t.lang ? t.lang.toUpperCase() : what + " " + (i + 1)) + " · " + t.codec;
         S.pb = { ...pb, subtitles: [], audio: (pb.audioTracks || []).map((t, i) => ({ index: t.index, label: lab(t, i, "Audio") })), bitmapSubtitles: (pb.subTracks || []).map((t, i) => ({ index: t.index, label: lab(t, i, "Subtitle") })), plan: { reasons: ["live"] } }; S.base = 0; S.audioIndex = pb.audioSel ?? undefined;
+        S.loadedOwner = owner;
         attach(S.pb, 0); dur.textContent = ""; return;
       }
       if (it.offline) { // saved file: no server round trip, no transcode
-        if (S.blob) URL.revokeObjectURL(S.blob);
-        S.blob = await urlFor(it.id);
-        if (!guard.current()) return;
+        const blob = await urlFor(it, owner.offline);
+        if (!guard.current()) { URL.revokeObjectURL(blob); return; }
+        S.blob = blob;
         setTrackGain(video, null);
         S.pb = { mode: "direct", url: S.blob, subtitles: [], audio: [], bitmapSubtitles: [], plan: { reasons: [] }, gain: null }; S.base = 0; S.audioIndex = undefined;
+        S.loadedOwner = owner;
         attach(S.pb, start); return;
       }
-      const pb = await api(`/api/media/${it.id}/playback`, { method: "POST", body: { caps: deviceCaps(), start, maxHeight: S.maxHeight || undefined, audioIndex: opts.audioIndex ?? S.audioIndex, cast: !!S.cast, castBase: S.cast && location.protocol === "https:" ? location.origin : undefined, burnSub: S.burn, replace: old } });
+      const pb = await session.api(`/api/media/${it.id}/playback`, { method: "POST", body: { caps: deviceCaps(), start, maxHeight: S.maxHeight || undefined, audioIndex: opts.audioIndex ?? S.audioIndex, cast: !!S.cast, castBase: S.cast && location.protocol === "https:" ? location.origin : undefined, burnSub: S.burn, replace: old } });
       if (stale(pb)) return;
-      S.pb = pb; setTrackGain(video, pb.gain ?? null); S.base = pb.mode === "hls" ? pb.start : 0; S.audioIndex = pb.audioIndex;
+      S.pb = pb; S.loadedOwner = owner; setTrackGain(video, pb.gain ?? null); S.base = pb.mode === "hls" ? pb.start : 0; S.audioIndex = pb.audioIndex;
       if (S.subIdx === undefined) S.subIdx = pb.subtitleIndex ?? -1; // server suggestion from the language settings, until the viewer picks
       if (!S.cast && pb.mode === "hls" && pb.plan?.reasons?.includes("burn-in subtitles")) {
         await waitForBurnedPlaylist(pb.url);
@@ -224,7 +237,10 @@ export function createPlayer(root) {
     const el = S.cast ? castVid : video;
     active = el;
     el.querySelectorAll("track").forEach((t) => t.remove());
-    if (pb.mode === "hls") {
+    if (isLiveTransport(pb)) {
+      const url = S.owner.session.url(pb.url);
+      S.stopTransport = attachLiveTransport(el, url, () => showError("Could not decode the live MPEG-TS stream"));
+    } else if (pb.mode === "hls") {
       if (!S.cast && window.Hls?.isSupported()) {
         S.hls = new window.Hls({ enableWorker: true, maxBufferLength: 30, manifestLoadingMaxRetry: 6 });
         S.hls.on(window.Hls.Events.ERROR, (_, d) => { if (!d.fatal) return;
@@ -260,7 +276,9 @@ export function createPlayer(root) {
   function teardownMedia() {
     playlistWait?.abort();
     S.hls?.destroy(); S.hls = null;
+    S.stopTransport?.(); S.stopTransport = null;
     for (const v of [video, castVid]) { v.removeAttribute("src"); v.load(); }
+    if (S.blob) { URL.revokeObjectURL(S.blob); S.blob = null; }
   }
 
   function showError(msg) {
@@ -282,7 +300,7 @@ export function createPlayer(root) {
   const unburn = () => { if (S.burn != null) { S.burn = undefined; restartAt(pos()); } };
 
   // Remember the last subtitle pick for the "learn from what I pick" mode (language code, or "off").
-  const learnSub = (lang) => { const l = lang === "off" ? "off" : (lang || "").slice(0, 3); if (l) api("/api/settings", { method: "PUT", body: { subLearned: l } }).catch(() => {}); };
+  const learnSub = (lang) => { const l = lang === "off" ? "off" : (lang || "").slice(0, 3); if (l) S.owner?.session.api("/api/settings", { method: "PUT", body: { subLearned: l } }).catch(() => {}); };
 
   // ---- sleep timer: pauses after N minutes, or at the end of the current chapter (-1) ----
   const fmtT = (t) => { t = Math.floor(t); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`; };
@@ -382,8 +400,9 @@ export function createPlayer(root) {
   }
   async function playNext() {
     clearInterval(nextTimer); nextCard.hidden = true;
-    if (S.qi + 1 < S.queue.length) return start(S.queue[S.qi + 1], { queue: S.queue, index: S.qi + 1, fresh: true });
-    if (S.next) return start(S.next, { fresh: true });
+    if (!S.owner) return;
+    if (S.qi + 1 < S.queue.length) return start(S.queue[S.qi + 1], { queue: S.queue, index: S.qi + 1, fresh: true, session: S.owner.session });
+    if (S.next) return start(S.next, { fresh: true, session: S.owner.session });
   }
 
   // ---- scrobbling: count real listening time (seeks do not add), report once the track has played long enough ----
@@ -395,7 +414,7 @@ export function createPlayer(root) {
     scrob.last = t;
     if (d >= 30 && scrob.played >= Math.min(240, d / 2)) {
       scrob.sent = true; // same rule as the server; it checks again before submitting
-      api("/api/scrobble", { method: "POST", body: { id: S.item.id, startedAt: scrob.startedAt, playedSec: scrob.played } }).catch(() => {});
+      S.owner.session.api("/api/scrobble", { method: "POST", body: { id: S.owner.id, startedAt: scrob.startedAt, playedSec: scrob.played } }).catch(() => {});
     }
   }
 
@@ -403,8 +422,8 @@ export function createPlayer(root) {
   function saveProgress(final) {
     S.lastSave = Date.now();
     const d = total();
-    if (!S.item || S.channel || !d || (pos() < 1 && !final)) return; // channel viewing is not watch history
-    api(`/api/media/${S.item.id}/progress`, { method: "PUT", body: { pos: Math.min(pos(), d), duration: d }, keepalive: true }).catch(() => {});
+    if (!S.item || S.loadedOwner !== S.owner || S.channel || !d || (pos() < 1 && !final)) return; // channel viewing is not watch history
+    S.owner.session.api(`/api/media/${S.owner.id}/progress`, { method: "PUT", body: { pos: Math.min(pos(), d), duration: d }, keepalive: true }).catch(() => {});
   }
 
   // ---- video events -----------------------------------------------------------------------
@@ -416,11 +435,11 @@ export function createPlayer(root) {
     v.addEventListener("playing", () => (spinner.hidden = true));
     // Phone app: tell the native shell when something is playing so it can keep the app alive in the background.
     for (const ev of ["play", "pause", "ended"]) v.addEventListener(ev, () => { if (v === active) try { window.HmpAndroid?.playing(!v.paused && !v.ended); } catch { /* not the phone app */ } });
-    v.addEventListener("ended", () => { if (v !== active) return; if (S.channel?.live) return load(0); if (S.channel) return tune(S.channel.id, S.channel.ids); saveProgress(true); if (upNext()) playNext(); else { setPlayIcon(false); showRecs(); } });
+    v.addEventListener("ended", () => { if (v !== active || !S.owner) return; if (S.channel?.live) return load(0); if (S.channel) return tune(S.channel.id, S.channel.ids, S.owner.session); saveProgress(true); if (upNext()) playNext(); else { setPlayIcon(false); showRecs(); } });
   }
   // seek-bar preview: hover/drag shows the sprite-sheet frame for that time (server builds the sheet on first ask; no sheet = time only)
   let tipX = null;
-  const activeTrick = (trick) => trick === S.trick && trick.token === getToken() && trick.profile === getProfile();
+  const activeTrick = (trick) => trick === S.trick && trick.owner === S.owner;
   const drawTip = () => {
     if (tipX === null) return;
     const r = seekBar.getBoundingClientRect(), f = Math.min(1, Math.max(0, (tipX - r.left) / r.width)), t = f * total();
@@ -450,7 +469,7 @@ export function createPlayer(root) {
     if (!activeTrick(trick) || !trick.sheet || trick.requested) return;
     trick.requested = true;
     try {
-      const response = await fetch(trick.sheet.url, { signal: trick.abort.signal });
+      const response = await fetch(trick.owner.session.url(trick.sheet.url), { signal: trick.abort.signal, redirect: "error" });
       if (response.status === 401 && !trick.renewed) {
         await response.body?.cancel();
         if (!activeTrick(trick)) return;
@@ -469,7 +488,7 @@ export function createPlayer(root) {
   const loadTrick = async (trick, tries = 0) => {
     if (!activeTrick(trick)) return;
     try {
-      const sheet = await api(`/api/media/${trick.id}/trickplay`, { signal: trick.abort.signal });
+      const sheet = await trick.owner.session.api(`/api/media/${trick.id}/trickplay`, { signal: trick.abort.signal });
       if (!activeTrick(trick)) return;
       if (sheet.status === "ready") {
         trick.sheet = sheet;
@@ -489,7 +508,7 @@ export function createPlayer(root) {
   seekBar.addEventListener("input", () => { cur.textContent = fmtClock((seekBar.value / 1000) * total()); });
   seekBar.addEventListener("change", () => seekTo((seekBar.value / 1000) * total()));
   video.addEventListener("volumechange", syncVol);
-  window.addEventListener("pagehide", () => { saveProgress(); const sid = S.pb?.sid; if (sid && S.item) api(`/api/hls/${sid}`, { method: "DELETE", keepalive: true }).catch(() => {}); }); // frees the tuner/transcode when the tab closes
+  window.addEventListener("pagehide", () => { saveProgress(); if (S.owner) stopSession(S.owner.session, S.pb?.sid); });
   document.addEventListener("keydown", (e) => {
     if (S.mode !== "full" || /input|textarea|select/i.test(e.target.tagName) && e.target.type !== "range") return;
     if (e.ctrlKey || e.metaKey || e.altKey) return; // browser shortcuts (Ctrl+L, Alt+Left, Ctrl+F) stay the browser's
@@ -510,7 +529,7 @@ export function createPlayer(root) {
     on("seekbackward", (d) => !S.channel?.live && seekTo(Math.max(0, pos() - (d.seekOffset || 10))));
     on("seekforward", (d) => !S.channel?.live && seekTo(pos() + (d.seekOffset || 10)));
     on("seekto", (d) => !S.channel?.live && seekTo(d.seekTime));
-    on("previoustrack", () => (S.qi > 0 ? start(S.queue[S.qi - 1], { queue: S.queue, index: S.qi - 1, fresh: true }) : seekTo(0)));
+    on("previoustrack", () => (S.qi > 0 && S.owner ? start(S.queue[S.qi - 1], { queue: S.queue, index: S.qi - 1, fresh: true, session: S.owner.session }) : seekTo(0)));
   }
   const toggleFull = () => (document.fullscreenElement ? document.exitFullscreen() : root.requestFullscreen?.());
   // Phones: a film in fullscreen turns the screen to landscape (where the browser allows it); leaving fullscreen frees it again.
@@ -571,12 +590,38 @@ export function createPlayer(root) {
   }
 
   // ---- public ------------------------------------------------------------------------------------
-  async function start(item, { queue = [], index = 0, fresh = false, from, channel = null } = {}) {
-    if (S.item) saveProgress(true);
+  async function start(item, { queue = [], index = 0, fresh = false, from, channel = null, session = captureSession() } = {}) {
+    S.tuneRequest = null;
+    if (S.owner) {
+      saveProgress(true);
+      if (S.owner.session !== session) {
+        stopSession(S.owner.session, S.pb?.sid);
+        S.pb = null;
+      }
+    }
+    const owner = Object.freeze({ session, kind: item.type, id: item.id, offline: item.offline ? offlineOwner(session) : null });
+    S.owner = owner;
     clearTrick();
     clearInterval(nextTimer); nextCard.hidden = true; hideRecs(); S.similar = [];
     if (channel && S.channel && channel !== S.channel) channel.prev = S.channel.id !== channel.id ? S.channel.id : S.channel.prev; // remembered for the Last button
-    S.channel = channel; chBtns.hidden = !channel; if (channel && !S.favs && !S.favsLoading) { S.favsLoading = true; api("/api/tv/favs").then((f) => { S.favs = new Set(f); syncFav(); }).catch(() => { S.favsLoading = false; }); } drawStrip(); showInfo(); syncFav(); startOverBtn.hidden = !!channel?.live; castBtn.hidden = !canCast || !!channel?.live; seekBar.disabled = !!channel?.live; S.item = item; S.queue = queue; S.qi = index; S.subIdx = undefined; S.burn = undefined; S.audioIndex = undefined; S.next = null; S.markers = []; clearCast();
+    if (S.favSession !== session) {
+      S.favSession = session;
+      S.favs = null;
+      S.favsLoading = false;
+      S.zapMode = "all";
+      songs.clear();
+    }
+    S.channel = channel;
+    chBtns.hidden = !channel;
+    if (channel && !S.favs && !S.favsLoading) {
+      S.favsLoading = true;
+      session.api("/api/tv/favs").then((f) => {
+        if (S.favSession === session) { S.favs = new Set(f); syncFav(); }
+      }).finally(() => {
+        if (S.favSession === session) S.favsLoading = false;
+      }).catch(() => {});
+    }
+    drawStrip(); showInfo(); syncFav(); startOverBtn.hidden = !!channel?.live; castBtn.hidden = !canCast || !!channel?.live; seekBar.disabled = !!channel?.live; S.item = item; S.queue = queue; S.qi = index; S.subIdx = undefined; S.burn = undefined; S.audioIndex = undefined; S.next = null; S.markers = []; clearCast();
     scrob = { startedAt: Date.now(), played: 0, last: null, sent: false };
     title.textContent = item.title;
     sub.textContent = channel ? channel.label : item.type === "episode" ? epLabel(item) : item.type === "track" ? [item.artist, item.album].filter(Boolean).join(" — ") : item.year ?? "";
@@ -589,14 +634,16 @@ export function createPlayer(root) {
     }
     S.wasPlaying = true;
     setSleep(0); S.chapters = []; S.lyrics = null; lyrIdx = -2; lyr.hidden = true;
-    if (item.type === "track") api(`/api/media/${item.id}/lyrics`).then((l) => { if (S.item?.id === item.id) S.lyrics = l; }).catch(() => {});
+    if (item.type === "track") session.api(`/api/media/${item.id}/lyrics`).then((l) => { if (S.owner === owner) S.lyrics = l; }).catch(() => {});
     if (item.type !== "track" && !item.offline && !channel) {
-      S.trick = { id: item.id, token: getToken(), profile: getProfile(), abort: new AbortController() };
+      S.trick = { id: item.id, owner, abort: new AbortController() };
       void loadTrick(S.trick);
     }
-    if (item.type === "track") api(`/api/media/${item.id}/chapters`).then((c) => { if (S.item?.id === item.id) S.chapters = c; }).catch(() => {});
-    if (!channel?.live) api(`/api/media/${item.id}`).then((d) => { if (S.item?.id === item.id) S.markers = d.markers; S.similar = d.similar ?? []; }).catch(() => {});
-    if (item.type === "episode" && !queue.length) api(`/api/media/${item.id}/next`).then((n) => { if (S.item?.id === item.id) S.next = n; }).catch(() => {});
+    if (item.type === "track") session.api(`/api/media/${item.id}/chapters`).then((c) => { if (S.owner === owner) S.chapters = c; }).catch(() => {});
+    if (!channel?.live) session.api(`/api/media/${item.id}`).then((d) => {
+      if (S.owner === owner) { S.markers = d.markers; S.similar = d.similar ?? []; }
+    }).catch(() => {});
+    if (item.type === "episode" && !queue.length) session.api(`/api/media/${item.id}/next`).then((n) => { if (S.owner === owner) S.next = n; }).catch(() => {});
     const resume = from ?? (!fresh && item.progress?.resumable ? item.progress.pos : 0);
     await load(resume);
   }
@@ -627,10 +674,10 @@ export function createPlayer(root) {
     const c = S.channel, n = c?.list?.length || 0;
     chStrip.hidden = n < 2;
     if (chStrip.hidden) return;
-    const L = zapList(), p = L.indexOf(c.ids.indexOf(c.id));
+    const L = zapList(), p = L.indexOf(c.ids.indexOf(c.id)), { session } = S.owner;
     chStrip.replaceChildren(...[-1, 1].map((d) => {
       const x = c.list[L[(p + d + L.length) % L.length]];
-      if (/^radio/i.test(x.group || "") && !songs.has(x.id)) { songs.set(x.id, ""); api(`/api/live/channels/${x.id}/nowplaying`).then((r) => { if (r?.title) { songs.set(x.id, r.title); if (S.channel === c) drawStrip(); } }).catch(() => {}); }
+      if (/^radio/i.test(x.group || "") && !songs.has(x.id)) { songs.set(x.id, ""); session.api(`/api/live/channels/${x.id}/nowplaying`).then((r) => { if (r?.title && S.favSession === session) { songs.set(x.id, r.title); if (S.channel === c) drawStrip(); } }).catch(() => {}); }
       return h("button", { class: "chn " + (d < 0 ? "prev" : "next"), title: d < 0 ? "Previous channel (Page Down)" : "Next channel (Page Up)", onclick: () => chStep(d) },
         d < 0 ? h("span", { class: "ar" }, "‹") : null,
         x.logo ? h("img", { src: x.logo, alt: "", referrerPolicy: "no-referrer" }) : h("span", { class: "lg" }, (x.name || "?").slice(0, 1)),
@@ -640,18 +687,21 @@ export function createPlayer(root) {
   }
 
   // ---- live channel: join the schedule at the current offset; when a programme ends, join again (stays in sync with the clock) ----
-  async function tune(id, ids) {
+  async function tune(id, ids, session = captureSession()) {
+    const pending = {};
+    S.tuneRequest = pending;
     try {
-      const n = await api(`/api/tv/now/${id}`);
+      const n = await session.api(`/api/tv/now/${id}`);
+      if (S.tuneRequest !== pending) return;
       const channel = { id, ids, label: `CH ${n.channel.number} · ${n.channel.name}` };
-      await start(n.now.item, { from: n.now.offset, fresh: true, channel });
-      const g = await api(`/api/tv/guide?at=${Date.now()}&hours=1`).catch(() => []), by = new Map(g.map((r) => [r.id, r]));
+      await start(n.now.item, { from: n.now.offset, fresh: true, channel, session });
+      const g = await session.api(`/api/tv/guide?at=${Date.now()}&hours=1`).catch(() => []), by = new Map(g.map((r) => [r.id, r]));
       if (S.channel === channel) { channel.list = ids.map((i) => by.get(i) || { id: i }); drawStrip(); showInfo(); }
-    } catch (e) { errBox.hidden = false; errBox.textContent = e.message; }
+    } catch (e) { if (S.tuneRequest === pending) { errBox.hidden = false; errBox.textContent = e.message; } }
   }
   // ---- live TV (HDHomeRun / IPTV): no seeking, no history; `list` is the channel list CH+/CH- walks through ----
-  const tuneLive = (ch, list) => start({ id: "live" + ch.id, title: ch.name, type: "live" }, { from: 0, fresh: true, channel: { id: ch.id, ids: list.map((c) => c.id), list, live: true, label: `CH ${ch.number} · LIVE`, radio: /^radio/i.test(ch.group || "") } });
-  const chGo = (i) => { const c = S.channel; if (c.live) tuneLive(c.list[i], c.list); else tune(c.ids[i], c.ids); };
+  const tuneLive = (ch, list, session = captureSession()) => start({ id: "live" + ch.id, title: ch.name, type: "live" }, { from: 0, fresh: true, session, channel: { id: ch.id, ids: list.map((c) => c.id), list, live: true, label: `CH ${ch.number} · LIVE`, radio: /^radio/i.test(ch.group || "") } });
+  const chGo = (i) => { const c = S.channel, { session } = S.owner; if (c.live) tuneLive(c.list[i], c.list, session); else tune(c.ids[i], c.ids, session); };
   const chStep = (d) => {
     const c = S.channel; if (!c || !c.ids.length) return;
     const L = zapList(), p = L.indexOf(c.ids.indexOf(c.id));
@@ -673,7 +723,7 @@ export function createPlayer(root) {
     const c = S.channel; if (!c || !S.favs) return;
     const k = chKey(c, c.ids.indexOf(c.id)), on = !S.favs.has(k);
     on ? S.favs.add(k) : S.favs.delete(k);
-    api("/api/tv/favs", { method: "PUT", body: [...S.favs] }).catch(() => {});
+    S.owner.session.api("/api/tv/favs", { method: "PUT", body: [...S.favs] }).catch(() => {});
     syncFav(); toast(on ? "Added to favourites" : "Removed from favourites");
   }
   function zapToggle() {
@@ -710,21 +760,28 @@ export function createPlayer(root) {
     if (i >= 0 && c.ids[i] !== c.id) chGo(i); else if (b) { chNum.textContent = "No channel " + b; chNum.hidden = false; ntimer = setTimeout(() => { chNum.hidden = true; }, 1200); }
   };
   const numKey = (d) => { nbuf = (nbuf + d).slice(-4); chNum.textContent = nbuf; chNum.hidden = false; clearTimeout(ntimer); ntimer = setTimeout(numDone, 1500); };
-  const startOver = () => S.channel && S.item && start(S.item, { from: 0, fresh: true, channel: S.channel });
+  const startOver = () => S.channel && S.item && start(S.item, { from: 0, fresh: true, channel: S.channel, session: S.owner.session });
 
   function close() {
     saveProgress(true);
     clearTrick();
     clearInterval(nextTimer);
-    const sid = S.pb?.sid;
-    if (sid) api(`/api/hls/${sid}`, { method: "DELETE", keepalive: true }).catch(() => {});
+    if (S.owner) stopSession(S.owner.session, S.pb?.sid);
     S.loadSeq = (S.loadSeq || 0) + 1;
     clearCast();
+    S.item = null; S.owner = null; S.loadedOwner = null; S.pb = null; S.channel = null; S.tuneRequest = null;
     teardownMedia();
     if (document.fullscreenElement) document.exitFullscreen();
-    S.item = null; S.pb = null;
     setMode("hidden");
   }
+  bus.addEventListener("tokenchange", () => {
+    if (S.owner) close();
+    S.tuneRequest = null;
+    S.favSession = null;
+    S.favs = null;
+    S.favsLoading = false;
+    songs.clear();
+  });
 
   return { start, tune, tuneLive, close, setMode, get item() { return S.item; }, get mode() { return S.mode; }, get pos() { return S.item ? pos() : 0; } };
 }

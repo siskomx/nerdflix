@@ -16,6 +16,20 @@ android {
         versionCode = 5
         versionName = "0.5"
     }
+    // The isolated host variant uses the common manifest, web and JNI assets.
+    buildTypes.create("hostDebug") {
+        initWith(buildTypes.getByName("debug"))
+        applicationIdSuffix = ".host"
+        versionNameSuffix = "-host"
+        matchingFallbacks += "debug"
+    }
+    sourceSets["hostDebug"].apply {
+        manifest.srcFile("../../android-shared/src/host/AndroidManifest.xml")
+        java.srcDir("../../android-shared/src/host/java")
+        jniLibs.srcDir("../../server-android/build/jni")
+        assets.srcDir("../../server-android/build/assets")
+    }
+
     // Same signing setup as android-tv: keystore.properties (git-ignored); without it the release build is unsigned.
     val ks = rootProject.file("keystore.properties").takeIf { it.exists() }?.let { f -> Properties().apply { f.inputStream().use { load(it) } } }
     signingConfigs { if (ks != null) create("release") { storeFile = rootProject.file(ks["storeFile"] as String); storePassword = ks["storePassword"] as String; keyAlias = ks["keyAlias"] as String; keyPassword = ks["keyPassword"] as String } }
@@ -25,8 +39,32 @@ android {
     kotlinOptions { jvmTarget = "17" }
 }
 
+
+androidComponents {
+    onVariants(selector().withBuildType("hostDebug")) { variant ->
+        val assets = project.file("../../server-android/build")
+        val abis = listOf("arm64-v8a", "x86_64", "armeabi-v7a", "x86")
+        val staged = abis.take(2).filter { abi ->
+            assets.resolve("jni/$abi/libnerdflix_server_android.so").isFile
+        }
+        variant.packaging.jniLibs.excludes.addAll((abis - staged.toSet()).map { abi -> "**/$abi/*.so" })
+        tasks.matching { it.name == "mergeHostDebugJniLibFolders" }.configureEach {
+            doFirst {
+                check(staged.isNotEmpty() && assets.resolve("assets/host-web-version").isFile) {
+                    "Run server-android/prepare.ps1 before assembling the host APK."
+                }
+            }
+        }
+    }
+}
+
 dependencies {
+    add("hostDebugImplementation", "com.google.zxing:core:3.5.3")
+    add("hostDebugImplementation", "androidx.media3:media3-transformer:1.8.0")
+    add("hostDebugImplementation", "androidx.media3:media3-effect:1.8.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("androidx.activity:activity:1.10.1")
     implementation("androidx.core:core-ktx:1.16.0")
+    implementation("androidx.webkit:webkit:1.12.1")
 }

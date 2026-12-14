@@ -259,14 +259,27 @@ impl Auth {
     }
 
     pub fn sign_stream(&self, id: i64, expiration: i64) -> String {
+        self.sign_stream_message(&format!("{id}.{expiration}"))
+    }
+
+    pub(crate) fn sign_live_transport(&self, channel: i64, expiration: i64) -> String {
+        self.sign_stream_message(&format!("live-ts.{channel}.{expiration}"))
+    }
+
+    fn sign_stream_message(&self, message: &str) -> String {
         let mut mac = Hmac::<Sha256>::new_from_slice(self.stream_key.as_bytes())
             .expect("HMAC accepts any key length");
-        mac.update(format!("{id}.{expiration}").as_bytes());
+        mac.update(message.as_bytes());
         URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
     }
 
     pub fn verify_stream(&self, id: i64, expiration: i64, signature: &str) -> bool {
         expiration.saturating_mul(1000) >= now_ms()
             && bool::from(sha(&self.sign_stream(id, expiration)).ct_eq(&sha(signature)))
+    }
+
+    pub(crate) fn verify_live_transport(&self, channel: i64, expiration: i64, signature: &str) -> bool {
+        expiration.saturating_mul(1000) >= now_ms()
+            && bool::from(sha(&self.sign_live_transport(channel, expiration)).ct_eq(&sha(signature)))
     }
 }

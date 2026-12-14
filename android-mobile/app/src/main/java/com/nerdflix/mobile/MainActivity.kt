@@ -1,6 +1,7 @@
 package com.nerdflix.mobile
 
 import android.annotation.SuppressLint
+import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
@@ -21,23 +22,53 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.core.content.pm.PackageInfoCompat
 import org.json.JSONObject
+import org.json.JSONTokener
 import androidx.lifecycle.lifecycleScope
+import androidx.webkit.ScriptHandler
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 import com.nerdflix.discovery.advertisedServers
+import com.nerdflix.host.HostEntry
+import com.nerdflix.host.CombinedHttpError
+import com.nerdflix.host.CombinedSource
+import com.nerdflix.host.MediaOwner
+import com.nerdflix.host.RegisteredServer
+import com.nerdflix.host.ServerRegistry
+import com.nerdflix.host.SourceConnection
+import com.nerdflix.host.checkedOrigin
+import com.nerdflix.host.combinedRequest
 
 /** The phone app is the web UI in a WebView: ask for the server address once, then load it. Pairing and everything else happens in the page. */
 class MainActivity : ComponentActivity() {
     private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
+    private var registry: ServerRegistry? = null
+    private var localAddress: String? = null
+    private var pendingLocalToken: String? = null
     private var web: WebView? = null
+    private var displayedOrigin: String? = null
+    private var playingPage: WebView? = null
+    private var playingOrigin: String? = null
+    private var playbackServiceRunning = false
+    private val retiringPages = mutableSetOf<WebView>()
+    private var librariesMenu: View? = null
+    private var addressForm: View? = null
     private var fullscreen: View? = null
     private var hideFullscreen: (() -> Unit)? = null
     private var browser: View? = null // the built-in browser overlay, when open
     private var browserWeb: WebView? = null
     private var rootView: FrameLayout? = null
+    private var rememberingLibrary: Job? = null
     private val backCallback = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
             val overlay = browserWeb
@@ -46,6 +77,11 @@ class MainActivity : ComponentActivity() {
                 fullscreen != null -> hideFullscreen?.invoke()
                 overlay?.canGoBack() == true -> overlay.goBack()
                 browser != null -> closeBrowser()
+                addressForm != null && main != null -> {
+                    addressForm?.let { rootView?.removeView(it) }
+                    addressForm = null
+                    updateBackCallback()
+                }
                 main?.canGoBack() == true -> main.goBack()
                 else -> {
                     isEnabled = false
@@ -57,14 +93,211 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        HostEntry.track(this)
         onBackPressedDispatcher.addCallback(this, backCallback)
         if (android.os.Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1) // so the "Playing" notification shows
-        val url = prefs.getString("url", null)
-        if (url == null) askAddress() else openWeb(url)
+        val legacy = prefs.getString("url", null)
+        if (HostEntry.available(this)) {
+            val sources = ServerRegistry(this)
+            registry = sources
+            if (legacy != null) sources.migrate(legacy, emptyList(), null,
+                JSONObject().put("url", legacy).put("alt", prefs.getString("alt", "")).toString())
+            val url = sources.selected()?.takeUnless { it.local }?.origin
+                ?: sources.list().firstOrNull { !it.local }?.let { sources.choose(it.id)?.origin }
+            if (url == null) askAddress() else openWeb(url)
+        } else if (legacy == null) askAddress() else openWeb(legacy)
+    }
+
+    @Deprecated("Activity compatibility bridge")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == HostEntry.REQUEST && resultCode == RESULT_OK) {
+            val address = data?.getStringExtra(HostEntry.ADDRESS) ?: return
+            val device = data.getStringExtra(HostEntry.DEVICE) ?: return
+            if (Uri.parse(address).host != "127.0.0.1") return
+            val id = data.getStringExtra(HostEntry.HOST_ID) ?: return
+            registry?.enterLocal(address, id, device) ?: return
+            localAddress = address
+            pendingLocalToken = device
+            openWeb(address)
+        }
+    }
+
+    private fun hostButton() = Button(this).apply {
+        text = if (web == null) "Host on this device" else "Libraries"
+        setOnClickListener {
+            if (web == null) HostEntry.open(this@MainActivity, HostEntry.REQUEST)
+            else {
+                val sources = registry?.list().orEmpty()
+                val labels = sources.map { it.label } + listOf("All libraries", "Add server", "Settings · Server")
+                android.app.AlertDialog.Builder(this@MainActivity).setTitle("Libraries")
+                    .setItems(labels.toTypedArray()) { _, index ->
+                        val choice = sources.getOrNull(index)
+                        if (choice?.local == true || index == sources.size + 2) HostEntry.open(this@MainActivity, HostEntry.REQUEST)
+                        else if (choice != null) registry?.choose(choice.id)?.let { openWeb(it.origin) }
+                        else if (index == sources.size) chooseCombinedLibraries()
+                        else askAddress()
+                    }.setNeutralButton("Manage server") { _, _ -> manageServer() }.show()
+            }
+        }
+    }
+
+    private suspend fun browserCredential(page: WebView, origin: String): JSONObject? =
+        withTimeoutOrNull(2000) { suspendCancellableCoroutine { continuation ->
+            page.evaluateJavascript("""
+                (function() {
+                  if (location.origin !== ${JSONObject.quote(origin)}) return null;
+                  return JSON.stringify({token: localStorage.getItem("hmp_token")});
+                })()
+            """.trimIndent()) { result ->
+                if (continuation.isActive) continuation.resume(runCatching {
+                    (JSONTokener(result).nextValue() as? String)?.let(::JSONObject)
+                }.getOrNull())
+            }
+        } }
+
+    private suspend fun rememberBrowserSession(page: WebView, origin: String): Boolean {
+        val sources = registry ?: return false
+        val server = sources.selected()?.takeIf { it.origin == origin } ?: return false
+        val state = browserCredential(page, origin) ?: return false
+        if (page !== web || displayedOrigin != origin) return false
+        val token = (state.opt("token") as? String)?.takeIf { it.isNotBlank() && it.length <= 512 }
+        val profile = if (token == null) null else try {
+            val source = SourceConnection(MediaOwner(server.id, "", "browse", ""), origin, token)
+            pairedAdult(JSONObject(source.combinedRequest("GET", "/api/me")), token)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: CombinedHttpError) {
+            if (e.status != 401 && e.status != 403) return false
+            null
+        } catch (_: Exception) {
+            return false
+        }
+        val stillCurrent = page === web && displayedOrigin == origin && sources.selected()?.id == server.id
+        if (stillCurrent && browserCredential(page, origin)?.opt("token") == state.opt("token")
+            && page === web && sources.selected()?.id == server.id
+        ) {
+            sources.rememberBrowserProfile(server.id, origin, profile)
+            return profile != null
+        }
+        return false
+    }
+
+    private fun chooseCombinedLibraries() {
+        val page = web ?: return
+        val origin = displayedOrigin ?: return
+        rememberingLibrary?.cancel()
+        rememberingLibrary = lifecycleScope.launch {
+            val allowed = rememberBrowserSession(page, origin)
+            if (page !== web) return@launch
+            if (!allowed) {
+                Toast.makeText(this@MainActivity, "Pair an unlocked adult profile on this library first.", Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            val sources = registry?.list().orEmpty().mapNotNull { server ->
+                server.session()?.let { CombinedSource("${server.label} · ${server.profiles.first { p -> p.id == it.owner.profileId }.label}", it) }
+            }
+            if (sources.size < 2) {
+                Toast.makeText(this@MainActivity, "Open and pair a device on at least two libraries before using All libraries.", Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            val selected = BooleanArray(sources.size) { sources[it].session.origin == origin }
+            AlertDialog.Builder(this@MainActivity).setTitle("Choose library profiles")
+                .setMultiChoiceItems(sources.map { it.label }.toTypedArray(), selected) { _, index, checked ->
+                    selected[index] = checked
+                }
+                .setPositiveButton("Browse") { _, _ ->
+                    val chosen = sources.filterIndexed { index, _ -> selected[index] }
+                    if (chosen.isNotEmpty()) showPhoneLibraries(chosen, ::openCombinedTitle)
+                }
+                .setNegativeButton("Cancel", null).show()
+        }
+    }
+
+    private fun openCombinedTitle(source: CombinedSource, title: PhoneTitle) {
+        val currentPage = web
+        lifecycleScope.launch {
+            val available = try { source.session.isPairedAdult() } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) { false }
+            if (web !== currentPage) return@launch
+            val sources = registry ?: return@launch
+            val server = sources.list().firstOrNull { it.id == source.session.owner.serverId && it.origin == source.session.origin }
+            val verified = server?.profiles?.any { it.id == source.session.owner.profileId && source.session.matchesCredential(it.credential) } == true
+            if (!available || !verified) {
+                Toast.makeText(this@MainActivity, "Open this library and verify its paired profile before trying again.", Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            sources.choose(server.id)
+            openWeb(server.origin, source to title)
+        }
+    }
+
+    private fun navigateCombinedTitle(page: WebView, source: CombinedSource, title: PhoneTitle) {
+        lifecycleScope.launch {
+            val origin = source.session.origin
+            val token = browserCredential(page, origin)?.opt("token") as? String
+            if (page !== web || displayedOrigin != origin) return@launch
+            if (token == null || !source.session.matchesCredential(token)) {
+                Toast.makeText(this@MainActivity, "Sign in to this library with the paired profile to open this title.", Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            page.evaluateJavascript("""
+                if (location.origin === ${JSONObject.quote(origin)}) location.hash = "#/title/${title.id}";
+            """.trimIndent(), null)
+        }
+    }
+
+    private fun manageServer() {
+        val sources = registry ?: return
+        val remotes = sources.list().filterNot { it.local }
+        if (remotes.isEmpty()) return
+        android.app.AlertDialog.Builder(this).setTitle("Manage a saved server")
+            .setItems(remotes.map { it.label }.toTypedArray()) { _, index ->
+                val server = remotes[index]
+                val name = EditText(this).apply {
+                    setText(server.label)
+                    filters = arrayOf(android.text.InputFilter.LengthFilter(80))
+                    setSingleLine()
+                }
+                android.app.AlertDialog.Builder(this).setTitle("Manage ${server.label}").setView(name)
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Rename") { _, _ -> sources.rename(server.id, name.text.toString()) }
+                    .setNeutralButton("Forget") { _, _ ->
+                        android.app.AlertDialog.Builder(this).setTitle("Forget ${server.label}?")
+                            .setMessage("This library will require signing in again on this phone.")
+                            .setNegativeButton("Cancel", null)
+                            .setPositiveButton("Forget") { _, _ -> forgetLibrary(server) }.show()
+                    }.show()
+            }.show()
+    }
+
+    private fun forgetLibrary(server: RegisteredServer) {
+        val sources = registry ?: return
+        sources.forget(server.id, resetBrowser = true)
+        val visible = displayedOrigin == server.origin
+        val retired = if (visible) web else playingPage?.takeIf { playingOrigin == server.origin }
+        if (retired != null && retired === playingPage) {
+            playingPage = null
+            playingOrigin = null
+            syncPlaybackService(false)
+        }
+        if (visible) {
+            closeBrowser()
+            hideFullscreen?.invoke()
+            web = null
+            displayedOrigin = null
+        }
+        retired?.let { finishPlaybackPage(it, server.origin) }
+        if (visible) {
+            val next = sources.selected()?.takeUnless { it.local }
+            if (next == null) askAddress() else openWeb(next.origin)
+        }
     }
 
     // Other addresses of the same server (LAN, public name), saved space-separated; the first that answers /api/health replaces the main one.
-    private fun alts() = (prefs.getString("alt", "") ?: "").split(' ').filter { it.isNotBlank() }
+    private fun alts() = if (registry != null) emptyList() else (prefs.getString("alt", "") ?: "").split(' ').filter { it.isNotBlank() }
     /** Saved addresses after switching [old] -> [good]: all known ones except the one in use, http(s) only, no duplicates. */
     private fun saveAddresses(good: String, known: List<String>) {
         val rest = (listOf(prefs.getString("url", "") ?: "") + alts() + known).filter { it.startsWith("http://") || it.startsWith("https://") }.map { it.trimEnd('/') }.distinct().filter { it != good.trimEnd('/') }
@@ -94,13 +327,25 @@ class MainActivity : ComponentActivity() {
         val msg = TextView(this).apply { setTextColor(Color.LTGRAY); text = error ?: "Enter the address of your Nerdflix server." }
         val go = Button(this).apply {
             text = "Connect"
-            setOnClickListener { if (box.text.isNotBlank()) { val u = normalize(box.text.toString()); prefs.edit().putString("url", u).apply(); openWeb(u) } }
+            setOnClickListener {
+                if (box.text.isNotBlank()) {
+                    val address = normalize(box.text.toString())
+                    if (registry != null) {
+                        val selected = checkedOrigin(address)?.let { registry?.ensureRemote(it) }
+                        if (selected == null) msg.text = "Enter a valid HTTP or HTTPS server address."
+                        else openWeb(selected.origin)
+                    } else {
+                        prefs.edit().putString("url", address).apply()
+                        openWeb(address)
+                    }
+                }
+            }
         }
         val search = Button(this).apply {
             text = "Find servers nearby"
             setOnClickListener {
                 isEnabled = false
-                text = "Searching…"
+                text = "Searchingâ€¦"
                 lifecycleScope.launch {
                     val choices = advertisedServers(this@MainActivity)
                     if (!box.isAttachedToWindow) return@launch
@@ -116,27 +361,161 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        setContentView(LinearLayout(this).apply {
+        val form = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(64, 64, 64, 64); setBackgroundColor(Color.BLACK)
             addView(TextView(context).apply { text = "Nerdflix"; textSize = 28f; setTextColor(Color.WHITE) })
             addView(msg); addView(box); addView(go); addView(search)
-        })
+            if (HostEntry.available(this@MainActivity) && web == null) addView(hostButton())
+        }
+        val root = rootView
+        if (registry != null && root != null) {
+            addressForm?.let { root.removeView(it) }
+            addressForm = form
+            root.addView(form, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            form.isClickable = true
+            updateBackCallback()
+        } else setContentView(form)
+    }
+
+    private fun setPlaying(on: Boolean) {
+        val intent = Intent(this, KeepAlive::class.java)
+        if (on) startForegroundService(intent) else stopService(intent)
+    }
+
+    private fun syncPlaybackService(on: Boolean) {
+        if (playbackServiceRunning == on) return
+        if (runCatching { setPlaying(on) }.isSuccess) playbackServiceRunning = on
+    }
+
+    private fun releasePage(page: WebView) {
+        page.stopLoading()
+        (page.parent as? ViewGroup)?.removeView(page)
+        page.destroy()
+    }
+
+    private fun finishPlaybackPage(page: WebView, forgotten: String? = null) {
+        retiringPages.add(page)
+        page.alpha = 0f
+        page.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        fun dispose() {
+            if (retiringPages.remove(page)) releasePage(page)
+        }
+        page.postDelayed({ dispose() }, 750)
+        val clearSession = if (forgotten == null) "" else """
+            if (location.origin === ${JSONObject.quote(forgotten)}) {
+              localStorage.removeItem("hmp_token");
+              localStorage.removeItem("hmp_profile");
+              return true;
+            }
+        """.trimIndent()
+        page.evaluateJavascript("""
+            (function() {
+              if (window.dispatchEvent(new Event("nerdflix:close-player", {cancelable: true}))) {
+                window.dispatchEvent(new Event("pagehide"));
+                document.querySelectorAll("video,audio").forEach(media => media.pause());
+              }
+              $clearSession
+              return false;
+            })()
+        """.trimIndent()) { cleared ->
+            if (cleared == "true" && forgotten != null) registry?.browserResetDone(forgotten)
+            dispose()
+        }
+    }
+
+    private fun installLibraryBridge(view: WebView, origin: String) {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) ||
+            !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+        val origins = setOf(origin)
+        var reset: ScriptHandler? = null
+        WebViewCompat.addWebMessageListener(view, "NerdflixLibrary", origins) { source, message, sender, mainFrame, _ ->
+            if (!mainFrame || checkedOrigin(sender.toString()) != origin) return@addWebMessageListener
+            when (message.data) {
+                "playing" -> if (source === web || source === playingPage) {
+                    val previous = playingPage
+                    playingPage = source
+                    playingOrigin = origin
+                    if (previous != null && previous !== source && previous !== web) finishPlaybackPage(previous)
+                    syncPlaybackService(true)
+                }
+                "paused" -> if (source === playingPage) syncPlaybackService(false)
+                "browser" -> if (source === web) openBrowser()
+                "session-cleared" -> if (source === web && reset != null) {
+                    reset?.remove()
+                    reset = null
+                    registry?.browserResetDone(origin)
+                }
+            }
+        }
+        if (registry?.needsBrowserReset(origin) == true) {
+            reset = WebViewCompat.addDocumentStartJavaScript(view, """
+                if (window === window.top) {
+                  localStorage.removeItem("hmp_token");
+                  localStorage.removeItem("hmp_profile");
+                  NerdflixLibrary.postMessage("session-cleared");
+                }
+            """.trimIndent(), origins)
+        }
+        WebViewCompat.addDocumentStartJavaScript(view, """
+            if (window === window.top) {
+              window.HmpAndroid = Object.freeze({
+                playing: on => NerdflixLibrary.postMessage(on ? "playing" : "paused"),
+                openBrowser: () => NerdflixLibrary.postMessage("browser")
+              });
+            }
+        """.trimIndent(), origins)
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun openWeb(url: String) {
-        val root = FrameLayout(this)
+    private fun openWeb(url: String, requestedTitle: Pair<CombinedSource, PhoneTitle>? = null) {
+        rememberingLibrary?.cancel()
+        var pendingTitle = requestedTitle
+        val hybrid = registry != null
+        if (registry?.needsBrowserReset(url) == true && (
+                !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) ||
+                !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT))) {
+            askAddress("Update Android System WebView before signing in to this library again.")
+            return
+        }
+        val root = if (hybrid) rootView ?: FrameLayout(this) else FrameLayout(this)
+        if (hybrid) {
+            closeBrowser()
+            hideFullscreen?.invoke()
+            fullscreen?.let { root.removeView(it) }
+            fullscreen = null
+            hideFullscreen = null
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            addressForm?.let { root.removeView(it) }
+            addressForm = null
+            librariesMenu?.let { root.removeView(it) }
+            librariesMenu = null
+            val old = web
+            val retained = playingPage?.takeIf { playingOrigin == url }
+            if (old != null && old !== retained) {
+                if (old === playingPage) {
+                    old.alpha = 0f
+                    old.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                } else releasePage(old)
+            }
+            if (retained != null) {
+                if (url == localAddress) pendingLocalToken = null
+                retained.alpha = 1f
+                retained.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                showLibrary(root, retained, url)
+                requestedTitle?.let { navigateCombinedTitle(retained, it.first, it.second) }
+                return
+            }
+        }
         val w = WebView(this).apply {
             setBackgroundColor(Color.BLACK)
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.mediaPlaybackRequiresUserGesture = false
-            addJavascriptInterface(object { // the page calls HmpAndroid.playing(true|false) as media starts and stops
-                @android.webkit.JavascriptInterface fun playing(on: Boolean) = runOnUiThread {
-                    val i = Intent(this@MainActivity, KeepAlive::class.java)
-                    if (on) startForegroundService(i) else stopService(i)
-                }
+            if (hybrid) installLibraryBridge(this, url)
+            else addJavascriptInterface(object {
+                @android.webkit.JavascriptInterface fun playing(on: Boolean) = runOnUiThread { setPlaying(on) }
                 @android.webkit.JavascriptInterface fun endpoints(json: String) = runOnUiThread { // /api/endpoints from the server we are signed in to
+                    if (registry != null) return@runOnUiThread
                     runCatching { org.json.JSONObject(json).let { j -> listOf("lan", "direct").mapNotNull { k -> j.optString(k).takeIf { it.isNotEmpty() && it != "null" } } } }.getOrNull()?.let { saveAddresses(prefs.getString("url", url) ?: url, it) }
                 }
                 @android.webkit.JavascriptInterface fun openBrowser() = runOnUiThread { this@MainActivity.openBrowser() } // its presence tells the page this build has the browser
@@ -144,25 +523,63 @@ class MainActivity : ComponentActivity() {
             webViewClient = object : WebViewClient() {
                 // Links to other sites open in the browser; the server stays in the app.
                 override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean {
-                    if (r.url.scheme == "hmp-browser") { runOnUiThread { openBrowser() }; return true }
-                    if (r.url.host in (listOf(url) + alts()).map { Uri.parse(it).host }) return false
+                    if (hybrid) {
+                        if (!r.isForMainFrame) return false
+                        if (r.url.scheme == "hmp-browser") {
+                            val activeOrigin = v.url?.let(Uri::parse)?.let { checkedOrigin("${it.scheme}://${it.authority}") }
+                            if (r.hasGesture() && activeOrigin == url && v === web) openBrowser()
+                            return true
+                        }
+                        val loaded = checkedOrigin("${r.url.scheme}://${r.url.authority}")
+                        if (loaded == url) return false
+                        if (r.url.scheme !in setOf("http", "https")) return true
+                    } else if (r.url.scheme == "hmp-browser") {
+                        runOnUiThread { openBrowser() }
+                        return true
+                    } else if (r.url.host in (listOf(url) + alts()).map { Uri.parse(it).host }) return false
                     try { startActivity(Intent(Intent.ACTION_VIEW, r.url)) } catch (_: Exception) { /* no app handles this scheme */ }
                     return true
                 }
                 override fun onReceivedError(v: WebView, r: WebResourceRequest, e: WebResourceError) {
-                    if (r.isForMainFrame) {
+                    if (!r.isForMainFrame || (hybrid && v !== web)) return
+                    if (hybrid) {
+                        askAddress(if (url == localAddress) "The local host is stopped." else "Could not reach $url.")
+                    } else {
                         web = null
                         updateBackCallback()
                         failover(url)
                     }
                 }
-                override fun onPageFinished(v: WebView, u: String) { if (u.startsWith(url)) learnAddresses(v) }
+                override fun onPageFinished(v: WebView, u: String) {
+                    if (hybrid && v !== web) return
+                    if (url == localAddress) {
+                        val origin = Uri.parse(u)
+                        val expected = Uri.parse(url)
+                        val device = pendingLocalToken
+                        if (device != null && origin.scheme == "http" && origin.host == "127.0.0.1" && origin.port == expected.port) {
+                            pendingLocalToken = null
+                            val script = "(function(){if(location.origin!==" + JSONObject.quote(url) +
+                                ")return;localStorage.setItem('hmp_token'," + JSONObject.quote(device) + ");location.reload()})()"
+                            v.evaluateJavascript(script, null)
+                            return
+                        }
+                    } else if (registry == null && u.startsWith(url)) learnAddresses(v)
+                    if (hybrid) {
+                        pendingTitle?.let { navigateCombinedTitle(v, it.first, it.second); pendingTitle = null }
+                        rememberingLibrary?.cancel()
+                        rememberingLibrary = lifecycleScope.launch { rememberBrowserSession(v, url) }
+                    }
+                }
                 override fun doUpdateVisitedHistory(v: WebView, url: String, isReload: Boolean) {
                     if (v === web) updateBackCallback()
                 }
             }
             webChromeClient = object : WebChromeClient() {
                 override fun onShowCustomView(v: View, cb: CustomViewCallback) {
+                    if (hybrid && this@apply !== web) {
+                        cb.onCustomViewHidden()
+                        return
+                    }
                     fullscreen = v
                     hideFullscreen = { cb.onCustomViewHidden() }
                     root.addView(v, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
@@ -180,12 +597,27 @@ class MainActivity : ComponentActivity() {
                     updateBackCallback()
                 }
             }
-            loadUrl(url)
         }
-        web = w; rootView = root
-        checkUpdate(url, w)
-        root.addView(w, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-        setContentView(root)
+        showLibrary(root, w, url)
+        w.loadUrl(url)
+        if (url != localAddress) checkUpdate(url, w)
+    }
+
+    private fun showLibrary(root: FrameLayout, page: WebView, origin: String) {
+        web = page
+        displayedOrigin = origin
+        if (page.parent == null) root.addView(page, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        page.bringToFront()
+        if (HostEntry.available(this)) {
+            librariesMenu = hostButton().also { menu ->
+                root.addView(menu, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.TOP))
+            }
+        }
+        if (rootView !== root) {
+            rootView = root
+            setContentView(root)
+        }
         updateBackCallback()
     }
 
@@ -267,8 +699,22 @@ class MainActivity : ComponentActivity() {
         } catch (_: Exception) { /* offline or no build published: stay quiet */ }
     }.start()
 
+    override fun onDestroy() {
+        if (registry != null) {
+            closeBrowser()
+            val pages = (listOfNotNull(web, playingPage) + retiringPages).distinct()
+            web = null
+            displayedOrigin = null
+            playingPage = null
+            retiringPages.clear()
+            for (page in pages) releasePage(page)
+            syncPlaybackService(false)
+        }
+        super.onDestroy()
+    }
+
     private fun updateBackCallback() {
         // At the root, leave Back to the platform so its normal task behavior still applies.
-        backCallback.isEnabled = fullscreen != null || browser != null || web?.canGoBack() == true
+        backCallback.isEnabled = fullscreen != null || browser != null || (addressForm != null && web != null) || web?.canGoBack() == true
     }
 }

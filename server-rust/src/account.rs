@@ -135,19 +135,24 @@ fn text(value: &Value) -> String {
 }
 
 async fn me(State(state): State<Shared>, Extension(principal): Extension<Principal>) -> ApiResult {
-    with_db(state, move |db, _| {
+    with_db(state, move |db, state| {
         let profile = db
             .query_row(
-                "SELECT name, pin FROM profiles WHERE id = ?",
+                "SELECT name, pin, kids FROM profiles WHERE id = ?",
                 [principal.profile],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, bool>(2)?)),
             )
             .optional()?;
         let mut result = json!(principal);
         result["profileName"] = json!(profile.as_ref().map_or("Profile", |row| &row.0));
+        result["profileKids"] = json!(profile.as_ref().map(|row| row.2));
+        if state.capabilities.embedded() {
+            result["canRecord"] = json!(state.capabilities.dvr && crate::recordings::can_manage(state, principal));
+        }
         result["locked"] = json!(
             profile
-                .and_then(|row| row.1)
+                .as_ref()
+                .and_then(|row| row.1.as_deref())
                 .is_some_and(|pin| !pin.is_empty())
         );
         Ok(Json(result))
@@ -195,7 +200,7 @@ async fn pair_approve(
                 db,
                 &code,
                 profile,
-                principal.role == Role::Admin && profile == 1,
+                principal.role == Role::Admin && profile == 1 && !state.capabilities.embedded(),
             )?
             .ok_or_else(|| ApiError::not_found("unknown or expired code"))?;
         Ok(Json(json!({ "name": name })))

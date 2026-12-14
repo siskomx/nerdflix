@@ -522,12 +522,12 @@ async fn mount(state: &Shared, id: i64) -> ApiResult<PathBuf> {
         .map_err(ApiError::upstream)
 }
 
-pub fn start(state: &Shared) {
+pub fn start(state: &Shared) -> Option<tokio::task::JoinHandle<()>> {
     if state.mounts.dir.is_none() {
-        return;
+        return None;
     }
     let state = state.clone();
-    tokio::spawn(async move {
+    Some(tokio::spawn(async move {
         let Ok(ids) = with_db(state.clone(), |db, _| {
             Ok(rows(db, "SELECT id FROM remotes ORDER BY id", [])?)
         })
@@ -538,7 +538,7 @@ pub fn start(state: &Shared) {
         for id in ids.iter().filter_map(|row| row["id"].as_i64()) {
             let _ = mount(&state, id).await;
         }
-    });
+    }))
 }
 
 async fn register(state: &Shared, spec: Spec) -> ApiResult<(i64, PathBuf)> {

@@ -1,10 +1,34 @@
 package com.nerdflix.tv
 
+import com.nerdflix.host.HostEntry
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LogicTest {
+    @Test
+    fun deviceDiscoveryExcludesOnlyCurrentLanEndpoint() {
+        val original = "192.168.4.11:8090"
+        val replacement = "192.168.4.12:8090"
+        try {
+            HostEntry.rememberLanAddress(original)
+            assertTrue(HostEntry.isOwnLanAddress(original))
+            assertFalse(HostEntry.isOwnLanAddress("192.168.4.11:8080"))
+            assertFalse(HostEntry.isOwnLanAddress(replacement))
+
+            HostEntry.rememberLanAddress(replacement)
+            assertTrue(HostEntry.isOwnLanAddress(replacement))
+            assertFalse(HostEntry.isOwnLanAddress(original))
+
+            HostEntry.rememberLanAddress(null)
+            assertFalse(HostEntry.isOwnLanAddress(replacement))
+        } finally {
+            HostEntry.rememberLanAddress(null)
+        }
+    }
+
     private fun ch(id: Int, number: Int, label: String = "", group: String? = null) = LiveChannel(id, number, label, "ch$id", group = group)
     private val chans = listOf(ch(1, 2, "2.1", "News"), ch(2, 241, group = "Sport"), ch(3, 7, group = "Sport"), ch(4, 9, group = "Kids"))
 

@@ -152,6 +152,9 @@ fn delivery_request(
 }
 
 pub fn emit(state: Shared, event: &'static str, data: Value) {
+    if !state.capabilities.platform_helpers {
+        return;
+    }
     tokio::spawn(dispatch(
         state,
         event,

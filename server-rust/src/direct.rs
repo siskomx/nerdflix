@@ -195,7 +195,7 @@ fn configure(state: &Shared, config: Option<Config>) {
     })));
 }
 
-pub fn start(state: &Shared) {
+pub fn start(state: &Shared) -> tokio::task::JoinHandle<()> {
     let state = state.clone();
     tokio::spawn(async move {
         let saved = with_db(state.clone(), |db, _| {
@@ -210,7 +210,7 @@ pub fn start(state: &Shared) {
         {
             configure(&state, Some(options(&state, host, token)));
         }
-    });
+    })
 }
 
 async fn status(State(state): State<Shared>, Extension(p): Extension<Principal>) -> ApiResult {

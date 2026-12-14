@@ -66,10 +66,9 @@ fun PodcastsTab(onOpen: (Int) -> Unit) {
 /** One podcast or audiobook: episodes in the server's order; OK plays, the bar below has -30 s / play-pause / +30 s. Position is saved per profile. */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-fun PodcastScreen(id: Int, initialEpisode: Int? = null) {
+internal fun PodcastScreen(id: Int, initialEpisode: Int?, owner: Api.PlaybackOwner) {
     val ctx = LocalContext.current
-    val owner = remember(id) { Api.playbackOwner() }
-    val player = remember(id) {
+    val player = remember(owner) {
         val policy = object : DefaultLoadErrorHandlingPolicy() {
             override fun getRetryDelayMsFor(info: LoadErrorInfo): Long =
                 if (isRejectedEpisodeLink(info.exception)) C.TIME_UNSET else super.getRetryDelayMsFor(info)
@@ -90,17 +89,17 @@ fun PodcastScreen(id: Int, initialEpisode: Int? = null) {
 
             override fun onPlayerError(error: PlaybackException) {
                 val episode = cur ?: return
-                if (renewed || Api.token != owner.credential || !isRejectedEpisodeLink(error)) return
+                if (renewed || !isRejectedEpisodeLink(error)) return
                 renewed = true
                 val observedSelection = selection
                 renewal = scope.launch {
-                    val fresh = try { Api.podcast(id) }
+                    val fresh = try { Api.podcast(id, owner) }
                     catch (e: CancellationException) { throw e }
                     catch (_: Exception) { return@launch }
-                    if (selection != observedSelection || Api.token != owner.credential) return@launch
+                    if (selection != observedSelection) return@launch
                     fresh.episodes.forEach { links[it.id] = it.src }
                     val src = fresh.episodes.firstOrNull { it.id == episode.id }?.src ?: return@launch
-                    player.setMediaItem(MediaItem.fromUri(Api.absolute(src)), player.currentPosition)
+                    player.setMediaItem(MediaItem.fromUri(owner.absolute(src)), player.currentPosition)
                     player.prepare()
                 }
             }
@@ -117,7 +116,7 @@ fun PodcastScreen(id: Int, initialEpisode: Int? = null) {
         val e = cur ?: return@LaunchedEffect
         while (true) { delay(10_000); if (player.duration > 0) runCatching { Api.saveEpisodeProgress(owner, e.id, player.currentPosition / 1000.0, player.duration / 1000.0) } }
     }
-    Load(id, { Api.podcast(id) }) { p ->
+    Load(owner, { Api.podcast(id, owner) }) { p ->
         fun play(e: PodEpisode) {
             val o = cur
             if (o != null && player.duration > 0) { val t = player.currentPosition / 1000.0; val d = player.duration / 1000.0; scope.launch { runCatching { Api.saveEpisodeProgress(owner, o.id, t, d) } } }
@@ -127,7 +126,7 @@ fun PodcastScreen(id: Int, initialEpisode: Int? = null) {
             cur = e
             val start = e.pos?.takeIf { it > 5 && (e.pdur == null || it < e.pdur - 5) } ?: 0.0
             val src = links[e.id] ?: e.src
-            player.setMediaItem(MediaItem.fromUri(Api.absolute(src)), (start * 1000).toLong())
+            player.setMediaItem(MediaItem.fromUri(owner.absolute(src)), (start * 1000).toLong())
             player.prepare()
             player.playWhenReady = true
         }

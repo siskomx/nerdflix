@@ -118,6 +118,7 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
         "podcast_progress",
         &[("updated", "INTEGER NOT NULL DEFAULT 0")],
     )?;
+    add_columns(&tx, "recordings", &[("output_directory", "TEXT")])?;
     add_columns(
         &tx,
         "recording_rules",

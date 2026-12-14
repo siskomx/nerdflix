@@ -2,7 +2,10 @@ use std::{
     collections::HashMap,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -30,8 +33,16 @@ pub type ApiResult<T = Json<Value>> = Result<T, ApiError>;
 
 pub struct AppState {
     pub db: Mutex<Connection>,
+    pub(crate) db_work: Arc<tokio::sync::RwLock<()>>,
+    pub(crate) db_closing: AtomicBool,
     pub auth: Auth,
+    pub host_id: String,
+    pub storage: Option<Arc<dyn crate::StorageProvider>>,
+    pub webdav: Mutex<HashMap<String, crate::host_webdav::WebDav>>,
+    pub capabilities: crate::HostCapabilities,
     pub media_root: String,
+    pub recording_dir: Option<PathBuf>,
+    pub local_device_id: Option<i64>,
     pub data_dir: PathBuf,
     pub scan_lock: tokio::sync::Mutex<()>,
     pub scans: crate::scanner::Scans,
@@ -49,6 +60,9 @@ pub struct AppState {
     pub port: u16,
     pub trust_proxy: bool,
     pub limits: Mutex<Limits>,
+    // Close SQLite before releasing the host lock. Blocking database jobs hold
+    // a copy of Shared and can finish after the HTTP listener has stopped.
+    pub(crate) _database_lock: Option<std::fs::File>,
 }
 
 impl AppState {
@@ -101,7 +115,15 @@ pub async fn with_db<T: Send + 'static>(
     state: Shared,
     f: impl FnOnce(&mut Connection, &AppState) -> ApiResult<T> + Send + 'static,
 ) -> ApiResult<T> {
+    let work = state.db_work.clone().read_owned().await;
+    if state.db_closing.load(Ordering::Acquire) {
+        return Err(ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            Some("the server is stopping".into()),
+        ));
+    }
     tokio::task::spawn_blocking(move || {
+        let _work = work;
         let mut db = state.db.lock().map_err(ApiError::internal)?;
         f(&mut db, &state)
     })
@@ -297,15 +319,20 @@ impl Api {
     }
 }
 
-pub fn start_background(state: &Shared) -> tokio::task::JoinHandle<()> {
-    crate::admin::start_backups(state);
-    crate::live::start_refresh(state);
+pub fn start_background(
+    state: &Shared,
+) -> (
+    tokio::task::JoinHandle<()>,
+    Vec<tokio::task::JoinHandle<()>>,
+) {
+    let mut workers = crate::admin::start_backups(state);
+    workers.push(crate::live::start_refresh(state));
     let recorder = crate::recordings::start(state);
-    crate::remotes::start(state);
-    crate::remote_access::start(state);
-    crate::direct::start(state);
+    workers.extend(crate::remotes::start(state));
+    workers.push(crate::remote_access::start(state));
+    workers.push(crate::direct::start(state));
     let playback_state = Arc::downgrade(state);
-    tokio::spawn(async move {
+    workers.push(tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(15));
         loop {
             interval.tick().await;
@@ -315,8 +342,8 @@ pub fn start_background(state: &Shared) -> tokio::task::JoinHandle<()> {
             state.playback.sweep();
             crate::webhooks::expired(&state).await;
         }
-    });
-    recorder
+    }));
+    (recorder, workers)
 }
 
 pub fn router(state: Shared, web: PathBuf) -> Router {
@@ -352,6 +379,17 @@ pub fn router(state: Shared, web: PathBuf) -> Router {
             })
         }),
     );
+    if state.capabilities.embedded() {
+        api.route("/host", Method::GET, Access::Profile, get(
+            |State(state): State<Shared>, axum::Extension(principal): axum::Extension<crate::auth::Principal>| async move {
+                with_db(state, move |db, state| {
+                    let kids: bool = db.query_row("SELECT kids <> 0 FROM profiles WHERE id=?1",
+                        [principal.profile], |row| row.get(0))?;
+                    Ok(Json(json!({ "version": 1, "id": state.host_id, "profileKids": kids, "capabilities": state.capabilities })))
+                }).await
+            }
+        ));
+    }
     account::routes(&mut api);
     crate::agents::routes(&mut api);
     crate::books::routes(&mut api);
@@ -440,7 +478,7 @@ pub fn client_ip(req: &Request, state: &AppState) -> IpAddr {
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map_or(IpAddr::V4(Ipv4Addr::LOCALHOST), |info| info.0.ip());
-    if (state.trust_proxy || peer.is_loopback())
+    if (state.trust_proxy || (peer.is_loopback() && !state.capabilities.embedded()))
         && let Some(forwarded) = req
             .headers()
             .get("x-forwarded-for")
@@ -482,6 +520,18 @@ async fn authorize(
     mut req: Request,
     next: Next,
 ) -> ApiResult<Response> {
+    let lan = req
+        .extensions()
+        .get::<crate::host_listener::LanClient>()
+        .is_some();
+    if lan && state.auth.is_root(bearer(req.headers())) {
+        return Err(ApiError::forbidden(
+            "the host administrator credential is local only",
+        ));
+    }
+    if state.capabilities.embedded() && req.uri().path().starts_with("/agent-relay/") {
+        return Err(ApiError::forbidden("this host has no agent relay"));
+    }
     if req
         .extensions()
         .get::<crate::direct::ConnectionClass>()
@@ -508,6 +558,62 @@ async fn authorize(
     } else {
         req.method().clone()
     };
+    if lan && !crate::host_listener::allowed(&method, matched) {
+        return Err(ApiError::forbidden(
+            "this action is available on the hosting device only",
+        ));
+    }
+    if state.capabilities.embedded()
+        && matched.is_some_and(|path| {
+            let family = path.split('/').nth(1).unwrap_or("");
+            matches!(
+                family,
+                "direct"
+                    | "pangolin"
+                    | "upload"
+                    | "remotes"
+                    | "rip"
+                    | "agent"
+                    | "agents"
+                    | "tunnel"
+                    | "domain"
+                    | "dns"
+                    | "tailscale"
+                    | "backup"
+                    | "keys"
+                    | "app"
+                    | "update"
+                    | "metadata"
+                    | "tmdb"
+                    | "webhooks"
+                    | "scrobble"
+                    | "youtube"
+                    | "podcasts"
+                    | "librivox"
+                    | "download"
+                    | "trickplay"
+                    | "subtitles"
+            ) || (method != Method::GET && (
+                matches!(family, "library" | "libraries" | "settings")
+                || (family == "recordings" && !state.capabilities.dvr)
+                || (family == "live" && path != "/live/channels/{id}/playback" && (!state.capabilities.dvr || !matches!(
+                    path, "/live/sources" | "/live/sources/{id}" | "/live/sources/{id}/refresh" | "/live/channels/{id}"
+                )))
+            ))
+                || matches!(path, "/library/issues" | "/libraries/browse")
+                || (family == "media"
+                    && path != "/media/{id}/playback"
+                    && path != "/media/{id}/progress"
+                    && path != "/media/{id}/watched"
+                    && path != "/media/{id}/markers"
+                    && method != Method::GET)
+                || matches!(path, "/media/{id}/trickplay")
+        })
+    {
+        return Err(ApiError::forbidden(
+            "this host does not support that operation",
+        ));
+    }
     let access = matched
         .and_then(|path| {
             req.extensions()

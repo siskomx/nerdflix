@@ -28,6 +28,7 @@
 <div id="toasts" aria-live="polite"></div>
 <script>if (window.HmpAndroid && HmpAndroid.openBrowser) document.querySelector("nav").insertBefore(Object.assign(document.createElement("a"), { className: "sec navp", href: "hmp-browser:", textContent: "Browser" }), document.querySelector("nav a.more")); // phone app 0.5+ only (older builds would crash on the link): opens its built-in browser</script>
 <script src="vendor/hls.min.js"></script>
+<script src="vendor/mpegts.js"></script>
 <script type="module" src="app.js"></script>
 <script>if ("serviceWorker" in navigator) addEventListener("load", () => { const had = navigator.serviceWorker.controller; navigator.serviceWorker.addEventListener("controllerchange", () => { if (had) location.reload(); }); navigator.serviceWorker.register("sw.js").catch(() => {}); });</script>
 </body>

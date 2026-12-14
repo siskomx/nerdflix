@@ -33,13 +33,15 @@ import coil.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-private val homeState = LazyListState() // survives leaving Home, so Back returns to the same rail
+private val homeStates = mutableMapOf<String, LazyListState>() // Back restores the profile's own rail
 private val rowStates = mutableMapOf<String, LazyListState>() // each rail's own scroll, same reason
 
 /** Rails of posters; the D-pad moves between cards, OK plays. */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-fun HomeScreen(onPlay: (Item) -> Unit, onShow: (String) -> Unit, onExtra: (ContinueExtra) -> Unit, onSignedOut: () -> Unit = {}) {
+internal fun HomeScreen(onPlay: (Item) -> Unit, onShow: (String) -> Unit, onExtra: (ContinueExtra, Api.PlaybackOwner) -> Unit, onSignedOut: () -> Unit = {}) {
+    val owner = remember { Api.mediaOwner("home", "") }
+    val stateKey = owner.connection?.owner?.let { "home/${it.serverId}/${it.profileId}" } ?: "home"
     var home by remember { mutableStateOf<Home?>(null) }
     var error by remember { mutableStateOf("") }
     var notice by remember { mutableStateOf("") }
@@ -67,7 +69,7 @@ fun HomeScreen(onPlay: (Item) -> Unit, onShow: (String) -> Unit, onExtra: (Conti
     }
 
     LaunchedEffect(reload) {
-        try { home = Api.home() }
+        try { home = Api.home(owner) }
         catch (e: CancellationException) { throw e }
         catch (e: Api.Unauthorized) { onSignedOut() }
         catch (e: Exception) { error = "Can't load the library (${e.message})." }
@@ -78,30 +80,33 @@ fun HomeScreen(onPlay: (Item) -> Unit, onShow: (String) -> Unit, onExtra: (Conti
         Text(error)
         Button(onClick = { Api.onChangeServer?.invoke() }) { Text("Change server address") }
     } }; return }
-    LazyColumn(Modifier.fillMaxSize(), homeState, contentPadding = PaddingValues(horizontal = 48.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), homeStates.getOrPut(stateKey) { LazyListState() }, contentPadding = PaddingValues(horizontal = 48.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
         val lead = h.lead
         if (lead.isNotEmpty()) item {
-            Coverflow(lead.map { m -> CoverItem("h${m.id}", m.label, listOfNotNull(m.year?.toString(), m.rating?.takeIf { it > 0 }?.let { "★ %.1f".format(it) }, m.duration?.takeIf { it > 0 }?.let { "${(it / 60).toInt()} min" }).joinToString(" · "), Api.image(m.poster), onPlay = { onPlay(m) }) }, "home")
+            Coverflow(lead.map { m -> CoverItem("h${m.id}", m.label, listOfNotNull(m.year?.toString(), m.rating?.takeIf { it > 0 }?.let { "★ %.1f".format(it) }, m.duration?.takeIf { it > 0 }?.let { "${(it / 60).toInt()} min" }).joinToString(" · "), Api.image(m), onPlay = { onPlay(m) }) }, stateKey)
         }
         if (notice.isNotEmpty()) item { Text(notice) }
         if (h.rows.isEmpty()) item { Text("Nothing here yet. Scan your library in the web app.") }
         items(h.rows, key = { it.key }) { row ->
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(row.title, fontSize = 22.sp)
-                LazyRow(state = rowStates.getOrPut(row.key) { LazyListState() }, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    items(row.shows, key = { it.key }) { Poster(it.title, it.poster, "${row.key}/${it.key}") { onShow(it.key) } }
+                LazyRow(state = rowStates.getOrPut("$stateKey/${row.key}") { LazyListState() }, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    items(row.shows, key = { it.key }) {
+                        val image = if (owner.connection == null) Api.image(it.poster) else owner.image(it.poster)
+                        Poster(it.title, image, stateKey, "${row.key}/${it.key}") { onShow(it.key) }
+                    }
                     items(row.items, key = { it.id }) { item ->
                         val facts = listOfNotNull(item.year?.toString(), item.rating?.takeIf { it > 0 }?.let { "★ %.1f".format(it) },
                             item.duration?.takeIf { it > 0 }?.let { (it / 60).toInt().toString() + " min" }).joinToString(" · ")
                         val remove: (() -> Unit)? = if (row.key == "continueWatching" && !item.nextUp) {
-                            { dismiss("media/" + item.id) { Api.dismissHistory(item.id) } }
+                            { dismiss("media/" + item.id) { Api.dismissHistory(owner, item.id) } }
                         } else null
-                        Poster(item.label, item.poster, row.key + "/" + item.id, facts, onDismiss = remove) { onPlay(item) }
+                        Poster(item.label, Api.image(item), stateKey, row.key + "/" + item.id, facts, onDismiss = remove) { onPlay(item) }
                     }
                     items(row.extras, key = { it.key }) { extra ->
                         val progress = (extra.pct.coerceIn(0.0, 1.0) * 100).toInt()
-                        Poster(extra.title, null, row.key + "/" + extra.key, extra.sub + " · $progress%",
-                            onDismiss = { dismiss(extra.key) { Api.dismissContinue(extra) } }) { onExtra(extra) }
+                        Poster(extra.title, null, stateKey, row.key + "/" + extra.key, extra.sub + " · $progress%",
+                            onDismiss = { dismiss(extra.key) { Api.dismissContinue(owner, extra) } }) { onExtra(extra, owner) }
                     }
                 }
             }
@@ -112,7 +117,7 @@ fun HomeScreen(onPlay: (Item) -> Unit, onShow: (String) -> Unit, onExtra: (Conti
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun Poster(label: String, poster: String?, memoryKey: String, facts: String = "", onDismiss: (() -> Unit)? = null, onClick: () -> Unit) {
+private fun Poster(label: String, poster: String?, stateKey: String, memoryKey: String, facts: String = "", onDismiss: (() -> Unit)? = null, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     val actions = if (onDismiss == null) Modifier else Modifier
         .onPreviewKeyEvent { event ->
@@ -123,13 +128,13 @@ private fun Poster(label: String, poster: String?, memoryKey: String, facts: Str
         }
         .semantics { customActions = listOf(CustomAccessibilityAction("Remove from Continue") { onDismiss(); true }) }
     Column(Modifier.width(150.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Card(onClick = { FocusMemory.remember("home", memoryKey); onClick() }, glow = CardDefaults.glow(focusedGlow = Glow(Color(0x99D32F42), 14.dp)), scale = CardDefaults.scale(focusedScale = 1.08f), modifier = FocusMemory.modifier("home", memoryKey).then(actions).onFocusChanged { focused = it.hasFocus }.height(225.dp).fillMaxWidth()) {
+        Card(onClick = { FocusMemory.remember(stateKey, memoryKey); onClick() }, glow = CardDefaults.glow(focusedGlow = Glow(Color(0x99D32F42), 14.dp)), scale = CardDefaults.scale(focusedScale = 1.08f), modifier = FocusMemory.modifier(stateKey, memoryKey).then(actions).onFocusChanged { focused = it.hasFocus }.height(225.dp).fillMaxWidth()) {
             if (poster == null) {
                 Box(Modifier.fillMaxSize().background(Color(0xFF262626)), contentAlignment = Alignment.Center) {
                     Text(label, modifier = Modifier.padding(12.dp), maxLines = 4)
                 }
             } else {
-                AsyncImage(Api.image(poster), label, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                AsyncImage(poster, label, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             }
         }
         Text(label, fontSize = 13.sp, maxLines = 2, color = if (focused) Color.White else Color(0xFFDDDDDD))

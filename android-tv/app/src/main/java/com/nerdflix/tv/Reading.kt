@@ -106,30 +106,30 @@ private fun Pager(count: Int, start: Int, onPage: (Int) -> Unit, label: (Int) ->
 }
 
 @Composable
-fun ComicScreen(id: Int) = Load("comic$id", { Api.comic(id) }) { c ->
-    var latest by remember(id) { mutableStateOf(c) }
-    Pager(c.pages, c.page, { p -> Thread { runCatching { kotlinx.coroutines.runBlocking { Api.saveComicPage(id, p) } } }.start() }, { "${c.title} · ${it + 1}/${c.pages}" }) { p ->
-        SignedReaderImage(p, latest.base.takeIf { p < latest.pages }?.plus(p)) { latest = Api.comic(id) }
+internal fun ComicScreen(id: Int, owner: Api.PlaybackOwner) = Load(owner, { Api.comic(id, owner) }) { c ->
+    var latest by remember(owner) { mutableStateOf(c) }
+    Pager(c.pages, c.page, { p -> Thread { runCatching { kotlinx.coroutines.runBlocking { Api.saveComicPage(owner, id, p) } } }.start() }, { "${c.title} · ${it + 1}/${c.pages}" }) { p ->
+        SignedReaderImage(p, latest.base.takeIf { p < latest.pages }?.plus(p), owner) { latest = Api.comic(id, owner) }
     }
 }
 
 @Composable
-fun PhotoScreen(album: String) = Load("photos$album", { Api.photos(album) }) { l ->
-    var links by remember(album) { mutableStateOf(l.associateBy { it.id }) }
+internal fun PhotoScreen(album: String, owner: Api.PlaybackOwner) = Load(owner, { Api.photos(album, owner) }) { l ->
+    var links by remember(owner) { mutableStateOf(l.associateBy { it.id }) }
     if (l.isEmpty()) Text("Empty album.", Modifier.padding(48.dp), color = DIM)
     else Pager(l.size, 0, {}, { "$album · ${it + 1}/${l.size}" }) { p ->
         val id = l[p].id
-        SignedReaderImage(id, links[id]?.full) { links = Api.photos(album).associateBy { it.id } }
+        SignedReaderImage(id, links[id]?.full, owner) { links = Api.photos(album, owner).associateBy { it.id } }
     }
 }
 
 @Composable
-private fun SignedReaderImage(page: Int, path: String?, refresh: suspend () -> Unit) {
+private fun SignedReaderImage(page: Int, path: String?, owner: Api.PlaybackOwner, refresh: suspend () -> Unit) {
     var retried by remember(page) { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     AsyncImage(
-        model = path?.let(Api::absolute),
+        model = path?.let(owner::absolute),
         contentDescription = null,
         modifier = Modifier.fillMaxSize(),
         contentScale = ContentScale.Fit,
@@ -202,14 +202,14 @@ private class ChapterView(context: android.content.Context) : WebView(context) {
 }
 
 @Composable
-private fun SaveBookPosition(id: Int, count: Int, position: BookPosition?) {
+private fun SaveBookPosition(owner: Api.PlaybackOwner, id: Int, count: Int, position: BookPosition?) {
     val latest by rememberUpdatedState(position)
-    LaunchedEffect(id, count) {
+    LaunchedEffect(owner, id, count) {
         snapshotFlow { latest }
             .filterNotNull()
             .conflate()
             .collect { point ->
-                try { Api.saveBookProgress(id, point.location, point.progress(count)) }
+                try { Api.saveBookProgress(owner, id, point.location, point.progress(count)) }
                 catch (e: kotlinx.coroutines.CancellationException) { throw e }
                 catch (_: Exception) { /* The next reader movement can save the new position. */ }
             }
@@ -219,8 +219,8 @@ private fun SaveBookPosition(id: Int, count: Int, position: BookPosition?) {
 /** EPUB: the server's chapter files in a WebView (Left/Right = previous/next chapter, Up/Down scroll). PDF: rendered page by page on the TV. */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-fun BookScreen(id: Int) = Load("book$id", { Api.book(id) }) { b ->
-    if (b.format == "pdf") PdfBook(b) else {
+internal fun BookScreen(id: Int, owner: Api.PlaybackOwner) = Load(owner, { Api.book(id, owner) }) { b ->
+    if (b.format == "pdf") PdfBook(b, owner) else {
         val initial = remember(b.id) { BookPosition.from(b.loc, b.spine.size) }
         var position by remember(b.id) { mutableStateOf(initial) }
         var changed by remember(b.id) { mutableStateOf(false) }
@@ -229,7 +229,7 @@ fun BookScreen(id: Int) = Load("book$id", { Api.book(id) }) { b ->
         var web by remember { mutableStateOf<ChapterView?>(null) }
         LaunchedEffect(Unit) { focus.requestFocus() }
         if (b.spine.isEmpty()) { Text("This book has no readable chapters.", Modifier.padding(48.dp), color = DIM); return@Load }
-        SaveBookPosition(b.id, b.spine.size, position.takeIf { changed })
+        SaveBookPosition(owner, b.id, b.spine.size, position.takeIf { changed })
         fun turn(to: Int) {
             if (ch == to) return
             ch = to
@@ -258,7 +258,7 @@ fun BookScreen(id: Int) = Load("book$id", { Api.book(id) }) { b ->
                         }
                     }
                     val path = b.spine[chapter].split("/").joinToString("/") { java.net.URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
-                    view.show(Api.absolute(b.base) + path, position.fraction)
+                    view.show(owner.absolute(b.base) + path, position.fraction)
                 },
                 onRelease = { it.destroy() },
             )
@@ -268,16 +268,16 @@ fun BookScreen(id: Int) = Load("book$id", { Api.book(id) }) { b ->
 }
 
 @Composable
-private fun PdfBook(b: BookDetail) {
+private fun PdfBook(b: BookDetail, owner: Api.PlaybackOwner) {
     val ctx = LocalContext.current
-    var renderer by remember(b.file) { mutableStateOf<PdfRenderer?>(null) }
-    var err by remember(b.file) { mutableStateOf("") }
-    LaunchedEffect(b.file) {
+    var renderer by remember(owner, b.file) { mutableStateOf<PdfRenderer?>(null) }
+    var err by remember(owner, b.file) { mutableStateOf("") }
+    LaunchedEffect(owner, b.file) {
         try {
             withContext(Dispatchers.IO) {
                 val file = File.createTempFile("reader-", ".pdf", ctx.cacheDir)
                 try {
-                    Api.downloadPdf(b, file)
+                    Api.downloadPdf(b, file, owner)
                     val fd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
                     val loaded = try { PdfRenderer(fd) } catch (e: Exception) { fd.close(); throw e }
                     var installed = false
@@ -297,12 +297,12 @@ private fun PdfBook(b: BookDetail) {
             err = "Can't open this PDF (${e.message})"
         }
     }
-    DisposableEffect(b.file) { onDispose { runCatching { renderer?.close() } } }
+    DisposableEffect(owner, b.file) { onDispose { runCatching { renderer?.close() } } }
     val r = renderer
     if (r == null) { Text(err.ifEmpty { "Loading…" }, Modifier.padding(48.dp), color = DIM); return }
     val initial = remember(b.id, r.pageCount) { BookPosition.from(b.loc, r.pageCount) }
     var position by remember(b.id) { mutableStateOf<BookPosition?>(null) }
-    SaveBookPosition(b.id, r.pageCount, position)
+    SaveBookPosition(owner, b.id, r.pageCount, position)
     Pager(r.pageCount, initial.index, { page -> if (page != initial.index || position != null) position = BookPosition(page) }, { "${b.title} · ${it + 1}/${r.pageCount}" }) { p ->
         var bmp by remember(p) { mutableStateOf<Bitmap?>(null) }
         LaunchedEffect(p) {

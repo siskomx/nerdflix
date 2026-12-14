@@ -238,7 +238,7 @@ pub fn normalize_title(value: &str) -> String {
     words.join(" ")
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Parsed {
     title: String,
     year: Option<i64>,
@@ -411,8 +411,21 @@ fn scan_root(
     category: &str,
     files: &[Scanned],
 ) -> ApiResult<Result<(), String>> {
-    let prefix = root_prefix(path);
     let tx = db.transaction()?;
+    let result = scan_root_transaction(&tx, path, category, files)?;
+    if result.is_ok() {
+        tx.commit()?;
+    }
+    Ok(result)
+}
+
+fn scan_root_transaction(
+    tx: &rusqlite::Transaction<'_>,
+    path: &str,
+    category: &str,
+    files: &[Scanned],
+) -> ApiResult<Result<(), String>> {
+    let prefix = root_prefix(path);
     let had: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM media WHERE missing = 0 AND substr(path, 1, length(?1)) = ?1)",
         [&prefix],
@@ -460,9 +473,93 @@ fn scan_root(
             index_media(&tx, id, &key)?;
         }
     }
-    apply_edits(&tx)?;
-    tx.commit()?;
+    apply_edits(tx)?;
     Ok(Ok(()))
+}
+
+pub(crate) async fn refresh_documents(
+    state: &Shared,
+    source: String,
+    name: String,
+) -> ApiResult<usize> {
+    let _guard = state.scan_lock.lock().await;
+    let provider = state.storage.clone().ok_or_else(ApiError::missing)?;
+    let source_for_list = source.clone();
+    let entries = tokio::task::spawn_blocking(move || provider.list(&source_for_list))
+        .await
+        .map_err(|_| ApiError::missing())?
+        .map_err(|_| ApiError::missing())?;
+    apply_documents(state, source, name, entries).await
+}
+
+pub(crate) async fn apply_documents(
+    state: &Shared,
+    source: String,
+    name: String,
+    entries: Vec<crate::StorageItem>,
+) -> ApiResult<usize> {
+    let root = crate::storage::source_path(&source);
+    let files = entries
+        .into_iter()
+        .filter_map(|entry| {
+            let visible = Path::new(&entry.name);
+            let kind = kind(visible)?;
+            let extension = visible.extension()?.to_str()?.to_ascii_lowercase();
+            let path = crate::storage::document_path(&source, &entry.key, &extension);
+            let file = Scanned {
+                path,
+                kind,
+                bytes: i64::try_from(entry.length).ok()?,
+                name: parse_name(visible.file_stem()?.to_str()?),
+                artist: None,
+                taken: None,
+            };
+            Some((
+                file,
+                entry.key,
+                entry
+                    .duration
+                    .filter(|time| time.is_finite() && *time > 0.0),
+            ))
+        })
+        .collect::<Vec<_>>();
+    let count = files.len();
+    with_db(state.clone(), move |db, _| {
+        let tx = db.transaction()?;
+        tx.execute(
+            "INSERT OR IGNORE INTO libraries (name,path) VALUES (?1,?2)",
+            params![name, root],
+        )?;
+        let inventory = files
+            .iter()
+            .map(|(file, _, _)| Scanned {
+                path: file.path.clone(),
+                kind: file.kind,
+                bytes: file.bytes,
+                name: file.name.clone(),
+                artist: None,
+                taken: None,
+            })
+            .collect::<Vec<_>>();
+        scan_root_transaction(&tx, &root, "", &inventory)?
+            .map_err(|_| ApiError::forbidden("Document source is empty or offline"))?;
+        tx.execute("DELETE FROM host_documents WHERE source=?1", [&source])?;
+        for (file, key, duration) in files {
+            tx.execute(
+                "INSERT INTO host_documents(path,source,provider_key) VALUES (?1,?2,?3)",
+                params![file.path, source, key],
+            )?;
+            if let Some(duration) = duration {
+                tx.execute(
+                    "UPDATE media SET duration=?1,probed=1 WHERE path=?2",
+                    params![duration, file.path],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(count)
+    })
+    .await
 }
 
 type ScanResult = ApiResult<(StatusCode, Json<Value>)>;
@@ -501,6 +598,9 @@ async fn scan(
     Extension(principal): Extension<Principal>,
 ) -> ScanResult {
     library_only(principal)?;
+    if state.capabilities.embedded() {
+        return scan_once(state).await;
+    }
     state.scans.run(scan_once(state.clone())).await
 }
 
@@ -533,7 +633,7 @@ async fn scan_once(state: Shared) -> ScanResult {
     })
     .await?;
     let mut libs = libs;
-    if libs.is_empty() {
+    if libs.is_empty() || state.capabilities.embedded() {
         let root = state.media_root.clone();
         let canonical = tokio::task::spawn_blocking(move || canonical_dir(Path::new(&root)).ok())
             .await
@@ -553,6 +653,12 @@ async fn scan_once(state: Shared) -> ScanResult {
     let mut comics = 0;
     let mut games = 0;
     for library in &libs {
+        if library["path"]
+            .as_str()
+            .is_some_and(|path| crate::storage::is_document(Path::new(path)))
+        {
+            continue;
+        }
         let name = library["name"].as_str().unwrap_or("").to_owned();
         let path = library["path"].as_str().unwrap_or("").to_owned();
         let kind = library["type"].as_str().unwrap_or("").to_owned();
@@ -664,7 +770,7 @@ async fn scan_once(state: Shared) -> ScanResult {
     })
     .await?;
     let added_count = added.len();
-    if !added.is_empty() {
+    if !added.is_empty() && state.capabilities.platform_helpers {
         crate::webhooks::emit(state.clone(), "item.added", json!({"items":added}));
     }
     for row in partials {
@@ -681,7 +787,7 @@ async fn scan_once(state: Shared) -> ScanResult {
         }
     }
     let mut probed = 0;
-    for row in pending {
+    for row in pending.into_iter().filter(|_| state.capabilities.transcode) {
         if let Some(path) = row["path"].as_str().map(PathBuf::from) {
             if probe(state.clone(), row, &path).await?["probed"] != 1 {
                 break;

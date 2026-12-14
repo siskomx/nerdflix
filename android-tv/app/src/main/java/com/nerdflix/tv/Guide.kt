@@ -32,6 +32,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Text
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -53,6 +54,7 @@ private fun clock(ms: Long) = java.text.SimpleDateFormat("HH:mm", java.util.Loca
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 fun TvTab(favs: List<String>, favsReady: Boolean, onFav: (String) -> Unit, onPlay: (Item) -> Unit) {
+    val owner = remember { Api.mediaOwner("guide", "") }
     var shift by rememberSaveable { mutableIntStateOf(0) }
     var recs by rememberSaveable { mutableStateOf(false) }
     var q by rememberSaveable { mutableStateOf("") }
@@ -69,13 +71,16 @@ fun TvTab(favs: List<String>, favsReady: Boolean, onFav: (String) -> Unit, onPla
                 decorationBox = { inner -> if (q.isEmpty()) Text("Search channels / shows…", color = DIM, fontSize = 16.sp); inner() })
             Button(onClick = { recs = true }) { Text((if (recs) "✓ " else "") + "Recordings", fontSize = 14.sp) }
         }
-        Box(Modifier.weight(1f)) { if (recs) RecordingsList() else GuideBody(shift, at, q.trim().lowercase(), kind, favs, favsReady, onFav, onPlay) }
+        Box(Modifier.weight(1f)) {
+            if (recs) RecordingsList(owner) else GuideBody(owner, shift, at, q.trim().lowercase(), kind, favs, favsReady, onFav, onPlay)
+        }
     }
 }
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 private fun GuideBody(
+    owner: Api.PlaybackOwner,
     shift: Int,
     at: Long?,
     q: String,
@@ -88,7 +93,17 @@ private fun GuideBody(
     val scope = rememberCoroutineScope()
     var returnRow by rememberSaveable(shift, q, kind) { mutableStateOf<String?>(null) }
     var returnProgramme by rememberSaveable(shift, q, kind) { mutableIntStateOf(0) }
-    Load("tv$shift", { Api.liveGuide(at) to runCatching { Api.libraryGuide(at) }.getOrDefault(emptyList()) }) { (live, lib) ->
+    Load(shift, {
+        val live = Api.liveGuide(at, owner = owner)
+        val library = try {
+            Api.libraryGuide(at, owner)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList()
+        }
+        live to library
+    }) { (live, lib) ->
         if (!favsReady) {
             Text("Loading…", Modifier.padding(48.dp), color = DIM)
             return@Load
@@ -98,9 +113,9 @@ private fun GuideBody(
             (lib.map { c ->
                 val progs = c.slots.mapNotNull { s -> s.item?.let { Prog(it.label, s.start, s.end, it.overview ?: "", it.backdrop ?: it.poster) } }
                 val join = c.now.item.copy(progress = Progress(pos = c.now.offset, duration = c.now.item.duration ?: 0.0, resumable = c.now.offset > 1)) // join the schedule mid-programme
-                Row("l${c.id}", "${c.number}", c.name, progs.ifEmpty { listOf(Prog(c.now.item.label, c.now.start, c.now.end, c.now.item.overview ?: "", c.now.item.backdrop ?: c.now.item.poster)) }) { onPlay(join) }
+                Row("l${c.id}", "${c.number}", c.name, progs.ifEmpty { listOf(Prog(c.now.item.label, c.now.start, c.now.end, c.now.item.overview ?: "", c.now.item.backdrop ?: c.now.item.poster)) }) { onPlay(owner.item(join)) }
             } + live.map { c ->
-                Row("v${c.id}", c.label.ifEmpty { "${c.number}" }, c.name, c.slots.map { Prog(it.title, it.start, it.stop, it.desc) }) { onPlay(c.asItem()) }
+                Row("v${c.id}", c.label.ifEmpty { "${c.number}" }, c.name, c.slots.map { Prog(it.title, it.start, it.stop, it.desc) }) { onPlay(owner.item(c.asItem())) }
             }).sortedByDescending { it.fav in favs } // sorted once, so a row does not move while it has focus
         }
         if (rows.isEmpty()) { Text("No channels yet. Add a live source or build a channel in the web app.", Modifier.padding(48.dp), color = DIM); return@Load }
@@ -130,7 +145,7 @@ private fun GuideBody(
             if (e.type == KeyEventType.KeyUp && e.key == Key.ProgramRed) {
                 val ch = sel.chId; val p = cur
                 if (!sel.key.startsWith("v") || ch == null || p == null) note = "Recording works on live channels with guide data."
-                else scope.launch { note = runCatching { Api.record(ch, p.title, p.start, p.end); "Scheduled: ${p.title}" }.getOrElse { "Could not schedule (${it.message}; needs an admin profile)" } }
+                else scope.launch { note = runCatching { Api.record(owner.forMedia("live", ch.toString()), ch, p.title, p.start, p.end); "Scheduled: ${p.title}" }.getOrElse { "Could not schedule (${it.message}; needs an admin profile)" } }
                 true
             } else if (e.type == KeyEventType.KeyUp && e.key == Key.Menu) {
                 onFav(sel.fav)
@@ -138,7 +153,6 @@ private fun GuideBody(
             } else false
         }) {
             val ctx = LocalContext.current
-            val owner = remember { Api.playbackOwner() }
             val pv = remember { ExoPlayer.Builder(ctx).build().also { it.volume = 0f } }
             var pvOn by remember { mutableStateOf(false) }
             var pvSid by remember { mutableStateOf<String?>(null) }
@@ -149,14 +163,14 @@ private fun GuideBody(
                 if (!sel.key.startsWith("v") || ch == null || at != null) { pv.stop(); pvOn = false; pvSid?.let { s -> pvSid = null; runCatching { Api.stopSession(owner, s) } }; return@LaunchedEffect }
                 delay(1500)
                 runCatching {
-                    val p = Api.livePlayback(ch, pvSid)
+                    val p = Api.livePlayback(ch, pvSid, owner = owner.forMedia("live", ch.toString()))
                     pvSid = p.sid
-                    pv.setMediaItem(MediaItem.fromUri(Api.absolute(p.url))); pv.prepare(); pv.playWhenReady = true; pvOn = true
+                    pv.setMediaItem(MediaItem.fromUri(owner.absolute(p.url))); pv.prepare(); pv.playWhenReady = true; pvOn = true
                 }.onFailure { pvOn = false } // all tuners busy: just no preview
             }
             // Full-width banner like the web guide: programme art behind a dark fade, text on the left, the muted live preview on the right.
             Box(Modifier.fillMaxWidth().padding(horizontal = 48.dp, vertical = 8.dp).height(176.dp).background(Color(0xFF1A1A1A))) {
-            cur?.art?.let { AsyncImage(Api.image(it, "w780"), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+            cur?.art?.let { AsyncImage(owner.image(it, "w780"), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
             Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color(0xF0101010), Color(0xBB101010), Color(0x55101010)))))
             Row(Modifier.fillMaxSize().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -217,7 +231,12 @@ fun SearchTab(onPlay: (Item) -> Unit, onShow: (String) -> Unit) {
             decorationBox = { inner -> if (q.isEmpty()) Text("Search movies, shows, music…", color = DIM, fontSize = 20.sp); inner() })
         if (error.isNotEmpty()) Text(error, Modifier.padding(horizontal = 48.dp), color = DIM)
         val cells = found.shows.map { s -> Cell("s" + s.key, s.title, "show", Api.image(s.poster)) { onShow(s.key) } } +
-            found.items.map { i -> Cell("i${i.id}", i.label, null, if (i.type == "track") i.art?.let { Api.absolute(it) } else Api.image(i.poster), square = i.type == "track") { onPlay(i) } }
+            found.items.map { i ->
+                val image = if (i.type == "track") i.art?.let { path ->
+                    if (i.source == null) Api.absolute(path) else Api.playbackOwner(i).absolute(path)
+                } else Api.image(i)
+                Cell("i${i.id}", i.label, null, image, square = i.type == "track") { onPlay(i) }
+            }
         Grid(cells, if (q.trim().length < 2) "Type at least two letters." else "Nothing found.")
     }
 }
@@ -225,14 +244,14 @@ fun SearchTab(onPlay: (Item) -> Unit, onShow: (String) -> Unit) {
 /** Scheduled and finished recordings (admin profile); OK removes or cancels the entry. Finished videos stay in the library. */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun RecordingsList() {
+private fun RecordingsList(owner: Api.PlaybackOwner) {
     var rev by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
-    Load(rev, { Api.recordings() }) { list ->
+    Load(rev, { Api.recordings(owner) }) { list ->
         if (list.isEmpty()) { Text("No recordings. In the guide, press the red button on a live programme.", Modifier.padding(48.dp), color = DIM); return@Load }
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 48.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             items(list, key = { it.id }) { r ->
-                Button(onClick = { scope.launch { runCatching { Api.deleteRecording(r.id) }; rev++ } }, modifier = Modifier.fillMaxWidth()) {
+                Button(onClick = { scope.launch { runCatching { Api.deleteRecording(owner.forMedia("recording", r.id.toString()), r.id) }; rev++ } }, modifier = Modifier.fillMaxWidth()) {
                     Text("${clock(r.start)}  ${r.title}  ·  ${r.channel ?: ""}  ·  ${r.status}${r.error?.let { " ($it)" } ?: ""}   [OK = ${if (r.status == "scheduled" || r.status == "recording") "cancel" else "remove"}]", fontSize = 15.sp, maxLines = 1)
                 }
             }

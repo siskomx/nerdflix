@@ -192,6 +192,9 @@ fn item(row: &Value) -> Value {
         "language": row["language"], "resolution": resolution(row), "artist": row["artist"], "album": row["album"],
         "track": row["track"], "watchlist": row["wl"].as_i64() == Some(1),
     });
+    if let Some(id) = row["tmdb_id"].as_i64().filter(|id| *id > 0) {
+        value["tmdbId"] = json!(id);
+    }
     if let (Some(pos), Some(duration)) = (row["pos"].as_f64(), row["pdur"].as_f64()) {
         value["progress"] = json!({
             "pos": pos, "duration": duration, "watched": row["watched"].as_i64() == Some(1),

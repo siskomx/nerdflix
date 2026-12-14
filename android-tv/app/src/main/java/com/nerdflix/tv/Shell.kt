@@ -188,7 +188,7 @@ fun Grid(cells: List<Cell>, empty: String, stateKey: String? = null) {
     }
 }
 
-private fun itemCells(list: List<Item>, onPlay: (Item) -> Unit) = list.map { Cell("i${it.id}", it.label, null, Api.image(it.poster)) { onPlay(it) } }
+private fun itemCells(list: List<Item>, onPlay: (Item) -> Unit) = list.map { Cell("i${it.id}", it.label, null, Api.image(it)) { onPlay(it) } }
 
 /** Movies as a coverflow (Play starts it, OK opens its page); the Grid pill switches to the poster wall. */
 @Composable fun MoviesTab(onOpen: (Item) -> Unit, onPlay: (Item) -> Unit = onOpen) = Load("movies", { Api.movies() }) { list ->
@@ -196,7 +196,7 @@ private fun itemCells(list: List<Item>, onPlay: (Item) -> Unit) = list.map { Cel
     Column(Modifier.fillMaxSize()) {
         if (grid) { Row(Modifier.padding(horizontal = 48.dp, vertical = 4.dp)) { Pill("Coverflow") { grid = false } }; Grid(itemCells(list, onOpen), "No movies yet.", "movies") }
         else if (list.isEmpty()) Text("No movies yet.", Modifier.padding(48.dp), color = Color(0xFFAAAAAA))
-        else Coverflow(list.map { m -> CoverItem("m${m.id}", m.title, listOfNotNull(m.year?.toString(), m.rating?.takeIf { it > 0 }?.let { "★ %.1f".format(it) }, m.duration?.takeIf { it > 0 }?.let { "${(it / 60).toInt()} min" }).joinToString(" · "), Api.image(m.poster), onPlay = { onPlay(m) }, onOpen = { onOpen(m) }) }, "movies", Modifier.fillMaxWidth()) { Pill("Grid") { grid = true } }
+        else Coverflow(list.map { m -> CoverItem("m${m.id}", m.title, listOfNotNull(m.year?.toString(), m.rating?.takeIf { it > 0 }?.let { "★ %.1f".format(it) }, m.duration?.takeIf { it > 0 }?.let { "${(it / 60).toInt()} min" }).joinToString(" · "), Api.image(m), onPlay = { onPlay(m) }, onOpen = { onOpen(m) }) }, "movies", Modifier.fillMaxWidth()) { Pill("Grid") { grid = true } }
     }
 }
 @Composable fun WatchlistTab(onPlay: (Item) -> Unit) = Load("watchlist", { Api.items("/api/watchlist") }) { Grid(itemCells(it, onPlay), "Your watchlist is empty. Add titles from the web app.") }

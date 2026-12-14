@@ -10,6 +10,7 @@ use crate::Connection;
 pub fn watch_navigation(window: &WebviewWindow, app: AppHandle, origin: String) {
     let Ok(hwnd) = window.hwnd() else { return };
     let hwnd = hwnd.0 as usize;
+    let label = window.label().to_owned();
     let _ = window.with_webview(move |view| {
         let handler = NavigationCompletedEventHandler::create(Box::new(move |_, event| {
             let Some(event) = event else { return Ok(()) };
@@ -22,7 +23,7 @@ pub fn watch_navigation(window: &WebviewWindow, app: AppHandle, origin: String) 
             if !success.as_bool() && status != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
                 let app = app.clone();
                 let origin = origin.clone();
-                tauri::async_runtime::spawn(recover_player(app, hwnd, origin));
+                tauri::async_runtime::spawn(recover_player(app, label.clone(), hwnd, origin));
             }
             Ok(())
         }));
@@ -37,7 +38,7 @@ pub fn watch_navigation(window: &WebviewWindow, app: AppHandle, origin: String) 
     });
 }
 
-async fn recover_player(app: AppHandle, hwnd: usize, origin: String) {
+async fn recover_player(app: AppHandle, label: String, hwnd: usize, origin: String) {
     let connection = app.state::<Connection>();
     // WebView2 also reports HTTP errors and aborted loads. Confirm the server is down.
     if connection.reachable(&origin).await {
@@ -45,7 +46,7 @@ async fn recover_player(app: AppHandle, hwnd: usize, origin: String) {
     }
     let _guard = connection.guard.lock().await;
     let (Some(player), Some(setup)) = (
-        app.get_webview_window("player"),
+        app.get_webview_window(&label),
         app.get_webview_window("setup"),
     ) else {
         return;

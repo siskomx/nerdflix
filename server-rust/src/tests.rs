@@ -37,12 +37,21 @@ pub(crate) fn app_state(work: &TempDir) -> http::Shared {
     ).unwrap();
     std::sync::Arc::new(AppState {
         db: Mutex::new(connection),
+        db_work: Default::default(),
+        db_closing: Default::default(),
+        _database_lock: None,
         auth,
+        host_id: "fixture".into(),
+        storage: None,
+        webdav: Default::default(),
+        capabilities: crate::HostCapabilities::standalone(),
         public_url: None,
         port: 8080,
         trust_proxy: false,
         limits: Mutex::new(Limits::default()),
         media_root: work.path().to_str().unwrap().into(),
+        recording_dir: None,
+        local_device_id: None,
         data_dir: work.path().into(),
         scan_lock: tokio::sync::Mutex::new(()),
         scans: Default::default(),
@@ -167,7 +176,7 @@ async fn alias_and_static_requests_use_the_same_api_policies() {
         .await;
         assert_eq!(
             json_body(admin, StatusCode::OK).await,
-            json!({"kind": "admin", "profile": 1, "root": true, "profileName": "Admin", "locked": false})
+            json!({"kind": "admin", "profile": 1, "root": true, "profileName": "Admin", "profileKids": false, "locked": false})
         );
         assert_eq!(
             request(
@@ -304,6 +313,13 @@ async fn pairing_enforces_poll_secret_and_persists_a_restricted_device() {
     )
     .await;
     assert_eq!(me["profileName"], "Kids");
+    assert_eq!(me["profileKids"], true);
+    assert_eq!(
+        request(&router, "GET", "/api/profiles", Some(token), None)
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
     assert_eq!(
         request(&router, "GET", "/api/devices", Some(token), None)
             .await

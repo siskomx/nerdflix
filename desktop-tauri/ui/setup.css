@@ -7,6 +7,12 @@ input, button { min-height: 40px; font: inherit; border-radius: 6px; }
 input { border: 1px solid #777; padding: 0 10px; background: #222831; }
 button { border: 0; padding: 0 14px; font-weight: 600; background: #bdddff; color: #101923; }
 #status { color: #ccd1dc; }
+#local-library { margin-bottom: 18px; }
+#local-library details { margin-top: 10px; }
+#webdav, #tuner { margin-top: 8px; }
+#webdav input, #tuner input { grid-column: 1 / -1; }
+#webdav button, #tuner button { justify-self: start; }
+#local-status:empty { display: none; }
 
 #destination { margin-top: 16px; }
 #destination label { display: block; margin-bottom: 6px; }

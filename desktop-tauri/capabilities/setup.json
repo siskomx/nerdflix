@@ -3,5 +3,5 @@
   "description": "Connect the separate Nerdflix player window to a server from local setup.",
   "webviews": ["setup"],
   "local": true,
-  "permissions": ["allow-connect", "allow-find-servers", "allow-import-electron-server"]
+  "permissions": ["allow-connect", "allow-find-servers", "allow-remembered-servers", "allow-manage-saved-library", "allow-local-library", "allow-import-electron-server"]
 }

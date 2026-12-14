@@ -267,6 +267,12 @@ impl Playback {
         cover_image(&self.ffmpeg, path, false, 480, 5).await
     }
 
+    pub fn stop_all(&self) {
+        for (_, session) in self.sessions.lock().unwrap().drain() {
+            session.cancel();
+        }
+    }
+
     pub fn stop(&self, id: &str) {
         let session = self.sessions.lock().unwrap().remove(id);
         if let Some(session) = session {
@@ -796,6 +802,7 @@ pub fn routes(api: &mut Api) {
     use Access::{Adults, Profile, Public};
     api.route("/media/{id}/playback", Method::POST, Profile, post(play));
     api.route("/stream/{id}", Method::GET, Public, get(stream));
+    api.route("/stream/{id}/mp4/{ticket}", Method::GET, Public, get(stream_mp4));
     api.route("/hls/{sid}/{name}", Method::GET, Public, get(hls_file));
     api.route("/hls/{sid}", Method::DELETE, Profile, delete(stop_hls));
     api.route("/subtitles/{id}/{file}", Method::GET, Public, get(subtitle));
@@ -882,12 +889,13 @@ async fn stream(
     Query(query): Query<Signature>,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
-    let row = signed_row(state, id, query, &headers).await?;
+    let row = signed_row(state.clone(), id, query, &headers).await?;
     let path = PathBuf::from(row["path"].as_str().ok_or_else(ApiError::missing)?);
     let kind = match extension(&path).as_str() {
         "mp4" | "m4v" => "video/mp4",
         "webm" => "video/webm",
         "mkv" => "video/x-matroska",
+        "ts" | "mts" | "m2ts" => "video/mp2t",
         "mp3" => "audio/mpeg",
         "flac" => "audio/flac",
         "m4a" => "audio/mp4",
@@ -896,26 +904,94 @@ async fn stream(
         "aac" => "audio/aac",
         _ => "application/octet-stream",
     };
-    file_response(
-        &path,
+    if let Some((source, key)) = crate::storage::webdav_media(&state, &path).await? {
+        let size = row["size"].as_u64().ok_or_else(ApiError::missing)?;
+        let Some((start, end, partial)) =
+            range_bounds(size, headers.get("range").and_then(|r| r.to_str().ok()))
+        else {
+            return Ok(range_unsatisfied(size));
+        };
+        let mut upstream = source
+            .read(&key, start, end, size)
+            .await
+            .map_err(|_| ApiError::upstream("WebDAV file unavailable"))?;
+        let body = Body::from_stream(async_stream::stream! {
+            let mut remaining = end - start + 1;
+            while remaining > 0 {
+                match upstream.chunk().await {
+                    Ok(Some(chunk)) if (chunk.len() as u64) <= remaining => {
+                        remaining -= chunk.len() as u64;
+                        yield Ok(chunk);
+                    }
+                    _ => { yield Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof)); break; }
+                }
+            }
+        });
+        return ranged_body(kind, start, end, size, partial, body);
+    }
+    let opened = timeout(
+        Duration::from_secs(5),
+        crate::storage::open_media(state, &path),
+    )
+    .await
+    .map_err(|_| ApiError::missing())??;
+    region_response(
+        opened,
         kind,
         headers.get("range").and_then(|r| r.to_str().ok()),
     )
     .await
 }
 
+async fn stream_mp4(
+    State(state): State<Shared>,
+    RoutePath((id, ticket)): RoutePath<(i64, String)>,
+    Query(query): Query<Signature>,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    let row = signed_row(state.clone(), id, query, &headers).await?;
+    let path = PathBuf::from(row["path"].as_str().ok_or_else(ApiError::missing)?);
+    let opened = timeout(Duration::from_secs(5), crate::storage::open_playback_mp4(state, &path, ticket))
+        .await
+        .map_err(|_| ApiError::missing())??;
+    region_response(opened, "video/mp4", headers.get("range").and_then(|value| value.to_str().ok())).await
+}
+
 async fn file_response(path: &Path, kind: &str, range: Option<&str>) -> ApiResult<Response> {
-    let (mut file, size) = timeout(Duration::from_secs(5), async {
-        let file = File::open(path).await?;
-        let meta = file.metadata().await?;
-        if !meta.is_file() {
-            return Err(std::io::Error::from(std::io::ErrorKind::NotFound));
-        }
-        Ok::<_, std::io::Error>((file, meta.len()))
-    })
-    .await
-    .map_err(|_| ApiError::missing())?
-    .map_err(|_| ApiError::missing())?;
+    let opened = timeout(Duration::from_secs(5), crate::storage::open_file(path))
+        .await
+        .map_err(|_| ApiError::missing())?
+        .map_err(|_| ApiError::missing())?;
+    region_response(opened, kind, range).await
+}
+
+async fn region_response(
+    (mut file, offset, size): (File, u64, u64),
+    kind: &str,
+    range: Option<&str>,
+) -> ApiResult<Response> {
+    let Some((start, end, partial)) = range_bounds(size, range) else {
+        return Ok(range_unsatisfied(size));
+    };
+    if start > 0 || offset > 0 {
+        file.seek(std::io::SeekFrom::Start(
+            offset.checked_add(start).ok_or_else(ApiError::missing)?,
+        ))
+        .await
+        .map_err(ApiError::internal)?;
+    }
+    let count = end - start + 1;
+    ranged_body(
+        kind,
+        start,
+        end,
+        size,
+        partial,
+        Body::from_stream(ReaderStream::new(file.take(count))),
+    )
+}
+
+fn range_bounds(size: u64, range: Option<&str>) -> Option<(u64, u64, bool)> {
     let range = range.and_then(|range| {
         let (start, end) = range.strip_prefix("bytes=")?.split_once('-')?;
         (!start.is_empty() || !end.is_empty())
@@ -934,32 +1010,36 @@ async fn file_response(path: &Path, kind: &str, range: Option<&str>) -> ApiResul
         Some((start, end)) => (parse(start), parse(end).min(last)),
         None => (0, last),
     };
-    if size == 0 || start > end || start >= size {
-        return Ok((
-            StatusCode::RANGE_NOT_SATISFIABLE,
-            [("content-range", format!("bytes */{size}"))],
-        )
-            .into_response());
-    }
-    if start > 0 {
-        file.seek(std::io::SeekFrom::Start(start))
-            .await
-            .map_err(ApiError::internal)?;
-    }
-    let count = end - start + 1;
+    (size != 0 && start <= end && start < size).then_some((start, end, range.is_some()))
+}
+
+fn range_unsatisfied(size: u64) -> Response {
+    (
+        StatusCode::RANGE_NOT_SATISFIABLE,
+        [("content-range", format!("bytes */{size}"))],
+    )
+        .into_response()
+}
+
+fn ranged_body(
+    kind: &str,
+    start: u64,
+    end: u64,
+    size: u64,
+    partial: bool,
+    body: Body,
+) -> ApiResult<Response> {
     let mut response = Response::builder()
         .header("content-type", kind)
-        .header("content-length", count)
+        .header("content-length", end - start + 1)
         .header("accept-ranges", "bytes")
         .header("access-control-allow-origin", "*");
-    if range.is_some() {
+    if partial {
         response = response
             .status(StatusCode::PARTIAL_CONTENT)
             .header("content-range", format!("bytes {start}-{end}/{size}"));
     }
-    response
-        .body(Body::from_stream(ReaderStream::new(file.take(count))))
-        .map_err(ApiError::internal)
+    response.body(body).map_err(ApiError::internal)
 }
 
 fn session_id(id: &str) -> bool {
@@ -1838,6 +1918,19 @@ fn allows(request: &Value, key: &str, codec: &str, cast: bool) -> bool {
             .is_some_and(|values| values.iter().any(|v| v == codec))
 }
 
+fn playback_height_limit(opts: &Value, limit: Option<i64>) -> Option<i64> {
+    let requested = opts["maxHeight"]
+        .as_i64()
+        .filter(|h| *h > 0)
+        .map(|h| h.clamp(2, 16384) / 2 * 2);
+    let max = if opts["cast"] == true {
+        Some(requested.unwrap_or(1080).min(1080))
+    } else {
+        requested
+    };
+    limit.map(|limit| max.unwrap_or(limit).min(limit) / 2 * 2).or(max)
+}
+
 fn plan_playback(
     row: &Value,
     path: &Path,
@@ -1904,18 +1997,7 @@ fn plan_playback(
     let video_ok = audio_only || video_codec.is_none_or(|codec| allows(opts, "video", codec, cast));
     let audio_ok = audio_codec.is_none_or(|codec| allows(opts, "audio", codec, cast));
     let height = row["height"].as_i64();
-    let requested = opts["maxHeight"]
-        .as_i64()
-        .filter(|h| *h > 0)
-        .map(|h| h.clamp(2, 16384) / 2 * 2);
-    let max = if cast {
-        Some(requested.unwrap_or(1080).min(1080))
-    } else {
-        requested
-    };
-    let max = limit
-        .map(|limit| max.unwrap_or(limit).min(limit) / 2 * 2)
-        .or(max);
+    let max = playback_height_limit(opts, limit);
     let resize = max.filter(|max| !audio_only && height.is_some_and(|h| h > *max));
     let force = opts["forceTranscode"] == true;
     let burn_sub = opts["burnSub"].as_i64().filter(|index| {
@@ -2046,9 +2128,13 @@ async fn play(
     })
     .await?;
     let path = PathBuf::from(row["path"].as_str().ok_or_else(ApiError::missing)?);
-    if !timeout(Duration::from_secs(5), tokio::fs::metadata(&path))
+    if crate::storage::webdav_media(&state, &path).await?.is_none()
+        && !timeout(
+            Duration::from_secs(5),
+            crate::storage::open_media(state.clone(), &path),
+        )
         .await
-        .is_ok_and(|res| res.is_ok_and(|meta| meta.is_file()))
+        .is_ok_and(|outcome| outcome.is_ok())
     {
         return Ok((
             StatusCode::GONE,
@@ -2069,14 +2155,49 @@ async fn play(
             )));
         }
     }
-    let row = if row["probed"] == 0 {
+    let mut row = if row["probed"] == 0 && state.capabilities.transcode {
         probe(state.clone(), row, &path).await?
     } else {
         row
     };
+    let document = if !state.capabilities.transcode && row["kind"] != "audio" {
+        crate::storage::inspect_playback_video(state.clone(), &path).await
+    } else {
+        None
+    };
+    if let Some(format) = &document {
+        row["vcodec"] = json!(format.video);
+        row["acodec"] = json!(format.audio);
+        row["height"] = json!(format.height);
+    }
     let opts = body.map_or(Value::Null, |Json(value)| value);
     let (plan, direct_audio) = plan_playback(&row, &path, &opts, &prefs, limits.1);
-    let direct = plan.reasons.is_empty();
+    let mut converted = None;
+    let mut encoded = false;
+    if !state.capabilities.transcode && !plan.reasons.is_empty() {
+        let cast = opts["cast"] == true;
+        if opts["audioIndex"].is_null() && opts["burnSub"].is_null() && opts["forceTranscode"] != true
+            && allows(&opts, "containers", "mp4", cast)
+            && allows(&opts, "video", "h264", cast) && allows(&opts, "audio", "aac", cast)
+            && row["kind"] != "audio" && !cast
+        {
+            let height = playback_height_limit(&opts, limits.1);
+            if plan.reasons.len() == 1 && plan.reasons[0].starts_with("container ") {
+                converted = crate::storage::prepare_playback_mp4(state.clone(), &path, height, false).await;
+            }
+            if converted.is_none() && document.is_some() && plan.reasons.iter().all(|reason| {
+                ["container ", "video ", "audio ", "taller than "].iter().any(|prefix| reason.starts_with(prefix))
+            }) {
+                converted = crate::storage::prepare_playback_mp4(state.clone(), &path, height, true).await;
+                encoded = converted.is_some();
+            }
+        }
+        if converted.is_none() {
+            return Err(ApiError::forbidden("this host cannot play this media with the requested settings"));
+        }
+    }
+
+    let direct = plan.reasons.is_empty() || converted.is_some();
     let audio_index = if direct {
         direct_audio
     } else {
@@ -2143,7 +2264,11 @@ async fn play(
     });
     if direct {
         response["mode"] = json!("direct");
-        response["url"] = json!(format!("{base}/api/stream/{id}?exp={exp}&sig={sig}"));
+        if converted.is_some() {
+            response["conversion"] = json!(if encoded { "transcode" } else { "remux" });
+        }
+        let stream = converted.map_or_else(|| format!("{base}/api/stream/{id}"), |ticket| format!("{base}/api/stream/{id}/mp4/{ticket}"));
+        response["url"] = json!(format!("{stream}?exp={exp}&sig={sig}"));
         response["start"] = json!(0);
     } else {
         let sid = state

@@ -28,6 +28,7 @@ use crate::{
     db::rows,
     http::{Access, Api, ApiError, ApiResult, Shared, ok, with_db},
     live,
+    live_transport::Transport,
     relay::Relay,
     scanner::index_recording,
 };
@@ -40,9 +41,35 @@ pub struct Recorder {
 }
 
 const STOPPED: &str = "the server stopped during the recording";
+#[cfg(test)]
+use crate::live_transport::TS_PACKET;
+const RECORDING_RESERVE: u64 = 64 * 1024 * 1024;
 
 const ROW: &str =
     "id,channel_id channelId,channel,title,start,stop,status,error,rule_id ruleId,file";
+
+fn destination(state: &crate::http::AppState) -> PathBuf {
+    state.recording_dir.clone().unwrap_or_else(|| Path::new(&state.media_root).join("Recordings"))
+}
+
+pub(crate) fn can_manage(state: &crate::http::AppState, principal: Principal) -> bool {
+    library_only(principal).is_ok()
+        || (state.capabilities.dvr && state.local_device_id.is_some()
+            && principal.role == crate::auth::Role::Device && principal.id == state.local_device_id)
+}
+
+fn require_manager(state: &Shared, principal: Principal) -> ApiResult<()> {
+    if can_manage(state, principal) {
+        Ok(())
+    } else {
+        Err(ApiError::forbidden("recording controls are available to the library manager or hosting device"))
+    }
+}
+
+enum CaptureInput {
+    Transport(live::Stream),
+    Relay(Relay),
+}
 
 pub fn routes(api: &mut Api) {
     use Access::Adults;
@@ -58,7 +85,7 @@ pub fn routes(api: &mut Api) {
 }
 
 async fn list(State(state): State<Shared>, Extension(p): Extension<Principal>) -> ApiResult {
-    library_only(p)?;
+    require_manager(&state, p)?;
     with_db(state,|db,_|{
         let recordings=rows(db,&format!("SELECT {ROW} FROM recordings ORDER BY start DESC LIMIT 500"),[])?;
         let mut rules=rows(db,"SELECT r.id,r.channel_id channelId,c.name channel,r.title,r.keep,r.pad_before padBefore,r.pad_after padAfter,
@@ -174,7 +201,7 @@ async fn schedule(
     Extension(p): Extension<Principal>,
     body: Option<Json<Value>>,
 ) -> ApiResult<Response> {
-    library_only(p)?;
+    require_manager(&state, p)?;
     let body = body.map_or(Value::Null, |Json(body)| body);
     let title: String = body["title"]
         .as_str()
@@ -241,7 +268,7 @@ async fn remove(
     Extension(p): Extension<Principal>,
     RoutePath(id): RoutePath<i64>,
 ) -> ApiResult {
-    library_only(p)?;
+    require_manager(&state, p)?;
     with_db(state,move|db,state|{
         if db.execute("UPDATE recordings SET status='cancelled' WHERE id=? AND status IN ('scheduled','recording')",[id])?>0{
             if let Some(cancel)=state.recorder.control.lock().unwrap().remove(&id){let _=cancel.send(());}
@@ -255,7 +282,7 @@ async fn remove_rule(
     Extension(p): Extension<Principal>,
     RoutePath(id): RoutePath<i64>,
 ) -> ApiResult {
-    library_only(p)?;
+    require_manager(&state, p)?;
     with_db(state, move |db, _| {
         if db.execute("DELETE FROM recording_rules WHERE id=?", [id])? == 0 {
             return Err(ApiError::missing());
@@ -317,7 +344,7 @@ async fn wait_for_stop(stopping: &mut watch::Receiver<bool>) {
 }
 
 async fn recover_staging(state: Shared) -> ApiResult<()> {
-    let dir = Path::new(&state.media_root).join("Recordings");
+    let dir = destination(&state);
     let directory = dir.to_string_lossy().into_owned();
     let names = with_db(state.clone(), |db, _| {
         db.execute(
@@ -389,7 +416,7 @@ async fn tick(state: Shared, workers: &mut JoinSet<()>) -> ApiResult<()> {
         tx.execute("UPDATE recordings SET status='failed',error='missed: the recording never started' WHERE status='scheduled' AND stop<=?",[now])?;
         let due=rows(&tx,&format!("SELECT {ROW} FROM recordings WHERE status='scheduled' AND start<=?1 AND stop>?1 ORDER BY start"),[now])?;
         tx.commit()?;
-        prune(db,&Path::new(&state.media_root).join("Recordings"))?;
+        prune(db, &destination(state), state.recording_dir.is_none())?;
         Ok(due)
     }).await?;
     for row in due {
@@ -401,7 +428,7 @@ async fn tick(state: Shared, workers: &mut JoinSet<()>) -> ApiResult<()> {
     Ok(())
 }
 
-fn filename(title: &str, start: i64) -> String {
+fn filename(title: &str, start: i64, extension: &str) -> String {
     let clean: String = title
         .chars()
         .map(|c| {
@@ -423,22 +450,23 @@ fn filename(title: &str, start: i64) -> String {
         clean = "Recording".into();
     }
     let time = chrono::DateTime::from_timestamp_millis(start).unwrap_or_default();
-    format!("{clean} {}.mkv", time.format("%Y-%m-%d %H%M"))
+    format!("{clean} {}.{extension}", time.format("%Y-%m-%d %H%M"))
 }
 
 fn safe_file(dir: &Path, name: &str) -> Option<PathBuf> {
-    if name.starts_with('.') || name.contains(['/', '\\']) || !name.ends_with(".mkv") {
+    if name.starts_with('.') || name.contains(['/', '\\']) || !(name.ends_with(".mkv") || name.ends_with(".ts")) {
         return None;
     }
     Some(dir.join(name))
 }
 
-fn prune(db: &mut Connection, dir: &Path) -> ApiResult<()> {
+fn prune(db: &mut Connection, dir: &Path, legacy: bool) -> ApiResult<()> {
     for rule in rows(db, "SELECT id,keep,delete_watched FROM recording_rules", [])? {
         let recordings = rows(
             db,
-            "SELECT id,file FROM recordings WHERE rule_id=? AND status='done' ORDER BY start DESC",
-            [rule["id"].as_i64()],
+            "SELECT id,file FROM recordings WHERE rule_id=?1 AND status='done'
+             AND (output_directory=?2 OR (?3 AND output_directory IS NULL)) ORDER BY start DESC",
+            params![rule["id"].as_i64(), dir.to_str(), legacy],
         )?;
         for (index, row) in recordings.into_iter().enumerate() {
             let Some(path) = row["file"].as_str().and_then(|file| safe_file(dir, file)) else {
@@ -497,8 +525,12 @@ async fn begin(state: Shared, row: Value, workers: &mut JoinSet<()>) -> ApiResul
     let Some(tuner) = state.playback.reserve_tuner(stream.source, stream.max) else {
         return Ok(());
     };
-    let dir = Path::new(&state.media_root).join("Recordings");
-    if tokio::fs::create_dir_all(&dir).await.is_err() {
+    let dir = destination(&state);
+    if state.recording_dir.is_some() {
+        if !tokio::fs::canonicalize(&dir).await.is_ok_and(|opened| opened == dir && opened.is_dir()) {
+            return fail(state, id, "the selected recording destination is unavailable").await;
+        }
+    } else if tokio::fs::create_dir_all(&dir).await.is_err() {
         return fail(
             state,
             id,
@@ -513,30 +545,35 @@ async fn begin(state: Shared, row: Value, workers: &mut JoinSet<()>) -> ApiResul
     else {
         return Ok(());
     };
+    let extension = if state.recording_dir.is_some() { "ts" } else { "mkv" };
     let proposed = filename(
         row["title"].as_str().unwrap_or(""),
         row["start"].as_i64().unwrap_or(0),
+        extension,
     );
     let file = if tokio::fs::try_exists(dir.join(&proposed))
         .await
         .unwrap_or(false)
     {
-        format!("{} ({id}).mkv", proposed.trim_end_matches(".mkv"))
+        format!("{} ({id}).{extension}", proposed.trim_end_matches(&format!(".{extension}")))
     } else {
         proposed
     };
-    let relay = Relay::start(stream.url, stream.trusted)
-        .await
-        .map_err(ApiError::internal)?;
+    let input = if state.recording_dir.is_some() {
+        CaptureInput::Transport(stream)
+    } else {
+        CaptureInput::Relay(Relay::start(stream.url, stream.trusted).await.map_err(ApiError::internal)?)
+    };
     let dst = dir.join(&file);
+    let output_directory = dir.to_str().ok_or_else(|| ApiError::bad("recording path is not UTF-8"))?.to_owned();
     let (send, stop_signal) = oneshot::channel();
     let staged = with_db(state.clone(), move |db, state| {
         if *state.recorder.stopping.borrow() {
             return Ok(false);
         }
         let changed = db.execute(
-            "UPDATE recordings SET status='recording',file=? WHERE id=? AND status='scheduled'",
-            params![file, id],
+            "UPDATE recordings SET status='recording',file=?,output_directory=? WHERE id=? AND status='scheduled'",
+            params![file, output_directory, id],
         )? > 0;
         if changed {
             state.recorder.control.lock().unwrap().insert(id, send);
@@ -549,7 +586,7 @@ async fn begin(state: Shared, row: Value, workers: &mut JoinSet<()>) -> ApiResul
     }
     workers.spawn(async move {
         let _tuner = tuner;
-        if record(state.clone(), id, relay, seconds, stop_signal, dst)
+        if record(state.clone(), id, input, seconds, stop_signal, dst)
             .await
             .is_err()
         {
@@ -563,7 +600,7 @@ async fn begin(state: Shared, row: Value, workers: &mut JoinSet<()>) -> ApiResul
 async fn record(
     state: Shared,
     id: i64,
-    relay: Relay,
+    input: CaptureInput,
     seconds: i64,
     stop: oneshot::Receiver<()>,
     dst: PathBuf,
@@ -596,7 +633,10 @@ async fn record(
         return Err(ApiError::internal(error));
     }
     let staging = tempfile::TempPath::try_from_path(path.clone()).map_err(ApiError::internal)?;
-    let result = capture(state.clone(), id, relay, seconds, stop, dst, staging).await;
+    let result = match input {
+        CaptureInput::Relay(relay) => capture(state.clone(), id, relay, seconds, stop, dst, staging).await,
+        CaptureInput::Transport(stream) => record_transport(state.clone(), id, stream, seconds, stop, dst, staging).await,
+    };
     if tokio::fs::symlink_metadata(&path)
         .await
         .is_err_and(|error| error.kind() == ErrorKind::NotFound)
@@ -604,6 +644,64 @@ async fn record(
         let _ = forget_staging(state, name).await;
     }
     result
+}
+
+async fn record_transport(
+    state: Shared, id: i64, stream: live::Stream, seconds: i64, mut stop: oneshot::Receiver<()>,
+    dst: PathBuf, staging: tempfile::TempPath,
+) -> ApiResult<()> {
+    let dir = dst.parent().ok_or_else(ApiError::missing)?.to_owned();
+    let mut stopping = state.recorder.stopping.subscribe();
+    let mut output = tokio::fs::OpenOptions::new().write(true).open(&staging).await.map_err(ApiError::internal)?;
+    let mut written = 0;
+    let result = tokio::select! {
+        biased;
+        _ = wait_for_stop(&mut stopping) => return fail(state, id, STOPPED).await,
+        _ = &mut stop => return Ok(()),
+        result = tokio::time::timeout(Duration::from_secs(seconds as u64),
+            capture_transport(stream, &mut output, &dir, &mut written)) => result,
+    };
+    if let Ok(error) = result {
+        return fail(state, id, error).await;
+    }
+    if written == 0 {
+        return fail(state, id, "the tuner sent no MPEG transport stream").await;
+    }
+    output.flush().await.map_err(ApiError::internal)?;
+    output.set_len(written).await.map_err(ApiError::internal)?;
+    drop(output);
+    persist_recording(state, id, dst, staging, written, dir).await
+}
+
+async fn capture_transport(
+    stream: live::Stream, output: &mut tokio::fs::File, directory: &Path, written: &mut u64,
+) -> &'static str {
+    let mut transport = match Transport::open(stream).await {
+        Ok(transport) => transport,
+        Err(message) => return message,
+    };
+    let mut next_space_check = 0;
+    loop {
+        let packet_bytes = match transport.packets().await {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => return "the tuner stopped before the scheduled end",
+            Err(message) => return message,
+        };
+        let complete = packet_bytes.len() as u64;
+        if *written >= next_space_check {
+            let directory = directory.to_owned();
+            let enough_space = tokio::task::spawn_blocking(move || fs2::available_space(directory))
+                .await.is_ok_and(|space| space.is_ok_and(|space| space >= RECORDING_RESERVE + complete));
+            if !enough_space {
+                return "the recording destination is out of free space";
+            }
+            next_space_check = written.saturating_add(4 * 1024 * 1024);
+        }
+        if output.write_all(&packet_bytes).await.is_err() {
+            return "the recording destination could not be written";
+        }
+        *written += complete;
+    }
 }
 
 async fn capture(
@@ -660,13 +758,19 @@ async fn capture(
         )
         .await;
     }
+    persist_recording(state, id, dst, staging, size, dir).await
+}
+
+async fn persist_recording(
+    state: Shared, id: i64, dst: PathBuf, staging: tempfile::TempPath, size: u64, dir: PathBuf,
+) -> ApiResult<()> {
     let output = dst.clone();
     tokio::task::spawn_blocking(move || staging.persist_noclobber(output))
         .await
         .map_err(ApiError::internal)?
         .map_err(ApiError::internal)?;
-    with_db(state, move |db, _| {
-        finish_recording(db, id, &dst, size, &dir)
+    with_db(state, move |db, state| {
+        finish_recording(db, id, &dst, size, &dir, state.recording_dir.is_none())
     })
     .await
 }
@@ -684,12 +788,147 @@ async fn stop_capture(child: &mut Child, input: Option<ChildStdin>) -> bool {
     }
 }
 
+#[tokio::test]
+async fn embedded_dvr_records_into_explicit_destination() -> anyhow::Result<()> {
+    use axum::{Router, body::{Body, Bytes}, routing::get};
+    struct FixturePlayback(PathBuf);
+    impl crate::StorageProvider for FixturePlayback {
+        fn list(&self, _: &str) -> std::io::Result<Vec<crate::StorageItem>> {
+            Ok(Vec::new())
+        }
+        fn open(&self, _: &str, _: &str) -> std::io::Result<crate::ReadRegion> {
+            Err(ErrorKind::NotFound.into())
+        }
+        fn prepare_mp4(&self, source: &str, _: &str, _: Option<i64>, _: bool) -> std::io::Result<Option<String>> {
+            assert_eq!(source, "recording:");
+            Ok(Some("0123456789abcdef0123456789abcdef".into()))
+        }
+        fn open_mp4(&self, source: &str, key: &str, _: &str) -> std::io::Result<crate::ReadRegion> {
+            assert_eq!(source, "recording:");
+            let file = std::fs::File::open(self.0.join(key))?;
+            let length = file.metadata()?.len();
+            Ok(crate::ReadRegion { file, offset: 0, length })
+        }
+    }
+    let work = tempfile::tempdir()?;
+    let media = work.path().join("read-only-library");
+    let recordings = work.path().join("recordings");
+    let data = work.path().join("host");
+    std::fs::create_dir(&media)?;
+    std::fs::create_dir(&recordings)?;
+    std::fs::create_dir(&data)?;
+    let tuner = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let tuner_url = format!("http://{}/channel.ts", tuner.local_addr()?);
+    let packet = {
+        let mut data = vec![0xff; TS_PACKET * 8];
+        for ts in data.chunks_exact_mut(TS_PACKET) {
+            ts[..4].copy_from_slice(&[0x47, 0x1f, 0xff, 0x10]);
+        }
+        Bytes::from(data)
+    };
+    let tuner = tokio::spawn(async move {
+        axum::serve(tuner, Router::new().route("/channel.ts", get(move || async move {
+            Body::from_stream(async_stream::stream! {
+                loop {
+                    yield Ok::<_, std::io::Error>(packet.clone());
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+                }
+            })
+        }))).await
+    });
+    let mut config = crate::ServerConfig::local(data.clone(), work.path().into(), &media);
+    config.local_device_token = Some("dvr-fixture".into());
+    config.recording_dir = Some(media.clone());
+    assert!(crate::start(config).await.is_err());
+    let mut config = crate::ServerConfig::local(data, work.path().into(), &media);
+    config.local_device_token = Some("dvr-fixture".into());
+    config.recording_dir = Some(recordings.clone());
+    config.storage = Some(Arc::new(FixturePlayback(recordings.canonicalize()?)));
+    let db = crate::db::open(&config.db_path)?;
+    db.execute(
+        "INSERT INTO live_sources(id,type,name,url,max_conn) VALUES(1,'m3u','Fixture',?1,1)",
+        [&tuner_url],
+    )?;
+    db.execute(
+        "INSERT INTO live_channels(id,source_id,number,ref,name,stream_url) VALUES(1,1,1,'fixture','Fixture',?1)",
+        [&tuner_url],
+    )?;
+    drop(db);
+    let host = crate::start(config).await?;
+    assert!(host.status().capabilities.dvr);
+    assert!(!host.status().capabilities.writable_media);
+    let base = format!("http://{}", host.status().address);
+    let client = reqwest::Client::builder().no_proxy().build()?;
+    let start = now_ms();
+    client.post(format!("{base}/api/recordings")).bearer_auth("dvr-fixture")
+        .json(&json!({"channelId":1,"title":"Fixture capture","start":start,"stop":start+1600}))
+        .send().await?.error_for_status()?;
+    let completed = tokio::time::timeout(Duration::from_secs(6), async {
+        loop {
+            let response: Value = client.get(format!("{base}/api/recordings")).bearer_auth("dvr-fixture")
+                .send().await?.error_for_status()?.json().await?;
+            let row = &response["recordings"][0];
+            assert_ne!(row["status"], "failed", "{row}");
+            if row["status"] == "done" {
+                break Ok::<_, anyhow::Error>(row["file"].as_str().unwrap().to_owned());
+            }
+            tokio::time::sleep(Duration::from_millis(80)).await;
+        }
+    }).await??;
+    let bytes = std::fs::read(recordings.join(completed))?;
+    assert!(!bytes.is_empty() && bytes.len() % TS_PACKET == 0);
+    assert!(bytes.chunks_exact(TS_PACKET).all(|packet| packet[0] == 0x47));
+    assert!(std::fs::read_dir(media)?.next().is_none());
+    client.delete(format!("{base}/api/recordings/1")).bearer_auth("dvr-fixture")
+        .send().await?.error_for_status()?;
+    let playback: Value = client.post(format!("{base}/api/media/1/playback")).bearer_auth("dvr-fixture")
+        .json(&json!({"caps":{"containers":["mp4"],"video":["h264"],"audio":["aac"]}}))
+        .send().await?.error_for_status()?.json().await?;
+    assert_eq!(playback["conversion"], "remux");
+    let range = client.get(format!("{base}{}", playback["url"].as_str().unwrap()))
+        .header("Range", "bytes=0-187").send().await?;
+    assert_eq!(range.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(range.bytes().await?.as_ref(), &bytes[..TS_PACKET]);
+
+    let offer_url = format!("{base}/api/live/channels/1/playback");
+    let unsupported = client.post(&offer_url).bearer_auth("dvr-fixture").send().await?;
+    assert_eq!(unsupported.status(), StatusCode::FORBIDDEN);
+    let offer: Value = client.post(&offer_url).bearer_auth("dvr-fixture")
+        .json(&json!({"transport":"mpegts"})).send().await?.error_for_status()?.json().await?;
+    assert_eq!(offer["mode"], "direct");
+    let live_url = format!("{base}{}", offer["url"].as_str().unwrap());
+    let recording_query = playback["url"].as_str().unwrap().split_once('?').unwrap().1;
+    let wrong_ticket = client.get(format!("{base}/api/stream/live/1/channel.ts?{recording_query}")).send().await?;
+    assert_eq!(wrong_ticket.status(), StatusCode::FORBIDDEN);
+    assert_eq!(client.head(&live_url).send().await?.status(), StatusCode::METHOD_NOT_ALLOWED);
+
+    let mut live = client.get(&live_url).send().await?.error_for_status()?;
+    assert_eq!(live.headers()["content-type"], "video/mp2t");
+    let first = live.chunk().await?.unwrap();
+    assert!(first.starts_with(&bytes[..TS_PACKET]));
+    assert_eq!(client.get(&live_url).send().await?.status(), StatusCode::CONFLICT);
+    drop(live);
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let response = client.get(&live_url).send().await?;
+            if response.status() != StatusCode::CONFLICT {
+                break response.error_for_status();
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    }).await??;
+    host.stop().await?;
+    tuner.abort();
+    Ok(())
+}
+
 fn finish_recording(
     db: &mut Connection,
     id: i64,
     dst: &Path,
     size: u64,
     dir: &Path,
+    legacy: bool,
 ) -> ApiResult<()> {
     let tx = db.transaction()?;
     if tx.execute(
@@ -702,7 +941,7 @@ fn finish_recording(
     }
     index_recording(&tx, dst, size)?;
     tx.commit()?;
-    prune(db, dir)
+    prune(db, dir, legacy)
 }
 
 #[test]
@@ -719,7 +958,7 @@ fn cancelled_recording_skips_catalog_and_retention() {
     let dir = tempfile::tempdir().unwrap();
     let older = dir.path().join("older.mkv");
     std::fs::write(&older, b"test").unwrap();
-    finish_recording(&mut db, 1, &dir.path().join("partial.mkv"), 20, dir.path()).unwrap();
+    finish_recording(&mut db, 1, &dir.path().join("partial.mkv"), 20, dir.path(), true).unwrap();
     assert!(older.exists());
     assert_eq!(
         db.query_row("SELECT count(*) FROM media", [], |r| r.get::<_, i64>(0))
@@ -767,8 +1006,8 @@ fn retention_removes_old_and_watched_recordings_from_disk_and_catalog() {
     )
     .unwrap();
 
-    prune(&mut db, directory.path()).unwrap();
-    prune(&mut db, directory.path()).unwrap();
+    prune(&mut db, directory.path(), true).unwrap();
+    prune(&mut db, directory.path(), true).unwrap();
 
     for id in 1..=4 {
         let remaining = id == 4;

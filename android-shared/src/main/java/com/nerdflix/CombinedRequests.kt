@@ -1,0 +1,53 @@
+package com.nerdflix.host
+
+import java.io.IOException
+import java.net.Proxy
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.ConnectionPool
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+
+private val combinedClient = OkHttpClient.Builder()
+    .proxy(Proxy.NO_PROXY)
+    .followRedirects(false)
+    .followSslRedirects(false)
+    .retryOnConnectionFailure(false)
+    // A saved source can go idle between queries. Start each request with a
+    // fresh connection instead of retrying a mutation on a stale connection.
+    .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
+    .callTimeout(4500, TimeUnit.MILLISECONDS)
+    .build()
+
+internal class CombinedHttpError(val status: Int) : IOException("HTTP $status")
+
+internal suspend fun SourceConnection.combinedRequest(method: String, path: String, json: String? = null): String =
+    suspendCancellableCoroutine { continuation ->
+        val request = Request.Builder().url(url(path).toString())
+            .method(method, json?.toRequestBody("application/json".toMediaType()))
+        authorizationHeader()?.let { request.header("Authorization", it) }
+        val call = combinedClient.newCall(request.build())
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                continuation.resumeWithException(e)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                val result = runCatching {
+                    response.use {
+                        if (!it.isSuccessful) throw CombinedHttpError(it.code)
+                        it.body?.string().orEmpty()
+                    }
+                }
+                result.fold(continuation::resume, continuation::resumeWithException)
+            }
+        })
+    }

@@ -1,33 +1,79 @@
 // Token storage, authenticated fetch, small formatting helpers.
 let token = null;
+let tokenVersion = 0, session = null;
 try { token = localStorage.getItem("hmp_token"); } catch { /* storage blocked: stay signed in for this tab only */ }
 
 export const getToken = () => token;
 export function setToken(t) {
+  const changed = token !== t;
+  if (changed) tokenVersion++;
   token = t;
   try { t ? localStorage.setItem("hmp_token", t) : localStorage.removeItem("hmp_token"); } catch { /* ignore */ }
+  if (changed) {
+    session = null;
+    bus.dispatchEvent(new Event("tokenchange"));
+  }
 }
 
 // Admin only: browse as another profile (sent as X-Profile, ignored by the server for device tokens).
-let profile = null;
+let profile = null, selectionVersion = 0;
 try { profile = localStorage.getItem("hmp_profile"); } catch { /* ignore */ }
 export const getProfile = () => profile;
 export function setProfile(id) {
-  profile = id && String(id) !== "1" ? String(id) : null;
+  const next = id && String(id) !== "1" ? String(id) : null;
+  const changed = profile !== next;
+  if (changed) selectionVersion++;
+  profile = next;
   try { profile ? localStorage.setItem("hmp_profile", profile) : localStorage.removeItem("hmp_profile"); } catch { /* ignore */ }
+  if (changed) bus.dispatchEvent(new Event("profilechange"));
 }
 
 export const bus = new EventTarget();
 
-export async function api(path, { method = "GET", body, keepalive, signal } = {}) {
+export function api(path, options) {
+  return request(path, options, token, profile, tokenVersion);
+}
+
+/** Capture the credentials of this browser origin and profile for an in-flight action. */
+export function captureSession() {
+  const origin = location.origin;
+  if (session?.isCurrent()) return session;
+  const credential = token, selectedProfile = profile, version = tokenVersion, selection = selectionVersion;
+  const url = (path) => {
+    const target = new URL(path, origin);
+    if (target.origin !== origin || target.username || target.password) throw new Error("Unexpected server address");
+    return target.href;
+  };
+  const isCurrent = () => version === tokenVersion && selection === selectionVersion && location.origin === origin;
+  const call = async (path, options) => {
+    if (version !== tokenVersion) throw new Error("The sign-in changed");
+    const data = await request(url(path), options, credential, selectedProfile, version, "error");
+    if (version !== tokenVersion) throw new Error("The sign-in changed");
+    return data;
+  };
+  session = Object.freeze({
+    origin, profile: selectedProfile, url,
+    isCurrent, api: call,
+    async action(path, options) {
+      if (!isCurrent()) throw new Error("The selected library or profile changed");
+      return call(path, options);
+    },
+  });
+  return session;
+}
+
+async function request(path, { method = "GET", body, keepalive, signal } = {}, credential, selectedProfile, version, redirect) {
   const res = await fetch(path, {
     method,
     keepalive,
     signal,
-    headers: { ...(body !== undefined ? { "content-type": "application/json" } : {}), ...(token ? { authorization: "Bearer " + token } : {}), ...(profile ? { "x-profile": profile } : {}) },
+    redirect,
+    headers: { ...(body !== undefined ? { "content-type": "application/json" } : {}), ...(credential ? { authorization: "Bearer " + credential } : {}), ...(selectedProfile ? { "x-profile": selectedProfile } : {}) },
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
-  if (res.status === 401 && token) { setToken(null); bus.dispatchEvent(new Event("signout")); throw new Error("Signed out"); }
+  if (res.status === 401 && credential && version === tokenVersion && selectedProfile === profile) {
+    setToken(null); bus.dispatchEvent(new Event("signout")); throw new Error("Signed out");
+  }
   if (!res.ok) {
     let msg = `Error ${res.status}`;
     try { msg = (await res.json()).error || msg; } catch { /* no body */ }

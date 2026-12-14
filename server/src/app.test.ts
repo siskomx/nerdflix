@@ -53,10 +53,24 @@ describe("app (end to end, real ffmpeg)", { skip: !haveFfmpeg && "ffmpeg/ffprobe
   });
   after(async () => { await app.close(); rmSync(tmp, { recursive: true, force: true }); });
 
-  it("/api/me names the profile (clients show who is watching)", async () => {
-  const me = await json("GET", "/api/me");
-  assert.equal(me.profileName, "Admin");
-});
+  it("/api/me reports the signed-in profile name and child status", async () => {
+    const me = await json("GET", "/api/me");
+    assert.equal(me.profileName, "Admin");
+    assert.equal(me.profileKids, false);
+    const kid = await json("POST", "/api/profiles", { name: "Viewer child", kids: true });
+    try {
+      const { code, pollSecret } = await json("POST", "/api/pair/start", { name: "Viewer fixture" });
+      await json("POST", "/api/pair/approve", { code, profileId: kid.id });
+      const { token } = await json("POST", "/api/pair/poll", { code, pollSecret });
+      const headers = { authorization: `Bearer ${token}` };
+      const viewer = await call("GET", "/api/me", { headers });
+      assert.equal(viewer.statusCode, 200);
+      assert.equal(viewer.json().profileKids, true);
+      assert.equal((await call("GET", "/api/profiles", { headers })).statusCode, 403);
+    } finally {
+      await call("DELETE", `/api/profiles/${kid.id}`);
+    }
+  });
 
 it("auth: API needs a token, static page and health do not", async () => {
     assert.equal((await call("GET", "/api/home", { auth: false })).statusCode, 401);

@@ -2,6 +2,9 @@ fn main() {
     let manifest = tauri_build::AppManifest::new().commands(&[
         "connect",
         "find_servers",
+        "remembered_servers",
+        "manage_saved_library",
+        "local_library",
         "import_electron_server",
         "upload_libraries",
         "upload_files",

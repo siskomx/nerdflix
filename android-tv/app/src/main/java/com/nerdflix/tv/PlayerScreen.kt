@@ -79,7 +79,7 @@ private class ReceiverPlayback(
 fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chans: List<LiveChannel> = emptyList(), onNumber: (String) -> Boolean = { false }, onPick: (LiveChannel) -> Unit = {}, pool: List<LiveChannel> = chans, favs: Set<String> = emptySet(), zapMode: String = "All", onFav: () -> Unit = {}, onZapMode: () -> Unit = {}, onNext: (Item) -> Unit = {}, queueNext: (Item) -> Item? = { null }, hidden: Boolean = false, onMini: () -> Unit = {}) {
     val ctx = LocalContext.current
     var error by remember { mutableStateOf("") }
-    val owner = remember { Api.playbackOwner() }
+    val owner = remember { Api.playbackOwner(item) }
     val player = remember { ExoPlayer.Builder(ctx).setSeekBackIncrementMs(10_000).setSeekForwardIncrementMs(10_000).build() }
     var sid by remember { mutableStateOf<String?>(null) }
     var pb by remember { mutableStateOf<Playback?>(null) }
@@ -109,7 +109,7 @@ fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chan
     var vizStyle by remember { mutableStateOf(vizPrefs.getString("viz_style", "auto") ?: "auto") }
     val isAudio = radio || item.type == "audio" || item.type == "track"
     var heard by remember(item.id) { mutableStateOf<String?>(null) } // radio "now playing" from the stream's own metadata
-    LaunchedEffect(item.id) { while (radio) { heard = runCatching { Api.nowPlaying(-item.id) }.getOrNull(); delay(15_000) } }
+    LaunchedEffect(item.id) { while (radio) { heard = runCatching { Api.nowPlaying(-item.id, owner) }.getOrNull(); delay(15_000) } }
     val scope = rememberCoroutineScope()
     val firstOption = remember { androidx.compose.ui.focus.FocusRequester() }
     LaunchedEffect(menu, pb, cast) { if (menu && pb != null) { delay(100); runCatching { firstOption.requestFocus() } } } // the player view holds focus otherwise
@@ -118,7 +118,7 @@ fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chan
     var similar by remember { mutableStateOf<List<Item>>(emptyList()) }
     var paused by remember { mutableStateOf(false) }
     var recs by remember { mutableStateOf(false) }
-    LaunchedEffect(item.id) { similar = if (live || item.type !in listOf("movie", "episode")) emptyList() else runCatching { Api.movie(item.id).similar }.getOrDefault(emptyList()) }
+    LaunchedEffect(item.id) { similar = if (live || item.type !in listOf("movie", "episode")) emptyList() else runCatching { Api.movie(item.id, owner).similar.map(owner::item) }.getOrDefault(emptyList()) }
     DisposableEffect(item.id) {
         val l = object : Player.Listener { override fun onPlayWhenReadyChanged(w: Boolean, r: Int) { paused = !w } }
         player.addListener(l); onDispose { player.removeListener(l) }
@@ -129,11 +129,11 @@ fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chan
     suspend fun load(pos: Double) {
         if (cast != null) return
         try {
-            var p = if (live) Api.livePlayback(-item.id, sid, audioIdx, liveSub, direct = radio && !force) else // radio: the station's own address, played straight from the internet
-                 Api.playback(item.id, pos, audioIdx, force, bitmapSub) // live: negative id = channel id
+            var p = if (live) Api.livePlayback(-item.id, sid, audioIdx, liveSub, direct = radio && !force, owner = owner) else // radio: the station's own address, played straight from the internet
+                 Api.playback(item.id, pos, audioIdx, force, bitmapSub, owner) // live: negative id = channel id
             if (!live && audioIdx == null && !chose) { // same audio language as the viewer last picked, if this file has it
                 val want = Picks.audioLang?.let { l -> p.audio.firstOrNull { it.lang == l } }
-                if (want != null && want.index != p.audioIndex) { audioIdx = want.index; p = Api.playback(item.id, pos, audioIdx, force, bitmapSub) }
+                if (want != null && want.index != p.audioIndex) { audioIdx = want.index; p = Api.playback(item.id, pos, audioIdx, force, bitmapSub, owner) }
             }
             if (!live && !chose) { // otherwise the server's language policy suggestion, unless the viewer turned subtitles off earlier
                 subIdx = if (Picks.subOff) -1 else Picks.subLang?.let { l -> p.subtitles.firstOrNull { it.lang == l }?.index } ?: p.subtitleIndex ?: -1
@@ -142,10 +142,17 @@ fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chan
             sid?.let { old -> runCatching { Api.stopSession(owner, old) } }
             sid = p.sid; pb = p
             base = if (p.sid != null) p.start ?: pos else 0.0
-            val mi = MediaItem.Builder().setUri(Api.absolute(p.url))
+            val mediaUrl = if (radio && p.mode == "direct" && p.sid == null) {
+                val stream = java.net.URI(p.url)
+                if (stream.isAbsolute) {
+                    require(stream.scheme in setOf("http", "https") && stream.host != null && stream.userInfo == null)
+                    p.url // Media3 opens the station stream without server credentials.
+                } else owner.absolute(p.url)
+            } else owner.absolute(p.url)
+            val mi = MediaItem.Builder().setUri(mediaUrl)
             val subtitle = p.subtitles.firstOrNull { it.index == subIdx }?.url
             if (subtitle != null) {
-                val track = MediaItem.SubtitleConfiguration.Builder(android.net.Uri.parse(Api.absolute(subtitle)))
+                val track = MediaItem.SubtitleConfiguration.Builder(android.net.Uri.parse(owner.absolute(subtitle)))
                     .setId(EXTERNAL_WEBVTT_ID)
                     .setMimeType(MimeTypes.TEXT_VTT)
                     .setSelectionFlags(androidx.media3.common.C.SELECTION_FLAG_DEFAULT)
@@ -197,28 +204,28 @@ fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chan
     var markers by remember { mutableStateOf<List<Marker>>(emptyList()) }
     var auto by remember { mutableStateOf(ctx.getSharedPreferences("hmp", 0).getBoolean("autoskip", false)) }
     var now by remember { mutableDoubleStateOf(0.0) }
-    LaunchedEffect(item.id) { chapters = if (live) emptyList() else runCatching { Api.chapters(item.id) }.getOrDefault(emptyList()) }
+    LaunchedEffect(item.id) { chapters = if (live) emptyList() else runCatching { Api.chapters(item.id, owner) }.getOrDefault(emptyList()) }
     LaunchedEffect(item.id) { // seek previews: the server builds the sprite sheet on first request, so poll until ready
         if (live || item.type == "audio" || item.type == "track") return@LaunchedEffect
         repeat(20) {
-            val t = runCatching { Api.trickplay(item.id) }.getOrNull()
+            val t = runCatching { Api.trickplay(item.id, owner) }.getOrNull()
             if (t?.status == "ready" && t.url != null) {
                 tp = t
-                sheet = withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { java.net.URL(Api.absolute(t.url)).openStream().use { android.graphics.BitmapFactory.decodeStream(it) } }.getOrNull() }
+                sheet = withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { java.net.URL(owner.absolute(t.url)).openStream().use { android.graphics.BitmapFactory.decodeStream(it) } }.getOrNull() }
                 return@LaunchedEffect
             }
             if (t == null || t.status == "none") return@LaunchedEffect
             delay(5000)
         }
     }
-    LaunchedEffect(item.id) { markers = if (live) emptyList() else runCatching { Api.markers(item.id) }.getOrDefault(emptyList()) }
+    LaunchedEffect(item.id) { markers = if (live) emptyList() else runCatching { Api.markers(item.id, owner) }.getOrDefault(emptyList()) }
     LaunchedEffect(item.id) { while (!live) { now = absolutePos(); delay(500) } }
     var upNext by remember(item.id) { mutableStateOf<Item?>(null) }
-    LaunchedEffect(item.id) { if (!live && item.type != "audio" && item.type != "track") upNext = queueNext(item) ?: runCatching { Api.next(item.id) }.getOrNull() }
+    LaunchedEffect(item.id) { if (!live && item.type != "audio" && item.type != "track") upNext = queueNext(item) ?: runCatching { Api.next(item.id, owner) }.getOrNull() }
     // Up next: when an episode (or track) ends, start the one the server says follows it.
     DisposableEffect(item.id) {
         val l = object : Player.Listener { override fun onPlaybackStateChanged(st: Int) {
-            if (st == Player.STATE_ENDED && !live) scope.launch { val n = queueNext(item) ?: runCatching { Api.next(item.id) }.getOrNull(); if (n != null) onNext(n) else if (item.isAudioTrack) onExit() } // last track: the mini player goes away
+            if (st == Player.STATE_ENDED && !live) scope.launch { val n = queueNext(item) ?: runCatching { Api.next(item.id, owner) }.getOrNull(); if (n != null) onNext(n) else if (item.isAudioTrack) onExit() } // last track: the mini player goes away
         } }
         player.addListener(l); onDispose { player.removeListener(l) }
     }
@@ -365,7 +372,7 @@ fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chan
             Text("More like this", fontSize = 20.sp)
             androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 8.dp)) {
                 items(similar.take(12)) { s -> Button(onClick = { onNext(s) }, modifier = Modifier.width(110.dp).height(165.dp), contentPadding = PaddingValues(0.dp)) {
-                    AsyncImage(Api.image(s.poster), s.title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    AsyncImage(owner.image(s.poster), s.title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 } }
             }
         }
@@ -415,7 +422,7 @@ fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chan
                             }
                             ensureActive()
                             val timeline = CastTimeline(offer, at)
-                            Cast.load(connected, Api.absolute(offer.url), offer.mode == "hls", item.title, timeline.receiverStartMs)
+                            Cast.load(connected, owner.absolute(offer.url), offer.mode == "hls", item.title, timeline.receiverStartMs)
                             cast = ReceiverPlayback(route.name, connected, pendingSid, timeline)
                             handedOff = true
                             player.pause()

@@ -88,12 +88,16 @@ fun CastCrew(m: Meta?, onPerson: (Person) -> Unit) {
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 fun MovieScreen(item: Item, onPlay: (Item) -> Unit, onPerson: (Person) -> Unit, onMovie: (Item) -> Unit = {}) {
-    var d by remember { mutableStateOf<MovieDetail?>(null) }
-    LaunchedEffect(item.id) { d = runCatching { Api.movie(item.id) }.getOrNull() }
+    val owner = remember(item) { Api.playbackOwner(item) }
+    var d by remember(owner) { mutableStateOf<MovieDetail?>(null) }
+    LaunchedEffect(owner) {
+        d = runCatching { Api.movie(item.id, owner.takeIf { item.source != null }) }.getOrNull()
+    }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 48.dp, vertical = 32.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
         (d?.backdrop ?: item.backdrop)?.let { b -> item {
             Box(Modifier.fillMaxWidth().height(200.dp)) {
-                coil.compose.AsyncImage(Api.image(b, "w1280"), null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+                val image = if (item.source == null) Api.image(b, "w1280") else owner.image(b, "w1280")
+                coil.compose.AsyncImage(image, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
                 Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color.Transparent, Color(0xFF101010)))))
             }
         } }
@@ -109,7 +113,10 @@ fun MovieScreen(item: Item, onPlay: (Item) -> Unit, onPerson: (Person) -> Unit, 
         d?.similar?.takeIf { it.isNotEmpty() }?.let { sim -> item {
             Text("More like this", fontSize = 20.sp)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 8.dp)) {
-                items(sim, key = { it.id }) { m -> PosterCard(m.label, Api.image(m.poster)) { onMovie(m) } }
+                items(sim, key = { it.id }) { m ->
+                    val related = owner.item(m)
+                    PosterCard(related.label, Api.image(related)) { onMovie(related) }
+                }
             }
         } }
     }

@@ -7,6 +7,7 @@ use std::{
 
 use axum::{
     Extension, Json,
+    body::Body,
     extract::{DefaultBodyLimit, Path, Query, State},
     http::{HeaderMap, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
@@ -15,6 +16,7 @@ use axum::{
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use regex::Regex;
 use rusqlite::{Connection, params, params_from_iter, types::Value as SqlValue};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 use url::Url;
@@ -24,6 +26,7 @@ use crate::{
     auth::{Principal, now_ms},
     db::rows,
     http::{Access, Api, ApiError, ApiResult, Shared, ok, with_db},
+    live_transport::Transport,
     network,
     playback::{LiveError, LiveOptions},
     relay::Relay,
@@ -79,6 +82,12 @@ pub fn routes(api: &mut Api) {
         Method::POST,
         Adults,
         post(playback),
+    );
+    api.route(
+        "/stream/live/{id}/channel.ts",
+        Method::GET,
+        Access::Public,
+        get(transport_stream),
     );
     api.route(
         "/live/channels/{id}/nowplaying",
@@ -189,6 +198,16 @@ async fn playback(
 ) -> ApiResult<Response> {
     let stream = resolve(state.clone(), id).await?;
     let body = body.map_or(Value::Null, |Json(body)| body);
+    if !state.capabilities.transcode && body["transport"] == "mpegts"
+        && body["audio"].is_null() && body["sub"].is_null()
+        && !(body["direct"] == true && stream.radio)
+    {
+        let exp = now_ms() / 1000 + 120;
+        let sig = state.auth.sign_live_transport(id, exp);
+        return Ok(Json(json!({
+            "mode":"direct","live":true,"url":format!("/api/stream/live/{id}/channel.ts?exp={exp}&sig={sig}")
+        })).into_response());
+    }
     if let Some(replace) = body["replace"].as_str() {
         state.playback.stop(replace);
     }
@@ -203,6 +222,9 @@ async fn playback(
             "audioTracks":[],"subTracks":[],"audioSel":null,"subSel":null}),
         )
         .into_response());
+    }
+    if !state.capabilities.transcode {
+        return Err(ApiError::forbidden("this host can play live TV only in a client with direct MPEG-TS support"));
     }
     let track = |key: &str| body[key].as_i64().filter(|index| (0..64).contains(index));
     let opts = LiveOptions {
@@ -223,6 +245,56 @@ async fn playback(
             .into_response()),
         Err(LiveError::NoSignal) => Err(ApiError::upstream("the channel did not start")),
     }
+}
+
+#[derive(Deserialize)]
+struct TransportTicket {
+    exp: i64,
+    sig: String,
+}
+
+async fn transport_stream(
+    State(state): State<Shared>,
+    Path(id): Path<i64>,
+    Query(ticket): Query<TransportTicket>,
+    method: Method,
+) -> ApiResult<Response> {
+    if state.capabilities.transcode || !state.auth.verify_live_transport(id, ticket.exp, &ticket.sig) {
+        return Err(ApiError::forbidden("invalid live stream ticket"));
+    }
+    if method != Method::GET {
+        return Ok(StatusCode::METHOD_NOT_ALLOWED.into_response());
+    }
+    let stream = resolve(state.clone(), id).await?;
+    let Some(tuner) = state.playback.reserve_tuner(stream.source, stream.max) else {
+        return Ok((StatusCode::CONFLICT, Json(json!({"error":"all tuners busy"}))).into_response());
+    };
+    let (mut transport, first) = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut transport = Transport::open(stream).await?;
+        let first = transport.packets().await?.ok_or("the tuner sent no MPEG transport stream")?;
+        Ok::<_, &'static str>((transport, first))
+    })
+    .await
+    .map_err(|_| ApiError::upstream("the tuner did not respond in time"))?
+    .map_err(ApiError::upstream)?;
+    let stream = async_stream::stream! {
+        let _tuner = tuner;
+        yield Ok(first);
+        loop {
+            match transport.packets().await {
+                Ok(Some(bytes)) => yield Ok(bytes),
+                Ok(None) => break,
+                Err(message) => {
+                    yield Err(std::io::Error::other(message));
+                    break;
+                }
+            }
+        }
+    };
+    Ok(([
+        ("content-type", "video/mp2t"),
+        ("cache-control", "private, no-store"),
+    ], Body::from_stream(stream)).into_response())
 }
 
 async fn icy_title(stream: Stream) -> Option<String> {
@@ -1238,7 +1310,7 @@ pub async fn refresh_source(state: Shared, id: i64) -> ApiResult {
     Ok(Json(result))
 }
 
-pub fn start_refresh(state: &Shared) {
+pub fn start_refresh(state: &Shared) -> tokio::task::JoinHandle<()> {
     let state = Arc::downgrade(state);
     tokio::spawn(async move {
         loop {
@@ -1257,5 +1329,5 @@ pub fn start_refresh(state: &Shared) {
                 let _ = refresh_source(state.clone(), id).await;
             }
         }
-    });
+    })
 }

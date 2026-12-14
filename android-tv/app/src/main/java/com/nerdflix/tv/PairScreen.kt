@@ -48,10 +48,11 @@ fun QrCode(text: String, size: androidx.compose.ui.unit.Dp) {
 /** Enter the server address, then approve the 6-digit code under Settings > Devices in the web app. */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-fun PairScreen(onPaired: () -> Unit) {
+fun PairScreen(onPaired: () -> Unit, onHost: (() -> Unit)? = null) {
     val ctx = LocalContext.current
     val focus = LocalFocusManager.current
     var address by remember { mutableStateOf(Api.base) }
+    var pairingOrigin by remember { mutableStateOf("") }
     var pairing by remember { mutableStateOf<Pairing?>(null) }
     var error by remember { mutableStateOf("") }
     var attempt by remember { mutableIntStateOf(0) }
@@ -70,13 +71,14 @@ fun PairScreen(onPaired: () -> Unit) {
         if (attempt == 0) return@LaunchedEffect
         error = ""; pairing = null
         try {
-            Api.base = Api.normalise(address)
-            val p = Api.startPairing(android.os.Build.MODEL ?: "Google TV")
+            val origin = com.nerdflix.host.checkedOrigin(Api.normalise(address)) ?: error("Enter a server origin")
+            pairingOrigin = origin
+            val p = Api.startPairing(origin, android.os.Build.MODEL ?: "Google TV")
             pairing = p
             while (true) {
                 delay(2000)
-                val r = Api.poll(p)
-                if (r.status == "approved" && r.token != null) { Api.token = r.token; Api.remember(ctx); onPaired(); return@LaunchedEffect }
+                val r = Api.poll(origin, p)
+                if (r.status == "approved" && r.token != null) { Api.adoptPairing(origin, r.token); Api.remember(ctx); onPaired(); return@LaunchedEffect }
                 if (r.status == "expired") { error = "Code expired. Try again."; pairing = null; return@LaunchedEffect }
             }
         } catch (e: Exception) { error = "Can't reach the server (${e.message}). Check the address."; pairing = null }
@@ -87,6 +89,7 @@ fun PairScreen(onPaired: () -> Unit) {
             Text("Nerdflix", fontSize = 36.sp)
             val p = pairing
             if (p == null) {
+                if (onHost != null) Pill("Host on this device") { onHost.invoke() }
                 Text("Choose a server or enter an address such as nerdflix.local:8080", color = Color(0xFFAAAAAA))
                 Box(Modifier.background(Color(0xFF222222), RoundedCornerShape(8.dp)).padding(16.dp)) {
                     BasicTextField(address, { address = it }, singleLine = true, modifier = Modifier.onPreviewKeyEvent { if (it.type == KeyEventType.KeyDown && it.key == Key.DirectionDown) { focus.moveFocus(FocusDirection.Down); true } else false }, textStyle = TextStyle(color = Color.White, fontSize = 24.sp),
@@ -105,7 +108,7 @@ fun PairScreen(onPaired: () -> Unit) {
             if (error.isNotEmpty()) Text(error, color = Color(0xFFFF8A80))
         }
         val p = pairing
-        if (p != null) QrCode("${Api.base}/#/approve/${p.code}", 240.dp)
+        if (p != null) QrCode("$pairingOrigin/#/approve/${p.code}", 240.dp)
         else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             for (row in listOf("123", "456", "789", ".0:")) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { for (k in row) Button({ address += k }, Modifier.size(64.dp), shape = CircleShape, contentPadding = PaddingValues(0.dp)) { Text("$k", fontSize = 24.sp) } }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { Pill("⌫ Delete") { address = address.dropLast(1) }; Pill("Clear") { address = "" } }

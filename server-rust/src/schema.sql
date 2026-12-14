@@ -138,6 +138,7 @@ CREATE TABLE IF NOT EXISTS recordings (
     error TEXT,
     rule_id INTEGER,
     file TEXT,
+    output_directory TEXT,
     UNIQUE(channel_id,start)
 );
 CREATE TABLE IF NOT EXISTS recording_staging (

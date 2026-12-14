@@ -440,8 +440,8 @@ export async function buildApp(o: AppOpts) {
     return { ok: true };
   });
   app.get("/api/me", async (req) => {
-    const r = db.prepare("SELECT name, pin FROM profiles WHERE id = ?").get(req.principal!.profile) as { name: string; pin: string | null } | undefined;
-    return { ...req.principal, profileName: r?.name ?? "Profile", locked: !!r?.pin };
+    const r = db.prepare("SELECT name, pin, kids FROM profiles WHERE id = ?").get(req.principal!.profile) as { name: string; pin: string | null; kids: number } | undefined;
+    return { ...req.principal, profileName: r?.name ?? "Profile", profileKids: r ? !!r.kids : null, locked: !!r?.pin };
   });
 
   const playing = new NowPlaying();

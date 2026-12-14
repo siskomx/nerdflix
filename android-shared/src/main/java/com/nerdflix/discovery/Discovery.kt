@@ -3,6 +3,7 @@ package com.nerdflix.discovery
 import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import com.nerdflix.host.HostEntry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -53,7 +54,7 @@ private fun healthy(address: String): Boolean = runCatching {
     } finally { http.disconnect() }
 }.getOrDefault(false)
 
-/** Returns verified address choices only. Discovery must never initiate pairing. */
+/** Returns responsive address choices. Pairing still requires explicit approval. */
 suspend fun advertisedServers(context: Context): List<String> = coroutineScope {
     val manager = context.applicationContext.getSystemService(NsdManager::class.java)
         ?: return@coroutineScope emptyList()
@@ -71,7 +72,7 @@ suspend fun advertisedServers(context: Context): List<String> = coroutineScope {
         manager.discoverServices(TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
         withTimeoutOrNull(3000) {
             for (info in queue) {
-                resolve(manager, info)?.let { addresses.add(it) }
+                resolve(manager, info)?.takeUnless(HostEntry::isOwnLanAddress)?.let { addresses.add(it) }
                 if (addresses.size >= 16) break
             }
         }
@@ -81,6 +82,6 @@ suspend fun advertisedServers(context: Context): List<String> = coroutineScope {
         queue.close()
         runCatching { manager.stopServiceDiscovery(listener) }
     }
-    addresses.map { address -> async(Dispatchers.IO) { address.takeIf { healthy(it) } } }
-        .awaitAll().filterNotNull().sorted()
+    addresses.map { address -> async(Dispatchers.IO) { address.takeIf { !HostEntry.isOwnLanAddress(it) && healthy(it) } } }
+        .awaitAll().filterNotNull().filterNot(HostEntry::isOwnLanAddress).sorted()
 }

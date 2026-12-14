@@ -7,7 +7,16 @@ publish = false
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
+[features]
+hybrid-host = [
+  "dep:nerdflix-server", "dep:rand", "dep:fs2", "dep:tempfile", "dep:windows-future",
+  "windows/Media_MediaProperties", "windows/Media_Transcoding", "windows/Storage_Streams",
+  "windows/Win32_System_WinRT",
+]
+
 [dependencies]
+nerdflix-server = { path = "../server-rust", optional = true }
+rand = { version = "0.9", optional = true }
 nerdflix-agent = { path = "../desktop-native" }
 nerdflix-client = { path = "../rust-client" }
 open = "5"
@@ -19,10 +28,14 @@ tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2.5.4"
 tauri-plugin-updater = "2.14.1"
 tokio = { version = "1", features = ["fs", "io-util", "sync", "time"] }
+uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(windows)'.dependencies]
+fs2 = { version = "0.4", optional = true }
+tempfile = { version = "3", optional = true }
 webview2-com = "0.39.1"
 windows = { version = "0.62.2", features = ["Win32_Security_Cryptography", "Win32_System_Power", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse"] }
+windows-future = { version = "0.3", optional = true }
 
 [dev-dependencies]
 tauri = { version = "2.11.1", features = ["test"] }

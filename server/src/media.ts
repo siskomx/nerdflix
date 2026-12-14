@@ -31,10 +31,11 @@ export interface Item {
   progress?: { pos: number; duration: number; watched: boolean; resumable: boolean };
   watchlist: boolean;
   nextUp?: boolean;
+  tmdbId?: number;
 }
 
 const ITEM_SQL = `m.id, m.title, m.kind, m.year, m.season, m.episode, m.poster, m.backdrop, m.overview, m.duration,
-  m.rating, m.genres, m.certification, m.language, m.width, m.height, m.show_key, m.artist, m.album, m.track, m.added_at,
+  m.rating, m.genres, m.certification, m.tmdb_id, m.language, m.width, m.height, m.show_key, m.artist, m.album, m.track, m.added_at,
   p.pos AS pos, p.duration AS pdur, p.watched AS watched, p.updated AS pupdated, (w.media_id IS NOT NULL) AS wl`;
 /** Profile-scoped joins: resume positions and the watchlist belong to one profile. `pid` is always an integer, so it is safe to inline. */
 const from = (pid: number) => `FROM media m LEFT JOIN progress p ON p.media_id = m.id AND p.profile_id = ${pid | 0} LEFT JOIN watchlist w ON w.media_id = m.id AND w.profile_id = ${pid | 0}`;
@@ -73,6 +74,7 @@ export function itemOf(r: Row): Item {
     artist: (r.artist as string | null) ?? null,
     album: (r.album as string | null) ?? null,
     track: (r.track as number | null) ?? null,
+    ...(typeof r.tmdb_id === "number" && r.tmdb_id > 0 ? { tmdbId: r.tmdb_id } : {}),
     ...(hasProgress ? { progress: { pos: r.pos as number, duration: r.pdur as number, watched: !!r.watched, resumable: isResumable(r.pos as number, r.pdur as number) } } : {}),
     watchlist: !!r.wl,
   };

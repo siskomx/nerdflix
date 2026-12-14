@@ -168,7 +168,7 @@ pub fn routes(api: &mut Api) {
     );
 }
 
-pub fn start(state: &Shared) {
+pub fn start(state: &Shared) -> tokio::task::JoinHandle<()> {
     let state = state.clone();
     tokio::spawn(async move {
         let config = with_db(state.clone(), |db, _| {
@@ -196,7 +196,7 @@ pub fn start(state: &Shared) {
                 connect_tail(&state, None).await;
             }
         }
-    });
+    })
 }
 
 async fn tunnel_status(

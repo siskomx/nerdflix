@@ -10,13 +10,49 @@
 <body>
 <main>
   <h1>Connect to Nerdflix</h1>
-  <form>
+  <section id="local-library" hidden>
+    <button id="open-local" type="button">This device</button>
+    <button id="stop-local" type="button">Stop local host</button>
+    <details>
+      <summary>Local recordings</summary>
+      <button id="choose-recordings" type="button">Choose recording folder</button>
+      <form id="tuner">
+        <label for="tuner-url">HDHomeRun address</label>
+        <input id="tuner-url" type="url" placeholder="http://192.168.1.20" required>
+        <label for="tuner-guide">XMLTV guide URL</label>
+        <input id="tuner-guide" type="url">
+        <button type="submit">Import tuner channels</button>
+      </form>
+    </details>
+    <details>
+      <summary>Add read-only WebDAV library</summary>
+      <form id="webdav">
+        <label for="webdav-address">Private WebDAV collection address</label>
+        <input id="webdav-address" type="url" placeholder="https://192.168.1.20/media/" required>
+        <label for="webdav-user">Username (optional)</label>
+        <input id="webdav-user" autocomplete="off" spellcheck="false">
+        <label for="webdav-password">Password</label>
+        <input id="webdav-password" type="password" autocomplete="off">
+        <button type="submit">Add library</button>
+      </form>
+    </details>
+    <p id="local-status" role="status"></p>
+  </section>
+  <form id="connect-form">
     <label for="address">Server address</label>
     <input id="address" placeholder="http://nerdflix.local:8080" autocomplete="off" spellcheck="false" required>
     <button type="submit">Connect</button>
   </form>
   <p><button id="find" type="button">Find local servers</button></p>
   <ul id="local-servers" hidden aria-label="Local servers"></ul>
+  <label id="remembered-label" for="remembered" hidden>Saved libraries</label>
+  <select id="remembered" hidden>
+    <option value="">Select a saved library</option>
+  </select>
+  <p id="library-actions" hidden>
+    <button id="rename-library" type="button">Rename library</button>
+    <button id="forget-library" type="button">Forget library</button>
+  </p>
   <p><button id="import" type="button">Import Electron server settings</button></p>
   <p id="status" role="status"></p>
 </main>

@@ -18,6 +18,20 @@ android {
         versionCode = 71
         versionName = "0.71"
     }
+    // The isolated host variant uses the common manifest, web and JNI assets.
+    buildTypes.create("hostDebug") {
+        initWith(buildTypes.getByName("debug"))
+        applicationIdSuffix = ".host"
+        versionNameSuffix = "-host"
+        matchingFallbacks += "debug"
+    }
+    sourceSets["hostDebug"].apply {
+        manifest.srcFile("../../android-shared/src/host/AndroidManifest.xml")
+        java.srcDir("../../android-shared/src/host/java")
+        jniLibs.srcDir("../../server-android/build/jni")
+        assets.srcDir("../../server-android/build/assets")
+    }
+
     // Signing config comes from keystore.properties (git-ignored, next to release.keystore); without it the release build is unsigned.
     val ks = rootProject.file("keystore.properties").takeIf { it.exists() }?.let { f -> Properties().apply { f.inputStream().use { load(it) } } }
     signingConfigs { if (ks != null) create("release") { storeFile = rootProject.file(ks["storeFile"] as String); storePassword = ks["storePassword"] as String; keyAlias = ks["keyAlias"] as String; keyPassword = ks["keyPassword"] as String } }
@@ -30,6 +44,25 @@ android {
     kotlinOptions { jvmTarget = "17" }
 }
 
+
+androidComponents {
+    onVariants(selector().withBuildType("hostDebug")) { variant ->
+        val assets = project.file("../../server-android/build")
+        val abis = listOf("arm64-v8a", "x86_64", "armeabi-v7a", "x86")
+        val staged = abis.take(2).filter { abi ->
+            assets.resolve("jni/$abi/libnerdflix_server_android.so").isFile
+        }
+        variant.packaging.jniLibs.excludes.addAll((abis - staged.toSet()).map { abi -> "**/$abi/*.so" })
+        tasks.matching { it.name == "mergeHostDebugJniLibFolders" }.configureEach {
+            doFirst {
+                check(staged.isNotEmpty() && assets.resolve("assets/host-web-version").isFile) {
+                    "Run server-android/prepare.ps1 before assembling the host APK."
+                }
+            }
+        }
+    }
+}
+
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2025.09.00"))
     implementation("androidx.compose.foundation:foundation")
@@ -40,6 +73,8 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.8.0")
     implementation("androidx.media3:media3-exoplayer-hls:1.8.0")
     implementation("androidx.media3:media3-ui:1.8.0")
+    add("hostDebugImplementation", "androidx.media3:media3-transformer:1.8.0")
+    add("hostDebugImplementation", "androidx.media3:media3-effect:1.8.0")
     implementation("com.google.android.gms:play-services-cast-framework:21.5.0")
     implementation("androidx.mediarouter:mediarouter:1.7.0")
     implementation("io.coil-kt:coil-compose:2.7.0")
