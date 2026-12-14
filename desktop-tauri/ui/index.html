@@ -5,10 +5,15 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Connect to Nerdflix</title>
 <link rel="stylesheet" href="setup.css">
+<link rel="stylesheet" href="combined.css">
+<script type="module" src="libraries.js"></script>
 <script defer src="setup.js"></script>
 </head>
 <body>
 <main>
+  <button type="button" id="all-libraries" hidden>All libraries</button>
+  <section id="combined" hidden></section>
+  <section id="connection-settings">
   <h1>Connect to Nerdflix</h1>
   <section id="local-library" hidden>
     <button id="open-local" type="button">This device</button>
@@ -55,6 +60,7 @@
   </p>
   <p><button id="import" type="button">Import Electron server settings</button></p>
   <p id="status" role="status"></p>
+  </section>
 </main>
 </body>
 </html>

@@ -484,3 +484,4 @@ header .wm{font-weight:900;letter-spacing:1.5px;font-size:17px;color:#fff}header
 .who-p:focus-visible{outline:0}.who-p strong{font-size:17px}
 .tagb{font-size:10px;font-weight:800;letter-spacing:.8px;padding:2px 8px;border-radius:5px;background:var(--panel2);color:var(--mut)}.tagb.kids{background:#3b2f8f;color:#fff}
 .who .note{max-width:420px;margin:18px auto 0}
+body:has(#view .nf-all) #search{display:none}

@@ -1,5 +1,6 @@
 // Views + router. Hash routes: #/ #/movies #/shows #/show/:key #/music #/album/:key #/title/:id #/search/:q #/watchlist #/settings
 import { featured, homeItems, homeRows } from "./home.js";
+import { allLibraries, approveLibrary } from "./library-links.js";
 import { eqState, levelingOn, setEq, setLeveling } from "./audiofx.js";
 import { BANDS, PRESETS, simpleToBands } from "./eq.js";
 import { api, bus, captureSession, getToken, setToken, getProfile, setProfile, img, fmtDur, fmtBytes, fmtClock, epLabel, langName } from "./api.js";
@@ -279,6 +280,8 @@ async function playAlbum(key) {
 }
 
 const views = {
+  libraries(_arg, session) { return allLibraries(session, cleanup => { leave = cleanup; }); },
+  "link-library"(_arg, session) { return approveLibrary(session, cleanup => { leave = cleanup; }); },
   async home(_arg, session) {
     const { api } = session;
     const d = await api("/api/home");
@@ -1927,7 +1930,7 @@ async function profileSwitcher(me, accountSession = null) {
   };
   const cur = list.find((p) => String(p.id) === (getProfile() ?? "1")) || list[0] || { id: 0, name: me.name || "Profile" };
   const menu = h("div", { class: "pmenu", hidden: true },
-    h("div", { class: "plinks" }, h("a", { href: "#/watchlist" }, "Watchlist"), h("a", { href: "#/history" }, "History"), list.length > 1 ? h("a", { href: "#/profiles" }, "Who's watching?") : null),
+    h("div", { class: "plinks" }, h("a", { href: "#/libraries" }, "All libraries"), h("a", { href: "#/watchlist" }, "Watchlist"), h("a", { href: "#/history" }, "History"), list.length > 1 ? h("a", { href: "#/profiles" }, "Who's watching?") : null),
     list.length > 1 ? h("div", { class: "prow" }, list.map((p) => h("button", { class: "pitem" + (p === cur ? " on" : ""), onclick: () => choose(p) }, avatar(p), h("span", null, p.name)))) : null);
   const btnEl = h("button", { class: "pbtn", "aria-label": "Profile: " + cur.name, "aria-haspopup": "true", onclick: (e) => { e.stopPropagation(); menu.hidden = !menu.hidden; } }, avatar(cur));
   document.addEventListener("click", () => { menu.hidden = true; });

@@ -1,5 +1,7 @@
 :root { color-scheme: dark; font: 16px system-ui; background: #15181d; color: #f5f5f5; }
 main { margin: 28px; }
+#all-libraries { margin-bottom: 18px; }
+#connection-settings { max-width: 640px; }
 h1 { margin: 0 0 22px; font-size: 24px; }
 form { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; }
 label { grid-column: 1 / -1; }

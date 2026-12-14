@@ -182,3 +182,4 @@ form.addEventListener("submit", (event) => {
 
 void controlLocalLibrary("status");
 void loadRemembered().then(() => connect(null));
+document.querySelector("#all-libraries").addEventListener("click", () => clearTimeout(retry));

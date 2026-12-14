@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod combined;
 mod disc;
 mod helper_tools;
 mod legacy;
@@ -280,7 +281,7 @@ async fn connect_addresses(
             None => {
                 let directory = library.browser_directory(&connection.web_data);
                 tokio::fs::create_dir_all(&directory).await.map_err(|e| e.to_string())?;
-                build_player(app, &label, &library.label, &library.origin, directory)
+                build_player(app, &label, &library.label, &library.origin, directory, true)
                     .map_err(|e| e.to_string())?
             }
         };
@@ -338,7 +339,7 @@ async fn show_connected(
     if let Some(player) = app.get_webview_window("player") {
         player.destroy().map_err(|e| e.to_string())?;
     }
-    let player = build_player(app, "player", "Nerdflix Desktop Preview", primary, connection.web_data.clone())
+    let player = build_player(app, "player", "Nerdflix Desktop Preview", primary, connection.web_data.clone(), true)
         .map_err(|e| e.to_string())?;
     let pending = connection.config.with_extension("tmp");
     let data = serde_json::to_vec(known).map_err(|e| e.to_string())?;
@@ -352,10 +353,11 @@ async fn show_connected(
     player.set_focus().map_err(|e| e.to_string())
 }
 
-fn build_player(app: &AppHandle, label: &str, title: &str, server: &str, data: PathBuf) -> tauri::Result<WebviewWindow> {
+fn build_player(app: &AppHandle, label: &str, title: &str, server: &str, data: PathBuf, visible: bool) -> tauri::Result<WebviewWindow> {
     let url = Url::parse(server).expect("validated origin");
     let origin = url.origin();
     let player = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
+        .visible(visible)
         .title(title)
         .data_directory(data)
         .inner_size(1200.0, 760.0)
@@ -457,6 +459,7 @@ fn main() {
             connect,
             find_servers,
             remembered_servers,
+            combined::combined_library,
             manage_saved_library,
             local_library,
             legacy::import_electron_server,
