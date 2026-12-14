@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { makePdfFixture } from "../server/scripts/pdf-fixture.mjs";
 import { writePgsCue } from "../server/scripts/pgs-fixture.mjs";
-import { checkLiveDvdSubtitlePage, checkPdfReaderPage } from "../server/scripts/rust-web.mjs";
+import { checkLiveDvdSubtitlePage, checkPdfReaderPage, handleLanguageSetup } from "../server/scripts/rust-web.mjs";
 
 const { chromium } = createRequire(import.meta.url)("playwright-core");
 const exe = process.env.NERDFLIX_TAURI_BIN || fileURLToPath(new URL("./target/release/nerdflix-desktop-preview.exe", import.meta.url));
@@ -65,10 +65,10 @@ async function openApp(args = []) {
   app = spawn(exe, args, {
     env: { ...process.env, NERDFLIX_DESKTOP_PROFILE: profile, NERDFLIX_TEST_DISABLE_DISC_WATCH: "1",
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=" + port + " --remote-debugging-address=127.0.0.1" },
-    windowsHide: true, stdio: "ignore",
+    windowsHide: true, stdio: ["ignore", "inherit", "inherit"],
   });
   const endpoint = "http://127.0.0.1:" + port;
-  for (let i = 0; i < 100; i++) {
+  while (performance.now() - launched < 45000) {
     const ready = await fetch(endpoint + "/json/version", { signal: AbortSignal.timeout(1000) }).then((r) => r.ok, () => false);
     if (ready) {
       cdp = await chromium.connectOverCDP(endpoint);
@@ -77,7 +77,10 @@ async function openApp(args = []) {
     assert.equal(app.exitCode, null, "desktop app exited before WebView2 connected");
     await delay(100);
   }
-  assert.fail("WebView2 debugging endpoint did not open");
+  const { stdout } = await promisify(execFile)("powershell.exe", ["-NoProfile", "-Command",
+    `Get-Process | Where-Object { $_.Id -eq ${app.pid} -or $_.ProcessName -eq 'msedgewebview2' } | Select-Object Id,ProcessName,MainWindowTitle`
+  ], { windowsHide: true, timeout: 10000 });
+  assert.fail("WebView2 debugging endpoint did not open\n" + stdout);
 }
 
 async function pageAt(match) {
@@ -430,6 +433,7 @@ async function verifyPairedProfile(binary) {
     await writeFile(join(profile, "servers.json"), JSON.stringify([base]));
     await openApp();
     let player = await pageAt((url) => url.startsWith(base + "/"));
+    await handleLanguageSetup(player);
     const pairStarted = player.waitForResponse((response) =>
       response.url() === base + "/api/pair/start" && response.request().method() === "POST");
     await player.getByRole("button", { name: "Pair this browser" }).click();
@@ -448,6 +452,7 @@ async function verifyPairedProfile(binary) {
     await closeApp();
     await openApp();
     player = await pageAt((url) => url.startsWith(base + "/"));
+    await handleLanguageSetup(player);
     assert.deepEqual(await account(player), [member.id, member.name]);
     await verifyPlaybackCodecs(player);
     await verifyLiveDvdSubtitles(player, base, adminWrite);

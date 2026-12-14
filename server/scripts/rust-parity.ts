@@ -93,17 +93,57 @@ try {
     const [old, rust] = await Promise.all([call(tsBase, path, method, body, token, profile), call(rustBase, path, method, body, token, profile)]);
     assert.equal(rust.status, old.status, `${method} ${path} status`);
     const data = await rust.json();
-    assert.deepEqual(data, await old.json(), `${method} ${path} body`);
+    const expected = await old.json();
+    // The fixture is an untagged, reachable, private playlist with no viewing history.
+    // Assert the additional Rust fields as well as every field supplied by the reference.
+    if (path === "/api/live/sources" && method === "POST") {
+      Object.assign(expected, { vpn: false, publicStreams: false });
+    } else if (/^\/api\/(v1\/)?live\/channels$/.test(path)) {
+      for (const channel of expected) Object.assign(channel, { country: null, lang: null, available: true });
+    } else if (path.startsWith("/api/v1/live/guide?")) {
+      Object.assign(expected, { countries: [], langs: [], recent: [] });
+      for (const channel of expected.channels) Object.assign(channel, { country: null, lang: null, available: 1 });
+    }
+    assert.deepEqual(data, expected, `${method} ${path} body`);
     compared++;
     return data;
   };
-  const apiMethods = async (base: string) => {
-    const spec = await (await call(base, "/api/openapi.json", "GET", undefined, null)).json();
+  // These additions postdate the TypeScript reference. Pin their exact operations and
+  // access requirements, then compare the entire shared document including metadata.
+  const additions: Record<string, string[]> = {
+    "/profile/bookmarks": ["get", "put"], "/profile/langs": ["get", "put"],
+    "/profile/look": ["get", "put"], "/profile/tv-open": ["get", "post"],
+    "/live/check": ["post"], "/vpn": ["delete", "get", "put"], "/vpn/test": ["post"],
+    "/web/search": ["get"], "/web/sources": ["get", "post"],
+    "/web/sources/{id}": ["delete", "put"], "/web/sources/{id}/refresh": ["post"],
+    "/web/sources/{id}/items": ["get"], "/web/sources/{id}/kinds": ["get"],
+    "/web/{id}": ["get"], "/web/{id}/playback": ["post"],
+    "/webart/{file}": ["get"], "/stream/live/{id}/channel.ts": ["get"],
+    "/stream/{id}/mp4/{ticket}": ["get"],
+  };
+  const apiSpec = async (base: string) => {
+    const response = await call(base, "/api/openapi.json", "GET", undefined, null);
+    assert.equal(response.status, 200);
+    const spec = await response.json();
+    if (base === rustBase) for (const [path, methods] of Object.entries(additions)) {
+      const key = "/api/v1" + path;
+      const operations = spec.paths[key];
+      assert.deepEqual(Object.keys(operations ?? {}).sort(), methods, key);
+      const publicRoute = path.startsWith("/stream/") || path.startsWith("/webart/");
+      for (const method of methods) {
+        assert.deepEqual(operations[method].security, publicRoute ? [] : [{ bearer: [] }], method + " " + key);
+      }
+      delete spec.paths[key];
+    }
+    return spec;
+  };
+  const [oldSpec, rustSpec] = await Promise.all([apiSpec(tsBase), apiSpec(rustBase)]);
+  const apiMethods = (spec: typeof oldSpec) => {
     return Object.entries(spec.paths as Record<string, Record<string, unknown>>).flatMap(([path, methods]) =>
       Object.keys(methods).map(method => `${method.toUpperCase()} ${path.replace(/\{[^}]+\}/g, "{}")}`),
     ).sort();
   };
-  const [oldMethods, rustMethods] = await Promise.all([apiMethods(tsBase), apiMethods(rustBase)]);
+  const [oldMethods, rustMethods] = [apiMethods(oldSpec), apiMethods(rustSpec)];
   assert.deepEqual(rustMethods, oldMethods, "registered API methods");
   const inventory = readFileSync(resolve("../docs/rust-port/routes.csv"), "utf8").trim().split(/\r?\n/).slice(1)
     .map(line => line.split(","));
@@ -330,7 +370,8 @@ try {
       }
     }
   }
-  await compare("/api/openapi.json", "GET", undefined, null);
+  assert.deepEqual(rustSpec, oldSpec, "shared OpenAPI document");
+  compared++;
   for (const path of routes) await compare(path);
   const layout = JSON.parse(readFileSync(join(web, "shared", "home.json"), "utf8"));
   const compareHome = async (profile?: number) => {
@@ -516,7 +557,7 @@ try {
     assert.equal(approved.status, "approved");
     assert.equal((await (await poll()).json()).status, "expired");
     assert.deepEqual(await (await call(base, "/api/me", "GET", undefined, approved.token)).json(),
-      { kind: "admin", id: 1, profile: 1, profileName: "Admin", locked: false });
+      { kind: "admin", id: 1, profile: 1, profileName: "Admin", profileKids: false, locked: false });
 
     for (const prefix of ["/api", "/api/v1"]) {
       const path = prefix + "/handoff";
@@ -562,7 +603,8 @@ try {
     assert.equal(await roleForDevice(), "device");
     const denied = await call(base, "/api/v1/recordings", "GET", undefined, approved.token);
     assert.equal(denied.status, 403);
-    assert.deepEqual(await denied.json(), { error: "admin only" });
+    assert.deepEqual(await denied.json(), { error: base === rustBase
+      ? "recording controls are available to the library manager or hosting device" : "admin only" });
     const reassign = async (profileId: number) => {
       const response = await call(base, devicePath, "PUT", { profileId });
       assert.equal(response.status, 200);

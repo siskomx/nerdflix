@@ -3,8 +3,23 @@ import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 const { chromium } = createRequire(import.meta.url)("playwright-core");
 
+export async function handleLanguageSetup(page) {
+  const setup = page.locator("dialog[open]").filter({
+    has: page.getByRole("heading", { name: "Which languages do you watch?", exact: true })
+  });
+  await page.addLocatorHandler(setup, async dialog => {
+    await dialog.getByRole("button", { name: "Done", exact: true }).click();
+  });
+}
+
+async function fixturePage(browser, options) {
+  const page = await browser.newPage(options);
+  await handleLanguageSetup(page);
+  return page;
+}
+
 async function checkRomRenewal(browser, base, admin, version) {
-  const page = await browser.newPage({ serviceWorkers: "block" });
+  const page = await fixturePage(browser, { serviceWorkers: "block" });
   page.setDefaultTimeout(15000);
   const headers = { Authorization: "Bearer " + admin };
   const statePath = base + "/api/games/1/state";
@@ -65,7 +80,7 @@ async function checkRomRenewal(browser, base, admin, version) {
 }
 
 async function checkPodcastRenewal(browser, base, admin, audioBytes) {
-  const page = await browser.newPage({ serviceWorkers: "block" });
+  const page = await fixturePage(browser, { serviceWorkers: "block" });
   page.setDefaultTimeout(15000);
   const path = "/api/podcasts/episodes/71";
   const otherPath = "/api/podcasts/episodes/72";
@@ -135,7 +150,7 @@ async function checkPodcastRenewal(browser, base, admin, audioBytes) {
 }
 
 async function checkTrickplayRenewal(browser, base, admin) {
-  const page = await browser.newPage({ serviceWorkers: "block" });
+  const page = await fixturePage(browser, { serviceWorkers: "block" });
   page.setDefaultTimeout(15000);
   try {
     await page.route("**/*", (route) => route.request().url().startsWith(base + "/") ? route.continue() : route.abort());
@@ -191,7 +206,7 @@ async function checkTrickplayRenewal(browser, base, admin) {
 }
 
 async function checkReaderRenewal(browser, base, admin) {
-  const page = await browser.newPage({ serviceWorkers: "block" });
+  const page = await fixturePage(browser, { serviceWorkers: "block" });
   page.setDefaultTimeout(12000);
   const expired = (path) => {
     const parts = path.split("/");
@@ -262,7 +277,7 @@ async function checkReaderRenewal(browser, base, admin) {
 }
 
 async function checkOfflineUpgrade(browser, base, admin) {
-  const page = await browser.newPage();
+  const page = await fixturePage(browser);
   page.setDefaultTimeout(15000);
   try {
     // Start outside the app so the current worker cannot activate before seeding the previous caches.
@@ -372,7 +387,7 @@ async function checkOfflineUpgrade(browser, base, admin) {
 export async function webPgsRetryCheck(base, admin, itemId) {
   const browser = await chromium.launch({ channel: process.env.NERDFLIX_BROWSER || "chrome", headless: true });
   try {
-    const page = await browser.newPage({ serviceWorkers: "block" });
+    const page = await fixturePage(browser, { serviceWorkers: "block" });
     page.setDefaultTimeout(15_000);
     await page.route("**/*", route => route.request().url().startsWith(base + "/") ? route.continue() : route.abort());
     await page.goto(base + "/#/title/" + itemId);
@@ -522,7 +537,7 @@ export async function epubReaderCheck(bases, admin, bookId) {
   const browser = await chromium.launch({ channel: process.env.NERDFLIX_BROWSER || "chrome", headless: true });
   try {
     for (const base of bases) {
-      const page = await browser.newPage({ serviceWorkers: "block" });
+      const page = await fixturePage(browser, { serviceWorkers: "block" });
       let allowResponse;
       const heldResponse = new Promise((resolve) => { allowResponse = resolve; });
       try {
@@ -651,7 +666,7 @@ export async function checkPdfReaderPage(page, base, bookId, signed, pdfBytes) {
 export async function pdfReaderCheck(base, admin, bookId, signed, pdfBytes) {
   const browser = await chromium.launch({ channel: process.env.NERDFLIX_BROWSER || "chrome", headless: true });
   try {
-    const page = await browser.newPage({ serviceWorkers: "block" });
+    const page = await fixturePage(browser, { serviceWorkers: "block" });
     await page.addInitScript(token => localStorage.setItem("hmp_token", token), admin);
     await checkPdfReaderPage(page, base, bookId, signed, pdfBytes);
   } finally { await browser.close(); }
@@ -692,7 +707,7 @@ export async function liveDvdSubtitleCheck(bases, admin, channelName) {
   const browser = await chromium.launch({ channel: process.env.NERDFLIX_BROWSER || "chrome", headless: true });
   try {
     for (const base of bases) {
-      const page = await browser.newPage({ serviceWorkers: "block" });
+      const page = await fixturePage(browser, { serviceWorkers: "block" });
       page.setDefaultTimeout(15000);
       try {
         await page.route("**/*", route => route.request().url().startsWith(base + "/") ? route.continue() : route.abort());
@@ -709,7 +724,7 @@ export async function webCheck(base, admin, podcastAudio) {
     channel: process.env.NERDFLIX_BROWSER || "chrome",
     headless: true,
   });
-  const page = await browser.newPage({ serviceWorkers: "block" });
+  const page = await fixturePage(browser, { serviceWorkers: "block" });
   const errors = [];
   page.setDefaultTimeout(12000);
   page.on("pageerror", (error) => errors.push(error.message));

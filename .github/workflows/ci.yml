@@ -83,6 +83,11 @@ jobs:
             choco install ffmpeg --yes --no-progress
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+          $runtime = 'Microsoft\EdgeWebView\Application\*\msedgewebview2.exe'
+          if (!(Test-Path "${env:ProgramFiles(x86)}\$runtime") -and !(Test-Path "$env:LOCALAPPDATA\$runtime")) {
+            choco install webview2-runtime --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
           $browserModules = Join-Path $env:RUNNER_TEMP 'nerdflix-desktop-browser'
           npm install --ignore-scripts --no-audit --no-fund --prefix $browserModules playwright-core@1.66.0
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
