@@ -9,6 +9,7 @@ import java.util.Locale
 data class MediaOwner(val serverId: String, val profileId: String, val mediaKind: String, val mediaId: String)
 
 class SourceConnection(val owner: MediaOwner, val origin: String, private val credential: String) {
+    internal val libraryOwner by lazy { owner.libraryOwner() }
     internal fun matchesCredential(value: String) = credential == value
     fun forMedia(kind: String, id: String) = SourceConnection(owner.copy(mediaKind = kind, mediaId = id), origin, credential)
     internal fun authorizationHeader(): String? = credential.takeIf(String::isNotBlank)?.let { "Bearer $it" }

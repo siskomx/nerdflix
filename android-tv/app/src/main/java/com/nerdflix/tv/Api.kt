@@ -25,6 +25,7 @@ import java.net.URL
     val rating: Double? = null, val certification: String? = null, val nextUp: Boolean = false,
     @kotlinx.serialization.Transient val source: SourceConnection? = null,
     val tmdbId: Long? = null, val resolution: String? = null, val language: String? = null,
+    val watchlist: Boolean = false,
 ) {
     val label get() = if (season != null) "$title  S$season·E$episode" else title
 }

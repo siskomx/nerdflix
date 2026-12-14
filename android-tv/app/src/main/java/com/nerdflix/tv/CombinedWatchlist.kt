@@ -1,6 +1,7 @@
 package com.nerdflix.tv
 
-import com.nerdflix.host.combinedRequest
+import com.nerdflix.host.readCombinedWatchlist
+import com.nerdflix.host.writeCombinedWatchlist
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -14,23 +15,6 @@ import androidx.tv.material3.Text
 import com.nerdflix.host.SourceConnection
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.boolean
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-
-private fun SourceConnection.watchlistMediaId(): Int =
-    requireNotNull(owner.mediaId.toIntOrNull()?.takeIf { it > 0 })
-
-internal suspend fun SourceConnection.readCombinedWatchlist(): Boolean {
-    val media = combinedRequest("GET", "/api/media/${watchlistMediaId()}")
-    return Json.parseToJsonElement(media).jsonObject.getValue("watchlist").jsonPrimitive.boolean
-}
-
-internal suspend fun SourceConnection.writeCombinedWatchlist(saved: Boolean) {
-    val body = combinedRequest(if (saved) "PUT" else "DELETE", "/api/watchlist/${watchlistMediaId()}", if (saved) "{}" else null)
-    check(Json.parseToJsonElement(body).jsonObject.getValue("ok").jsonPrimitive.boolean)
-}
 
 @Composable
 internal fun CombinedWatchlistDialog(
@@ -38,6 +22,7 @@ internal fun CombinedWatchlistDialog(
     source: String,
     session: SourceConnection,
     onClose: () -> Unit,
+    authorize: suspend (Boolean) -> Unit,
     onChanged: (Boolean) -> Unit,
 ) {
     var saved by remember(session) { mutableStateOf<Boolean?>(null) }
@@ -73,6 +58,7 @@ internal fun CombinedWatchlistDialog(
                             error = null
                             scope.launch {
                                 try {
+                                    authorize(!status)
                                     session.writeCombinedWatchlist(!status)
                                     onChanged(!status)
                                     onClose()

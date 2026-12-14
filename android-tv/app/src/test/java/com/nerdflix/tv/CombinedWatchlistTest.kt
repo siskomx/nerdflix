@@ -1,5 +1,8 @@
 package com.nerdflix.tv
 
+import com.nerdflix.host.readCombinedWatchlist
+import com.nerdflix.host.writeCombinedWatchlist
+
 import com.nerdflix.host.MediaOwner
 import com.nerdflix.host.SourceConnection
 import java.net.InetAddress

@@ -13,14 +13,6 @@ import kotlin.coroutines.cancellation.CancellationException
 data class CombinedSource(val label: String, val session: SourceConnection)
 data class CombinedResult<T>(val source: CombinedSource, val data: T?)
 
-fun combinedMediaKey(source: String, kind: String, id: String, tmdbId: Long?, season: Int?, episode: Int?): String {
-    if (tmdbId != null && tmdbId > 0) {
-        if (kind == "movie") return "movie:$tmdbId"
-        if (kind == "episode" && season != null && episode != null) return "episode:$tmdbId:$season:$episode"
-    }
-    return "source:$source:$kind:$id"
-}
-
 // Deliver each result as soon as its own request ends. Never delegate one
 // server's credential or transfer a failed request to a different origin.
 fun <T : Any> combinedSources(

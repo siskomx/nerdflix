@@ -3,10 +3,12 @@ import java.util.Properties
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.serialization")
 }
 
 android {
     sourceSets["main"].java.srcDir("../../android-shared/src/main/java")
+    sourceSets["main"].jniLibs.srcDir("../../library-core/jni/build/android")
     namespace = "com.nerdflix.mobile"
     compileSdk = 36
     defaultConfig {
@@ -63,6 +65,7 @@ dependencies {
     add("hostDebugImplementation", "androidx.media3:media3-transformer:1.8.0")
     add("hostDebugImplementation", "androidx.media3:media3-effect:1.8.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("androidx.activity:activity:1.10.1")
     implementation("androidx.core:core-ktx:1.16.0")

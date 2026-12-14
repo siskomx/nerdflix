@@ -24,7 +24,15 @@ import com.nerdflix.host.CombinedSource
 import com.nerdflix.host.SourceConnection
 import com.nerdflix.host.combinedSources
 import com.nerdflix.host.combinedRequest
-import com.nerdflix.host.combinedMediaKey
+import com.nerdflix.host.LibraryAction
+import com.nerdflix.host.LibraryBatchException
+import com.nerdflix.host.LibraryCard
+import com.nerdflix.host.LibraryItem
+import com.nerdflix.host.LibraryProgress
+import com.nerdflix.host.LibrarySnapshot
+import com.nerdflix.host.LibraryVariant
+import com.nerdflix.host.LibraryView
+import com.nerdflix.host.libraryQuery
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
@@ -113,26 +121,22 @@ internal fun CombinedPinDialog(label: String, session: SourceConnection, onCance
 
 private data class SourceTitles(val recent: List<Item>, val continuing: List<Item>, val pinRequired: Boolean = false)
 
-private data class SourceChoice(val source: CombinedSource, val card: Item) {
-    private val owner get() = source.session.owner
-    val entryKey get() = "${owner.serverId}:${card.type}:${card.id}"
+private fun Item.libraryCard(source: CombinedSource) = LibraryCard(source, this, LibraryItem(
+    type, id.toString(), tmdbId?.takeIf { it > 0 }?.toString(),
+    season?.takeIf { it >= 0 }, episode?.takeIf { it >= 0 }, watchlist,
+    progress?.let { LibraryProgress(it.pos, it.duration, it.watched, it.resumable) }?.takeIf { it.valid() },
+))
 
-    val groupKey: String
-        get() = combinedMediaKey(owner.serverId, card.type, card.id.toString(), card.tmdbId?.toLong(), card.season, card.episode)
+private fun LibraryVariant<Item>.description(): String = listOfNotNull(
+    card.source.label,
+    card.item.resolution,
+    card.item.language,
+    card.item.duration?.takeIf { it.isFinite() && it >= 1 }?.toLong()?.let { seconds ->
+        "%d:%02d".format(java.util.Locale.ROOT, seconds / 60, seconds % 60)
+    },
+).joinToString(" · ")
 
-    val description: String
-        get() = listOfNotNull(
-            source.label,
-            card.resolution,
-            card.language,
-            card.duration?.takeIf { it.isFinite() && it >= 1 }?.toLong()?.let { seconds ->
-                "%d:%02d".format(java.util.Locale.ROOT, seconds / 60, seconds % 60)
-            },
-        ).joinToString(" · ")
-
-    fun connection() = source.session.forMedia(card.type, card.id.toString())
-    fun playbackItem() = card.copy(source = connection())
-}
+private fun LibraryVariant<Item>.connection() = card.source.session.forMedia(reference.kind, reference.id)
 
 @Composable
 internal fun CombinedLibrary(
@@ -149,13 +153,39 @@ internal fun CombinedLibrary(
     val retries = remember(sources, currentQuery, showWatchlist) { Channel<CombinedSource>(capacity = 12) }
     var unlocked by remember(sources) { mutableStateOf(setOfNotNull(primaryGrant?.session)) }
     var pinFor by remember(sources, currentQuery, showWatchlist) { mutableStateOf<CombinedSource?>(null) }
-    var watchlistFor by remember(sources, currentQuery, showWatchlist) { mutableStateOf<SourceChoice?>(null) }
+    var watchlistFor by remember(sources, currentQuery, showWatchlist) { mutableStateOf<LibraryVariant<Item>?>(null) }
+    val mode = if (showWatchlist) "watchlist" else if (currentQuery.isBlank()) "home" else "search"
+    val mainSection = when (mode) { "watchlist" -> "saved"; "search" -> "results"; else -> "recent" }
+    var batchGeneration by remember(sources, mode, currentQuery) { mutableLongStateOf(0) }
+    fun snapshot(): LibrarySnapshot<Item> {
+        val ordered = sources.mapNotNull { results[it.session.owner.serverId] }
+        val rows = mapOf(
+            "resume" to ordered.flatMap { result -> result.data?.continuing.orEmpty().map { it.libraryCard(result.source) } },
+            mainSection to ordered.flatMap { result -> result.data?.recent.orEmpty().map { it.libraryCard(result.source) } },
+        )
+        return LibrarySnapshot(sources, rows, mode, currentQuery, batchGeneration)
+    }
+    var view by remember(sources, mode, currentQuery) { mutableStateOf<LibraryView<Item>?>(null) }
+    var batchError by remember(sources, mode, currentQuery) { mutableStateOf(false) }
+    LaunchedEffect(sources, mode, currentQuery, results.toMap()) {
+        try {
+            val revision = ++batchGeneration
+            val next = snapshot().assemble()
+            if (revision == batchGeneration) view = next
+            batchError = false
+        } catch (e: LibraryBatchException) {
+            view = null
+            batchError = true
+        }
+    }
     LaunchedEffect(sources, currentQuery, showWatchlist) {
         val slots = Semaphore(3)
         suspend fun loadSources(selection: List<CombinedSource>) {
             val authorized = unlocked
             combinedSources(selection, slots) { connection ->
                 val viewer = libraryJson.parseToJsonElement(connection.combinedRequest("GET", "/api/me")).jsonObject
+                check(viewer["profile"]?.jsonPrimitive?.contentOrNull == connection.owner.profileId)
+                check(viewer["profileKids"]?.jsonPrimitive?.booleanOrNull != true)
                 val locked = checkNotNull(viewer["locked"]?.jsonPrimitive?.booleanOrNull)
                 if (locked && connection !in authorized) {
                     return@combinedSources SourceTitles(emptyList(), emptyList(), pinRequired = true)
@@ -182,11 +212,12 @@ internal fun CombinedLibrary(
 
     Column(Modifier.fillMaxSize().padding(38.dp), Arrangement.spacedBy(12.dp)) {
         Text("All libraries")
-        BasicTextField(search, { search = it }, singleLine = true, textStyle = TextStyle(color = Color.White))
+        BasicTextField(search, { search = it.take(200) }, singleLine = true, textStyle = TextStyle(color = Color.White))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Pill("Search libraries") { watchlistOnly = false; query = search.trim() }
+            Pill("Search libraries") { watchlistOnly = false; query = libraryQuery(search) }
             Pill("Watchlist", selected = showWatchlist) { watchlistOnly = !showWatchlist }
         }
+        if (batchError) Text("Couldn't process these libraries.")
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             for (source in sources) {
                 val serverId = source.session.owner.serverId
@@ -212,38 +243,34 @@ internal fun CombinedLibrary(
                     }
                 }
             }
-            val sections = if (showWatchlist) listOf("Watchlist" to SourceTitles::recent) else listOf(
-                "Continue Watching" to SourceTitles::continuing,
-                (if (currentQuery.isEmpty()) "Home" else "Search") to SourceTitles::recent,
+            val sections = if (showWatchlist) listOf("Watchlist" to mainSection) else listOf(
+                "Continue Watching" to "resume",
+                (if (currentQuery.isEmpty()) "Home" else "Search") to mainSection,
             )
-            for ((heading, selectTitles) in sections) {
-                val groups = sources.flatMap { source ->
-                    val titles = results[source.session.owner.serverId]?.data ?: return@flatMap emptyList()
-                    selectTitles(titles).map { card -> SourceChoice(source, card) }
-                }.distinctBy(SourceChoice::entryKey).groupBy(SourceChoice::groupKey)
+            for ((heading, section) in sections) {
+                val groups = view?.rows?.get(section).orEmpty()
                 if (groups.isEmpty()) {
-                    if (showWatchlist && results.size == sources.size && results.values.all { it.data?.pinRequired == false }) {
+                    if (view != null && showWatchlist && results.size == sources.size && results.values.all { it.data?.pinRequired == false }) {
                         item { Text("Your watchlist is empty.") }
                     }
                     continue
                 }
                 item(key = "section:$heading") { Text(heading) }
-                items(groups.entries.toList(), key = { "$heading:${it.key}" }) { group ->
+                items(groups, key = { "$heading:${it.key}" }) { group ->
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        if (group.value.size > 1) Text(group.value.first().card.label)
-                        for (choice in group.value) {
-                            val label = if (group.value.size == 1) {
-                                choice.card.label + " · " + choice.description
-                            } else {
-                                choice.description
-                            }
+                        if (group.variants.size > 1) Text(group.variants.first().card.item.label)
+                        for (choice in group.variants) key(choice.reference) {
+                            val item = choice.card.item
+                            val label = if (group.variants.size == 1) item.label + " · " + choice.description() else choice.description()
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Pill(label, modifier = Modifier.weight(1f)) { onPlay(choice.playbackItem()) }
-                                if (choice.card.id > 0) {
-                                    Pill("Watchlist", modifier = Modifier.semantics {
-                                        contentDescription = "Watchlist for ${choice.card.label} on ${choice.source.label}"
-                                    }) { watchlistFor = choice }
+                                Pill(label, modifier = Modifier.weight(1f)) {
+                                    if (results[choice.reference.owner.serverId]?.data != null) {
+                                        onPlay(item.copy(source = choice.connection()))
+                                    }
                                 }
+                                Pill("Watchlist", modifier = Modifier.semantics {
+                                    contentDescription = "Watchlist for ${item.label} on ${choice.card.source.label}"
+                                }) { watchlistFor = choice }
                             }
                         }
                     }
@@ -260,14 +287,30 @@ internal fun CombinedLibrary(
     }
     watchlistFor?.let { choice ->
         val session = remember(choice) { choice.connection() }
-        CombinedWatchlistDialog(choice.card.label, choice.source.label, session, onClose = { watchlistFor = null }) { saved ->
-            if (showWatchlist && !saved) {
-                val id = choice.source.session.owner.serverId
-                val previous = results[id]
-                val titles = previous?.data
-                if (titles != null) {
-                    results[id] = previous.copy(data = titles.copy(recent = titles.recent.filterNot { it.id == choice.card.id }))
+        CombinedWatchlistDialog(
+            choice.card.item.label, choice.card.source.label, session, onClose = { watchlistFor = null },
+            authorize = { saved ->
+                val action = LibraryAction(choice.reference, saved)
+                val viewer = libraryJson.parseToJsonElement(session.combinedRequest("GET", "/api/me")).jsonObject
+                check(viewer["profile"]?.jsonPrimitive?.contentOrNull == session.owner.profileId)
+                check(viewer["profileKids"]?.jsonPrimitive?.booleanOrNull != true)
+                check(viewer["locked"]?.jsonPrimitive?.booleanOrNull == false || choice.card.source.session in unlocked)
+                val revision = batchGeneration
+                check(snapshot().assemble(action).action == action && revision == batchGeneration)
+            },
+        ) { saved ->
+            val id = choice.reference.owner.serverId
+            val previous = results[id]
+            val titles = previous?.data
+            if (titles != null) {
+                fun update(items: List<Item>, remove: Boolean) = items.mapNotNull {
+                    if (it.id != choice.card.item.id || it.type != choice.card.item.type) it
+                    else if (remove) null else it.copy(watchlist = saved)
                 }
+                results[id] = previous.copy(data = titles.copy(
+                    recent = update(titles.recent, showWatchlist && !saved),
+                    continuing = update(titles.continuing, false),
+                ))
             }
         }
     }

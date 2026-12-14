@@ -13,11 +13,22 @@ import com.nerdflix.host.CombinedResult
 import com.nerdflix.host.CombinedSource
 import com.nerdflix.host.RegisteredProfile
 import com.nerdflix.host.SourceConnection
-import com.nerdflix.host.combinedMediaKey
+import com.nerdflix.host.LibraryAction
+import com.nerdflix.host.LibraryBatchException
+import com.nerdflix.host.LibraryCard
+import com.nerdflix.host.LibraryItem
+import com.nerdflix.host.LibraryProgress
+import com.nerdflix.host.LibraryRef
+import com.nerdflix.host.LibrarySnapshot
+import com.nerdflix.host.LibraryVariant
+import com.nerdflix.host.LibraryView
+import com.nerdflix.host.libraryQuery
+import com.nerdflix.host.writeCombinedWatchlist
 import com.nerdflix.host.combinedRequest
 import com.nerdflix.host.combinedSources
 import java.io.IOException
 import java.net.URLEncoder
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -25,11 +36,13 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal data class PhoneTitle(
-    val id: Int, val kind: String, val title: String, val tmdbId: Long?,
+    val id: Long, val kind: String, val title: String, val tmdbId: Long?,
     val season: Int?, val episode: Int?, val resolution: String?,
+    val saved: Boolean, val progress: LibraryProgress?,
 ) {
-    fun groupKey(source: CombinedSource) =
-        combinedMediaKey(source.session.owner.serverId, kind, id.toString(), tmdbId, season, episode)
+    fun libraryCard(source: CombinedSource) = LibraryCard(source, this, LibraryItem(
+        kind, id.toString(), tmdbId?.toString(), season, episode, saved, progress,
+    ))
 }
 
 private data class PhoneResults(val recent: List<PhoneTitle>, val continuing: List<PhoneTitle>)
@@ -50,7 +63,7 @@ private fun JSONArray?.titles(): List<PhoneTitle> = buildList {
     if (this@titles == null) return@buildList
     for (index in 0 until minOf(this@titles.length(), 40)) {
         val row = this@titles.optJSONObject(index) ?: continue
-        val id = row.optInt("id")
+        val id = row.optLong("id")
         val kind = row.optString("type")
         val title = row.optString("title")
         if (id <= 0 || kind !in setOf("movie", "episode") || title.isBlank()) continue
@@ -58,6 +71,10 @@ private fun JSONArray?.titles(): List<PhoneTitle> = buildList {
             id, kind, title, row.optLong("tmdbId").takeIf { it > 0 },
             row.optInt("season", -1).takeIf { it >= 0 }, row.optInt("episode", -1).takeIf { it >= 0 },
             (row.opt("resolution") as? String)?.takeIf(String::isNotBlank),
+            row.optBoolean("watchlist"),
+            row.optJSONObject("progress")?.let {
+                LibraryProgress(it.optDouble("pos"), it.optDouble("duration"), it.optBoolean("watched"), it.optBoolean("resumable"))
+            }?.takeIf { it.valid() },
         ))
     }
 }
@@ -99,35 +116,114 @@ internal fun MainActivity.showPhoneLibraries(
     val actions = LinearLayout(this)
     val items = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
     val scroll = ScrollView(this).apply { addView(items) }
+    val notice = TextView(this)
     contents.addView(query)
     contents.addView(actions)
+    contents.addView(notice)
     contents.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
     val dialog = AlertDialog.Builder(this).setTitle("All libraries").setView(contents)
         .setNegativeButton("Close", null).create()
     val results = linkedMapOf<String, CombinedResult<PhoneResults>>()
     val slots = Semaphore(3)
     var requests: Job? = null
-    var retries = mutableListOf<Job>()
+    val retries = mutableListOf<Job>()
+    var rendering: Job? = null
+    val pending = mutableMapOf<LibraryRef, Job>()
+    var view: LibraryView<PhoneTitle>? = null
     var tab = PhoneTab.Home
     var filter = ""
-    var revision = 0
+    var revision = 0L
+    var generation = 0L
     lateinit var retry: (CombinedSource) -> Unit
 
+    fun mainSection() = when (tab) {
+        PhoneTab.Home -> "recent"
+        PhoneTab.Search -> "results"
+        PhoneTab.Watchlist -> "saved"
+    }
+
+    fun snapshot(): LibrarySnapshot<PhoneTitle> {
+        val ordered = sources.mapNotNull { results[it.session.owner.serverId] }
+        val rows = mapOf(
+            "resume" to ordered.flatMap { r -> r.data?.continuing.orEmpty().map { it.libraryCard(r.source) } },
+            mainSection() to ordered.flatMap { r -> r.data?.recent.orEmpty().map { it.libraryCard(r.source) } },
+        )
+        return LibrarySnapshot(sources, rows, tab.name.lowercase(java.util.Locale.ROOT), filter, generation)
+    }
+
+    lateinit var assemble: () -> Unit
+    fun toggle(choice: LibraryVariant<PhoneTitle>, button: Button) {
+        val owner = choice.reference
+        if (owner in pending) return
+        val expected = revision
+        val source = choice.card.source
+        val title = choice.card.item
+        val action = LibraryAction(owner, !choice.saved)
+        button.isEnabled = false
+        notice.text = ""
+        pending[owner] = lifecycleScope.launch {
+            try {
+                val session = source.session
+                check(ownsCombinedSession(source) && session.isPairedAdult())
+                check(dialog.isShowing && revision == expected && ownsCombinedSession(source))
+                val current = generation
+                check(snapshot().assemble(action).action == action)
+                check(dialog.isShowing && revision == expected && generation == current && ownsCombinedSession(source))
+                session.forMedia(owner.kind, owner.id).writeCombinedWatchlist(action.saved)
+                if (!dialog.isShowing || revision != expected || !ownsCombinedSession(source)) return@launch
+                val previous = results[owner.owner.serverId]
+                previous?.data?.let { data ->
+                    fun update(items: List<PhoneTitle>, remove: Boolean) = items.mapNotNull {
+                        if (it.id != title.id || it.kind != title.kind) it
+                        else if (remove) null else it.copy(saved = action.saved)
+                    }
+                    results[owner.owner.serverId] = previous.copy(data = data.copy(
+                        recent = update(data.recent, tab == PhoneTab.Watchlist && !action.saved),
+                        continuing = update(data.continuing, false),
+                    ))
+                }
+                notice.text = if (action.saved) "Added to ${source.label} Watchlist." else "Removed from ${source.label} Watchlist."
+                assemble()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (dialog.isShowing && revision == expected) notice.text = "Couldn't update ${source.label} Watchlist."
+            } finally {
+                pending.remove(owner)
+                button.isEnabled = true
+            }
+        }
+    }
+
     fun render() {
+        val offset = scroll.scrollY
         items.removeAllViews()
         val ordered = sources.mapNotNull { results[it.session.owner.serverId] }
         fun row(text: String) = items.addView(TextView(this).apply { this.text = text; textSize = 16f })
-        fun group(label: String, choose: (PhoneResults) -> List<PhoneTitle>) {
-            val choices = ordered.flatMap { result -> result.data?.let(choose).orEmpty().map { result.source to it } }
-            if (choices.isEmpty()) return
+        fun group(label: String, section: String) {
+            val groups = view?.rows?.get(section).orEmpty()
+            if (groups.isEmpty()) return
             row(label)
-            for (entries in choices.groupBy { (source, item) -> item.groupKey(source) }.values) {
-                val title = entries.first().second
+            for (group in groups) {
+                val title = group.variants.first().card.item
                 row(title.title + if (title.season != null && title.episode != null) " · S${title.season}E${title.episode}" else "")
-                for ((source, item) in entries) items.addView(Button(this).apply {
-                    text = listOfNotNull(source.label, item.resolution).joinToString(" · ")
-                    setOnClickListener { dialog.dismiss(); open(source, item) }
-                })
+                for (choice in group.variants) {
+                    val (source, item) = choice.card
+                    items.addView(Button(this).apply {
+                        text = listOfNotNull(source.label, item.resolution).joinToString(" · ")
+                        setOnClickListener {
+                            if (ownsCombinedSession(source)) {
+                                dialog.dismiss()
+                                open(source, item)
+                            }
+                        }
+                    })
+                    items.addView(Button(this).apply {
+                        text = if (choice.saved) "Remove from ${source.label} Watchlist" else "Add to ${source.label} Watchlist"
+                        isEnabled = choice.reference !in pending
+                        setOnClickListener { toggle(choice, this) }
+                    })
+                }
             }
         }
         for (source in sources) {
@@ -138,15 +234,33 @@ internal fun MainActivity.showPhoneLibraries(
                 setOnClickListener { retry(source) }
             })
         }
-        group("Continue watching", PhoneResults::continuing)
+        group("Continue watching", "resume")
         group(when (tab) {
             PhoneTab.Home -> "Recently added"
             PhoneTab.Search -> "Search results"
             PhoneTab.Watchlist -> "Watchlist"
-        }, PhoneResults::recent)
+        }, mainSection())
         if (ordered.size == sources.size && ordered.any { it.data != null } &&
             ordered.none { it.data?.let { data -> data.recent.isNotEmpty() || data.continuing.isNotEmpty() } == true }
         ) row("No titles in these libraries")
+        scroll.post { if (dialog.isShowing) scroll.scrollTo(0, offset) }
+    }
+
+    assemble = {
+        val current = ++generation
+        val input = snapshot()
+        rendering?.cancel()
+        rendering = lifecycleScope.launch {
+            try {
+                val next = input.assemble()
+                if (dialog.isShowing && current == generation) {
+                    view = next
+                    render()
+                }
+            } catch (e: LibraryBatchException) {
+                if (dialog.isShowing && current == generation) notice.text = "Couldn't process these libraries."
+            }
+        }
     }
 
     fun load(selected: List<CombinedSource>): Job {
@@ -155,16 +269,16 @@ internal fun MainActivity.showPhoneLibraries(
         val term = filter
         return lifecycleScope.launch {
             combinedSources(selected, slots) { fetchPhoneTitles(it, mode, term) }.collect { result ->
-                if (dialog.isShowing && generation == revision) {
+                if (dialog.isShowing && generation == revision && ownsCombinedSession(result.source)) {
                     results[result.source.session.owner.serverId] = result
-                    render()
+                    assemble()
                 }
             }
         }
     }
     retry = { source ->
         results.remove(source.session.owner.serverId)
-        render()
+        assemble()
         retries.add(load(listOf(source)))
     }
     fun refresh(mode: PhoneTab, term: String = "") {
@@ -175,12 +289,15 @@ internal fun MainActivity.showPhoneLibraries(
         tab = mode
         filter = term
         results.clear()
+        view = null
+        notice.text = ""
         render()
+        assemble()
         requests = load(sources)
     }
     fun search() {
-        val text = query.text.toString().trim()
-        if (text.isNotEmpty()) refresh(PhoneTab.Search, text)
+        val text = libraryQuery(query.text.toString())
+        refresh(if (text.isBlank()) PhoneTab.Home else PhoneTab.Search, text)
     }
     fun button(label: String, tapped: () -> Unit) = actions.addView(Button(this).apply {
         text = label
@@ -195,6 +312,8 @@ internal fun MainActivity.showPhoneLibraries(
     dialog.setOnDismissListener {
         requests?.cancel()
         retries.forEach { it.cancel() }
+        rendering?.cancel()
+        pending.values.toList().forEach { it.cancel() }
     }
     dialog.show()
     dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)

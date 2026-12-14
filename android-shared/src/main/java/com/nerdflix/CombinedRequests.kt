@@ -6,6 +6,10 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.ConnectionPool
@@ -14,6 +18,20 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+
+private fun SourceConnection.watchlistMediaId(): Long =
+    requireNotNull(owner.mediaId.toLongOrNull()?.takeIf { it > 0 })
+
+internal suspend fun SourceConnection.readCombinedWatchlist(): Boolean {
+    val media = combinedRequest("GET", "/api/media/${watchlistMediaId()}")
+    return Json.parseToJsonElement(media).jsonObject.getValue("watchlist").jsonPrimitive.boolean
+}
+
+internal suspend fun SourceConnection.writeCombinedWatchlist(saved: Boolean) {
+    val method = if (saved) "PUT" else "DELETE"
+    val body = combinedRequest(method, "/api/watchlist/${watchlistMediaId()}", if (saved) "{}" else null)
+    check(Json.parseToJsonElement(body).jsonObject.getValue("ok").jsonPrimitive.boolean)
+}
 
 private val combinedClient = OkHttpClient.Builder()
     .proxy(Proxy.NO_PROXY)

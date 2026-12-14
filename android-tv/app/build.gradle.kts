@@ -9,6 +9,7 @@ plugins {
 
 android {
     sourceSets["main"].java.srcDir("../../android-shared/src/main/java")
+    sourceSets["main"].jniLibs.srcDir("../../library-core/jni/build/android")
     namespace = "com.nerdflix.tv"
     compileSdk = 36
     defaultConfig {
@@ -49,7 +50,7 @@ androidComponents {
     onVariants(selector().withBuildType("hostDebug")) { variant ->
         val assets = project.file("../../server-android/build")
         val abis = listOf("arm64-v8a", "x86_64", "armeabi-v7a", "x86")
-        val staged = abis.take(2).filter { abi ->
+        val staged = abis.take(3).filter { abi ->
             assets.resolve("jni/$abi/libnerdflix_server_android.so").isFile
         }
         variant.packaging.jniLibs.excludes.addAll((abis - staged.toSet()).map { abi -> "**/$abi/*.so" })

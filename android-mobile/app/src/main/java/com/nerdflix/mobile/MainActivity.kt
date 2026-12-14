@@ -215,6 +215,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    internal fun ownsCombinedSession(source: CombinedSource): Boolean =
+        registry?.list()?.any { server ->
+            server.id == source.session.owner.serverId && server.origin == source.session.origin &&
+                server.profiles.any { it.id == source.session.owner.profileId && source.session.matchesCredential(it.credential) }
+        } == true
+
     private fun openCombinedTitle(source: CombinedSource, title: PhoneTitle) {
         val currentPage = web
         lifecycleScope.launch {
