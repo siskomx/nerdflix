@@ -2,7 +2,7 @@
 import { featured, homeItems, homeRows } from "./home.js";
 import { allLibraries, approveLibrary, libraryLinkAllowed, manageLinkedServers } from "./library-links.js";
 import { browserBatch } from "./library-engine.js";
-import { browserPanel, languagesPanel, vpnPanel } from "./profile-tools.js";
+import { askLangs, browserPanel, languagesPanel, vpnPanel } from "./profile-tools.js";
 import { loadProfileLook, profileLook, updateProfileLook } from "./profile-state.js";
 import { webVideo, webSourcesPanel } from "./webvideo.js";
 import { deviceLibrary } from "./device-library.js";
@@ -444,6 +444,7 @@ const views = {
   async movies() {
     const [facets] = await Promise.all([api("/api/movies/facets")]);
     const f = JSON.parse(sessionStorage.getItem("hmp_filters") || "{}");
+    if (!("language" in f)) f.language = "mine"; // no filtering until the profile has chosen languages
     const grid = h("div", null);
     const covers = h("div");
     const bar = h("div", { class: "filters" });
@@ -494,11 +495,12 @@ const views = {
           [["", "None"], ["genre", "Genre"], ["collection", "Collection"], ["decade", "Decade"], ["rating", "Rating"]].map(([v, l]) => ({ label: l, value: v, checked: (f.group || "") === v })), { onpick: (v) => { f.group = v || undefined; reload(); } }),
         dropdown(h("button", { class: "btn pill" }, "Sort: " + (f.sort || "az")),
           [["az", "A–Z"], ["shuffle", "Shuffle"], ["popular", "Popular"], ["quality", "Quality"], ["newest", "Newest"], ["oldest", "Oldest"]].map(([v, l]) => ({ label: l, value: v, checked: (f.sort || "az") === v })), { onpick: (v) => { f.sort = v; if (v === "shuffle") f.seed = Date.now() % 1e6; reload(); } }),
-        Object.values(f).some((v) => v && (!Array.isArray(v) || v.length)) ? h("button", { class: "btn pill", onclick: () => { for (const k in f) delete f[k]; reload(); } }, "Clear") : "");
+        studios ? h("button", { class: "btn pill" + (f.studio ? " on" : ""), "aria-expanded": String(!studios.hidden), onclick: () => { studios.hidden = !studios.hidden; drawBar(); } }, f.studio ? "Studio: " + f.studio : "Studios") : "",
+        Object.entries(f).some(([k, v]) => (k === "language" ? v !== "mine" : v && (!Array.isArray(v) || v.length))) ? h("button", { class: "btn pill", onclick: () => { for (const k in f) delete f[k]; f.language = "mine"; reload(); } }, "Clear") : "");
     }
-    const studios = facets.studios.length ? h("div", { class: "studios" }, facets.studios.slice(0, 30).map((s) =>
+    const studios = facets.studios.length ? h("div", { class: "studios", hidden: !f.studio }, facets.studios.slice(0, 30).map((s) =>
       h("button", { class: "studio" + (f.studio === s.name ? " on" : ""), title: s.name, onclick: () => { f.studio = f.studio === s.name ? undefined : s.name; reload(); } }, s.logo ? h("img", { src: img(s.logo, "w92"), alt: s.name, loading: "lazy" }) : s.name))) : null;
-    const root = h("div", null, h("h1", null, "Video"), videoTabs("movies"), catChips("video", f.cat, (v) => { f.cat = v; reload(); }), studios, bar, covers, grid);
+    const root = h("div", null, h("h1", null, "Video"), videoTabs("movies"), catChips("video", f.cat, (v) => { f.cat = v; reload(); }), bar, studios, covers, grid);
     reload();
     return root;
   },
@@ -633,10 +635,10 @@ const views = {
     const { favourites: favs, save: saveFavs, importLegacy } = await guideFavourites(session, me);
     const guideAt = () => api(`/api/tv/guide?at=${at}&hours=${hours}`).catch(() => []);
     let lib = await guideAt();
-    let group = "", q = "", country = "", language = "", onlyFavs = false, rows = [], groups = [];
+    let group = "", q = "", country = "", language = "mine", onlyFavs = false, onlyGuide = false, rows = [], groups = [], channels = [];
     let countries = [], languages = [], recent = [], showUnavailable = false;
     const recentRail = h("div", { class: "actions" });
-    const liveQuery = () => { const p = new URLSearchParams({ at, hours, limit: 200, radio: "no" }); if (group) p.set("group", group); if (q) p.set("q", q); if (country) p.set("country", country); if (language) p.set("lang", language); if (showUnavailable) p.set("unavailable", "1"); if (onlyFavs) p.set("ids", [...favs].filter((k) => k[0] === "l").map((k) => k.slice(1)).join(",") || "0"); return p; };
+    const liveQuery = () => { const p = new URLSearchParams({ at, hours, limit: 200, offset: channels.length, radio: "no", guide: onlyGuide ? "only" : "first" }); if (group) p.set("group", group); if (q) p.set("q", q); if (country) p.set("country", country); if (language) p.set("lang", language); if (showUnavailable) p.set("unavailable", "1"); if (onlyFavs) p.set("ids", [...favs].filter((k) => k[0] === "l").map((k) => k.slice(1)).join(",") || "0"); return p; };
     const pct = (t) => Math.max(0, Math.min(100, ((t - at) / win) * 100));
     const clock = (t) => new Date(t).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
     const onNow = (b) => b.start <= Date.now() && Date.now() < b.end;
@@ -687,20 +689,22 @@ const views = {
         if (!current() || generation !== epoch) return;
         const result = batch?.generation === epoch ? batch.result : null;
         const preview = live.find(r => r.key === result?.selected) || first;
-        if (preview && !onair && !player.item && !note.dataset.offline) {
+        if (preview && !onair && !player.item && !note.dataset.offline && !matchMedia("(max-width:700px)").matches) {
           onair = preview.key; prev.live({ id: preview.id, name: preview.name });
         }
         const list = (result?.recent || []).map(key => live.find(r => r.key === key)).filter(Boolean);
         recentRail.replaceChildren(...(list.length ? [h("strong", null, "Recent"), ...list.map(r => btn(r.name, "", r.tune))] : []));
       });
     };
-    const load = async () => {
+    const moreBtn = btn("Show more", "pill", () => load(true));
+    moreBtn.hidden = true;
+    const load = async (append = false) => {
       if (!current()) return;
+      if (!append) channels = [];
       const request = ++generation;
       let g = { channels: [], total: 0, groups }, err = "";
       if (group !== "__lib") try {
         g = await session.api("/api/live/guide?" + liveQuery());
-        liveSnapshots.set(session, g);
       } catch (e) {
         err = e.message;
         const cached = liveSnapshots.get(session);
@@ -708,22 +712,29 @@ const views = {
           g = { ...cached, channels: cached.channels.filter(channel => channel.publicUrl) };
         }
       }
-      note.dataset.offline = err && g.channels.length ? "true" : "";
       if (!current() || request !== generation) return;
+      if (err && append) {
+        note.textContent = "Could not load more channels. Try again.";
+        return;
+      }
+      note.dataset.offline = err && g.channels.length ? "true" : "";
+      channels = append && !err ? channels.concat(g.channels) : g.channels;
+      if (!err && group !== "__lib") liveSnapshots.set(session, { ...g, channels });
+      moreBtn.hidden = !!err || channels.length >= g.total;
       if (g.groups.length) groups = g.groups;
       countries = g.countries || countries; languages = g.langs || languages; recent = g.recent || recent;
       const mine = (!group || group === "__lib") ? lib.filter((r) => (!q || r.name.toLowerCase().includes(q.toLowerCase())) && (!onlyFavs || favs.has("t" + r.id))) : [];
       rows = [
-        ...g.channels.map((c) => ({ key: "l" + c.id, id: c.id, live: true, label: c.label, name: c.name, available: c.available !== 0, slots: c.slots.map((s) => ({ start: s.start, end: s.stop, n: 1, title: s.title, text: s.desc })), tune: stopThen(() => player.tuneLive(c, g.channels, session)) })),
+        ...channels.map((c) => ({ key: "l" + c.id, id: c.id, live: true, label: c.label, name: c.name, available: c.available !== 0, slots: c.slots.map((s) => ({ start: s.start, end: s.stop, n: 1, title: s.title, text: s.desc })), tune: stopThen(() => player.tuneLive(c, channels, session)) })),
         ...mine.map((r) => ({ key: "t" + r.id, label: String(r.number), name: r.name, slots: blocks(r.slots), tune: stopThen(() => player.tune(r.id, mine.map((x) => x.id), session)) })),
       ];
-      note.textContent = note.dataset.offline ? "Server offline. Showing available public streams." : err && !err.includes("not allowed") ? err : g.total > g.channels.length ? `Showing ${g.channels.length} of ${g.total} live channels. Search or pick a group to narrow it.` : `${rows.length} channel${rows.length === 1 ? "" : "s"}`;
+      note.textContent = note.dataset.offline ? "Server offline. Showing available public streams." : err && !err.includes("not allowed") ? err : g.total > channels.length ? `Showing ${channels.length} of ${g.total} live channels.` : `${rows.length} channel${rows.length === 1 ? "" : "s"}`;
       draw();
     };
     await load();
     const recordingsLink = () => canRecord ? h("a", { class: "btn", href: "#/recordings" }, "Recordings") : null;
     if (!rows.length && !groups.length && !lib.length) return h("div", null, h("h1", null, "TV"), recordingsLink(), note,
-      btn("Retry", "", load), grid,
+      btn("Retry", "", () => load()), grid,
       empty(isAdmin ? "Add an HDHomeRun, Xtream or M3U source under Settings, Live TV." : "No channels are available."));
     const importButton = importLegacy ? btn("Import old favourites", "", async () => {
       try { await importLegacy(); if (current()) { importButton.remove(); load(); } } catch (e) { toast(e.message); }
@@ -738,9 +749,10 @@ const views = {
     return h("div", null, h("h1", null, "TV"), prev.el, recentRail,
       h("div", { class: "actions" }, search, groups.length ? sel : null,
         countries.length ? picker("Country", countries.map(c => [c, c]), c => country = c) : null,
-        languages.length ? picker("Language", [["mine", "My languages"], ...languages.map(l => [l, l])], l => language = l) : null,
-        btn("Retry", "", load), btn("Unavailable channels", "", () => { showUnavailable = !showUnavailable; load(); }), jump, h("label", null, h("input", { type: "checkbox", onchange: (e) => { onlyFavs = e.target.checked; load(); } }), " Favourites only"), importButton, recordingsLink(), note),
-      grid);
+        languages.length ? h("select", { "aria-label": "Language", onchange: e => { language = e.target.value; load(); } }, h("option", { value: "mine" }, "My languages"), h("option", { value: "" }, "All languages"), languages.map(l => h("option", { value: l }, l))) : null,
+        btn("Retry", "", () => load()), btn("Unavailable channels", "", () => { showUnavailable = !showUnavailable; load(); }), jump,
+        h("label", null, h("input", { type: "checkbox", onchange: (e) => { onlyGuide = e.target.checked; load(); } }), " Has guide"), h("label", null, h("input", { type: "checkbox", onchange: (e) => { onlyFavs = e.target.checked; load(); } }), " Favourites only"), importButton, recordingsLink(), note),
+      grid, h("div", { class: "actions" }, moreBtn));
   },
   live(arg, session) { return views.tv(arg, session); },
 
@@ -1294,7 +1306,8 @@ const views = {
       adult && !embedded && h("section", { class: "panel" }, secHead("Pair a device"), h("p", { class: "note" }, "On the new device choose “Pair”, then enter its code here."),
         h("div", { class: "actions" }, code, admin ? forProfile : null, btn("Approve", "primary", async () => { try { const r = await session.action("/api/pair/approve", { method: "POST", body: { code: code.value.trim(), profileId: Number(forProfile.value || 1) } }); toast(`Approved ${r.name ?? "device"}`); route(); } catch (e) { toast(e.message); } }))),
       adult && !embedded && devices && h("section", { class: "panel" }, secHead("Devices"),
-        devices.length ? h("div", { class: "eps" }, devices.map((d) => h("div", { class: "ep" }, h("span", { class: "et" }, d.name + (d.admin === 1 ? " (admin)" : d.admin === 2 ? " (manager)" : "")), h("span", { class: "ed" }, d.last_seen ? "seen " + new Date(d.last_seen).toLocaleDateString() : ""),
+        devices.length ? h("div", { class: "eps" }, devices.map((d) => h("div", { class: "ep" }, h("span", { class: "et" }, d.name + (d.admin === 1 ? " (admin)" : d.admin === 2 ? " (manager)" : ""), d.id === me.id ? h("span", { class: "chip", style: { marginLeft: "8px" } }, "This device") : null), h("span", { class: "ed" }, d.last_seen ? "seen " + new Date(d.last_seen).toLocaleDateString() : ""),
+          admin ? btn("Rename", "pill", async () => { const n = prompt("Rename device", d.name); if (!n?.trim()) return; try { await session.action("/api/devices/" + d.id, { method: "PUT", body: { name: n } }); route(); } catch (e) { toast(e.message); } }) : null,
           admin ? devProfile(d, profiles) : null, admin && me.root ? h("select", { "aria-label": "Role of " + d.name, onchange: async (e) => { const r = e.target.value; if (r !== "admin" || confirm(`Give “${d.name}” full admin rights? It can manage the server like you.`)) { await api("/api/devices/" + d.id, { method: "PUT", body: { role: r } }); } route(); } }, [["device", "Device"], ["manager", "Manager"], ["admin", "Admin"]].map(([v, t]) => h("option", { value: v, selected: (d.admin === 1 ? "admin" : d.admin === 2 ? "manager" : "device") === v }, t))) : d.admin ? h("span", { class: "ed" }, d.admin === 2 ? "manager" : "admin") : null, admin ? btn("Revoke", "", async () => { await api("/api/devices/" + d.id, { method: "DELETE" }); route(); }) : null))) : h("p", { class: "note" }, "No paired devices."),
       )),
     tab("General",
@@ -1341,7 +1354,19 @@ const views = {
       history.replaceState(history.state, "", name === "Servers" ? "#/settings/servers" : "#/settings");
     } }, name)));
     show(names.includes(current) ? current : "General");
-    return h("div", null, h("h1", null, "Settings"), admin && !embedded ? await optional(() => setupChecklist(devices)) : null, bar, ...panes);
+    // Search: while the box has text, all tabs show and only panels containing it stay visible.
+    const checklist = admin && !embedded ? await optional(() => setupChecklist(devices)) : null;
+    const search = h("input", { type: "search", placeholder: "Search settings", "aria-label": "Search settings", class: "setsearch" });
+    search.addEventListener("input", () => {
+      const q = search.value.trim().toLowerCase();
+      bar.hidden = !!q; if (checklist) checklist.hidden = !!q;
+      const open = bar.querySelector(".on")?.textContent;
+      panes.forEach((p) => {
+        [...p.children].forEach((c) => { c.hidden = !!q && !c.textContent.toLowerCase().includes(q); });
+        p.hidden = q ? [...p.children].every((c) => c.hidden) : p.dataset.tab !== open;
+      });
+    });
+    return h("div", null, h("h1", null, "Settings"), search, checklist, bar, ...panes);
   },
 };
 
@@ -2162,6 +2187,7 @@ function showSignedIn(me) {
   document.body.classList.remove("signed-out");
   route();
   diskWarning(me);
+  askLangs(captureSession()).catch(() => {});
 }
 
 async function boot() {

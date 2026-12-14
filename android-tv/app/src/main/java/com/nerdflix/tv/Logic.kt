@@ -2,18 +2,6 @@ package com.nerdflix.tv
 
 /** Pure TV logic (no Android types) so it can be unit-tested on the JVM. */
 
-/** CH+/CH- pool: all channels, favourites, or one group; the channel being watched always stays in it, and a pool of one falls back to everything. */
-fun zapPool(chans: List<LiveChannel>, mode: String, favs: Collection<String>, currentId: Int): List<LiveChannel> = when (mode) {
-    "All" -> chans
-    "Favourites" -> chans.filter { "l${it.id}" in favs || it.id == currentId }
-    else -> chans.filter { it.group == mode || it.id == currentId }
-}.let { if (it.size > 1) it else chans }
-
-/** Channel for digits typed on the remote: "0" is the previous channel, otherwise the number (leading zeros ignored) or the digits of a label like 2.1. */
-fun tuneTarget(chans: List<LiveChannel>, typed: String, lastLiveId: Int?): LiveChannel? =
-    (if (typed == "0") chans.firstOrNull { it.id == lastLiveId } else null)
-        ?: chans.firstOrNull { it.number.toString() == typed.trimStart('0') || it.label.filter(Char::isDigit) == typed }
-
 /** What the show page's main button plays: the episode in progress ("Resume"), else the one after the last watched ("Play next"), else the first ("Play"). */
 data class ShowTarget(val episode: Item, val action: String)
 
@@ -65,4 +53,19 @@ val Item.isAudioTrack get() = type == "audio" || type == "track"
 fun remainingLabel(sec: Double): String {
     val s = sec.toInt().coerceAtLeast(0)
     return if (s >= 3600) "${s / 3600}h ${s % 3600 / 60}m left" else if (s >= 60) "${(s + 30) / 60} min left" else "$s s left"
+}
+
+/** What to tell the viewer when playback fails: the server's own reason if it gave one, else a plain sentence. */
+fun friendlyError(message: String?, code: String? = null): String {
+    val m = message.orEmpty()
+    val server = m.substringAfter(": ", "").trim().trimEnd('.')
+    return when {
+        server.isNotEmpty() -> server.replaceFirstChar { it.uppercase() } + "."
+        m.startsWith("HTTP 404") -> "This is no longer on the server."
+        m.startsWith("HTTP 5") -> "The server could not start this. Try again in a moment."
+        code?.contains("NETWORK") == true || m.contains("connect", true) || m.contains("timeout", true) || m.contains("resolve", true) -> "Cannot reach the server. Check the network."
+        code?.contains("DECOD") == true || code?.contains("UNSUPPORTED") == true || code?.contains("PARSING") == true -> "This format isn't supported on this TV."
+        code?.contains("HTTP") == true -> "The channel is offline right now."
+        else -> "Can't play this right now."
+    }
 }

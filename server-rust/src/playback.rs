@@ -2285,7 +2285,9 @@ async fn play(
     });
     let remote_default = state.capabilities.transcode && opts["cast"] != true && row["kind"] != "audio"
         && opts["maxHeight"].as_i64().is_none_or(|height| height <= 0)
-        && (connected || crate::network::public_ip(peer));
+        // 100.64/10 is carrier NAT and Tailscale: not the home network, so cap it like any remote viewer
+        && (connected || crate::network::public_ip(peer)
+            || matches!(peer, std::net::IpAddr::V4(a) if a.octets()[0] == 100 && (64..128).contains(&a.octets()[1])));
     if remote_default && let Some(options) = opts.as_object_mut() {
         options.insert("maxHeight".into(), json!(720));
         let seconds = row["duration"].as_f64().unwrap_or(0.0);

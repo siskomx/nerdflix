@@ -22,8 +22,10 @@ object HostEntry {
         val active = if (address != null && !hostId.isNullOrBlank()) RunningHost("local:$hostId", "http://$address") else null
         if (active != hosts.value) mode = LOCAL
         hosts.value = active
-        lanAddress = lan
+        rememberLanAddress(lan)
     }
+
+    internal fun rememberLanAddress(lan: String?) { lanAddress = lan }
 
     internal fun isOwnLanAddress(address: String): Boolean = address == lanAddress
 

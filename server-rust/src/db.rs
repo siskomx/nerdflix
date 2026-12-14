@@ -1,12 +1,24 @@
 use std::{path::Path, time::Duration};
 
+use nerdflix_library_core::live_selection::{category_matches, is_radio};
 use rusqlite::{
-    Connection, OptionalExtension, Params, TransactionBehavior, params, types::ValueRef,
+    Connection, OptionalExtension, Params, TransactionBehavior, functions::FunctionFlags, params,
+    types::ValueRef,
 };
 use serde_json::{Map, Value, json};
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     let mut db = Connection::open(path)?;
+    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+    db.create_scalar_function("live_category_matches", 2, flags, |args| {
+        let group: Option<String> = args.get(0)?;
+        let category: String = args.get(1)?;
+        Ok(group.is_some_and(|group| category_matches(&group, &category)))
+    })?;
+    db.create_scalar_function("live_is_radio", 1, flags, |args| {
+        let group: Option<String> = args.get(0)?;
+        Ok(group.as_deref().is_some_and(is_radio))
+    })?;
     db.busy_timeout(Duration::from_secs(10))?;
     db.pragma_update(None, "journal_mode", "WAL")?;
     migrate_categories(&mut db)?;

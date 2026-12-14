@@ -118,6 +118,8 @@ class DeviceLibraryActivity : ComponentActivity() {
                     if (full != null) { callback.onCustomViewHidden(); return }
                     full = view
                     fullCallback = callback
+                    view.keepScreenOn = true
+                    systemBars(false)
                     root.addView(view, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                 }
                 override fun onHideCustomView() { exitFullscreen() }
@@ -170,7 +172,30 @@ class DeviceLibraryActivity : ComponentActivity() {
         page.loadUrl(LOCAL_PAGE)
     }
 
+    private fun systemBars(show: Boolean) {
+        val bars = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+        bars.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        if (show) bars.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        else bars.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+    }
+
+    // The phone app's foreground service, started by name: this file is shared with TV, which has none (the start is then a no-op).
+    private fun keepAlive() = Intent().setClassName(this, "com.nerdflix.mobile.KeepAlive")
+
+    override fun onPause() {
+        super.onPause()
+        if (::page.isInitialized) page.evaluateJavascript("[...document.querySelectorAll('audio,video')].some(m=>!m.paused)") { playing ->
+            if (playing == "true") runCatching { startForegroundService(keepAlive()) }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        runCatching { stopService(keepAlive()) }
+    }
+
     private fun exitFullscreen() {
+        if (full != null) systemBars(true)
         full?.let(root::removeView)
         full = null
         val callback = fullCallback
@@ -179,6 +204,7 @@ class DeviceLibraryActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        runCatching { stopService(keepAlive()) }
         if (::page.isInitialized) {
             exitFullscreen()
             root.removeView(page)

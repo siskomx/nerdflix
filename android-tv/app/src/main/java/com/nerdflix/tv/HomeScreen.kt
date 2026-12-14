@@ -83,7 +83,7 @@ internal fun HomeScreen(onPlay: (Item) -> Unit, onShow: (String) -> Unit, onExtr
     LazyColumn(Modifier.fillMaxSize(), homeStates.getOrPut(stateKey) { LazyListState() }, contentPadding = PaddingValues(horizontal = 48.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
         val lead = h.lead
         if (lead.isNotEmpty()) item {
-            Coverflow(lead.map { m -> CoverItem("h${m.id}", m.label, listOfNotNull(m.year?.toString(), m.rating?.takeIf { it > 0 }?.let { "★ %.1f".format(it) }, m.duration?.takeIf { it > 0 }?.let { "${(it / 60).toInt()} min" }).joinToString(" · "), Api.image(m), onPlay = { onPlay(m) }) }, stateKey)
+            Coverflow(lead.map { m -> CoverItem("h${m.id}", m.label, listOfNotNull(m.year?.toString(), m.rating?.takeIf { it > 0 }?.let { "★ %.1f".format(it) }, m.duration?.takeIf { it > 0 }?.let { "${(it / 60).toInt()} min" }).joinToString(" · "), Api.image(m), onPlay = { onPlay(m) }) }, stateKey, coverHeight = 130.dp) // short, so the first rail shows without scrolling
         }
         if (notice.isNotEmpty()) item { Text(notice) }
         if (h.rows.isEmpty()) item { Text("Nothing here yet. Scan your library in the web app.") }

@@ -15,3 +15,4 @@ html.device-shell body{margin:0}
 .device-player:not(:empty){background:#242428;margin-top:1rem;padding:1rem;border-radius:.7rem}
 .device-player video,.device-player img{display:block;max-width:100%;max-height:70vh;margin:.7rem auto 0}
 .device-player audio{display:block;width:100%;margin-top:.7rem}
+.device-gallery h2{grid-column:1/-1;margin:.8rem 0 0;font-size:1.1rem}

@@ -10,7 +10,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -157,13 +156,10 @@ fun PairScreen(onPaired: () -> Unit, onDevice: () -> Unit, onHost: (() -> Unit)?
                     if (onHost != null) Pill("Host this device", onClick = onHost)
                 }
                 Text("Choose a server or enter an address such as nerdflix.local:8080", color = TvMuted)
-                BasicTextField(
+                TvTextField(
                     address, { address = it }, singleLine = true,
                     modifier = Modifier.fillMaxWidth().onFocusChanged { addressFocused = it.isFocused }
                         .semantics { contentDescription = "Server address" }
-                        .onPreviewKeyEvent {
-                            it.type == KeyEventType.KeyDown && it.key == Key.DirectionDown && focus.moveFocus(FocusDirection.Down)
-                        }
                         .border(2.dp, if (addressFocused) TvRing else Color.Transparent, RoundedCornerShape(8.dp))
                         .padding(2.dp).background(scheme.surfaceVariant, RoundedCornerShape(8.dp)).padding(12.dp),
                     textStyle = TextStyle(color = scheme.onSurfaceVariant, fontSize = 20.sp),

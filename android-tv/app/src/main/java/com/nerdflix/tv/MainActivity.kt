@@ -6,7 +6,6 @@ import com.nerdflix.host.DeviceLibraryActivity
 import com.nerdflix.host.HostEntry
 import com.nerdflix.host.CombinedSource
 import com.nerdflix.host.LibraryMode
-import com.nerdflix.host.MediaOwner
 import com.nerdflix.host.SourceConnection
 import com.nerdflix.host.selectLibrarySources
 import androidx.activity.ComponentActivity
@@ -27,6 +26,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
@@ -153,26 +153,42 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
     val guideState = androidx.compose.runtime.key(rev) { rememberSaveableStateHolder() }
     LaunchedEffect(paired) { if (paired && Api.accounts.none { it.token == Api.token }) { Api.remember(ctx); rev++ } }
     LaunchedEffect(paired, rev) { while (paired) { runCatching { Api.handoff() }.getOrNull()?.let(playSingle); delay(5000) } }
-    var chans by remember { mutableStateOf<List<LiveChannel>>(emptyList()) }
-    fun lineupKey(item: Item) = item.source?.forMedia("live", "")?.owner to (item.overview == "radio")
-    var chansKey by remember { mutableStateOf<Pair<MediaOwner?, Boolean>?>(null) }
-    fun channelsFor(item: Item) = if (chansKey == lineupKey(item)) chans else emptyList()
+    var lineup by remember { mutableStateOf(LiveGuide()) }
+    fun lineupKey(item: Item) = Api.playbackOwner(item).liveProfile() to (item.overview == "radio")
+    var chansKey by remember { mutableStateOf<Pair<LiveProfile?, Boolean>?>(null) }
+    var lineupLoaded by remember { mutableStateOf(false) }
+    val lineupReads = remember { Mutex() }
+    fun lineupFor(item: Item) = lineup.takeIf { chansKey == lineupKey(item) }
 
-    suspend fun loadChans(item: Item, refresh: Boolean = false) {
+    suspend fun loadChans(item: Item, refresh: Boolean = false) = lineupReads.withLock {
         val key = lineupKey(item)
-        if (!refresh && chansKey == key && chans.isNotEmpty()) return
-        val result = runCatching {
-            Api.liveGuide(radio = if (key.second) "only" else "no", owner = Api.playbackOwner(item))
-                .sortedBy { it.number }
-        }.getOrNull() ?: return
-        if (playing?.let(::lineupKey) == key) {
-            chans = result
-            chansKey = key
+        if (playing?.let(::lineupKey) != key || (!refresh && chansKey == key && lineupLoaded)) return@withLock
+        try {
+            val result = Api.liveNavigation(radio = if (key.second) "only" else "no", owner = Api.playbackOwner(item)) { first ->
+                if (chansKey != key && playing?.let(::lineupKey) == key) {
+                    lineup = first
+                    chansKey = key
+                    lineupLoaded = false
+                }
+            }
+            if (playing?.let(::lineupKey) == key) {
+                lineup = result
+                chansKey = key
+                lineupLoaded = result.complete
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            if (chansKey == key && (error is Api.Unauthorized || error.message in setOf("HTTP 401", "HTTP 403", "HTTP 404", "HTTP 410"))) {
+                lineup = LiveGuide()
+                chansKey = null
+                lineupLoaded = false
+            }
         }
     }
 
     fun continueLive(item: Item, channel: LiveChannel) {
-        val next = channel.asItem()
+        val next = channel.asItem(radio = item.overview == "radio")
         playing = Api.playbackOwner(item).item(next)
     }
     // Favourites (shared with the guide and the web app: "l<id>" = live channel) and the zap filter: CH+/CH- walk All, Favourites, or one group.
@@ -238,21 +254,18 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
     }
 
     var zapMode by remember { mutableStateOf("All") }
-    fun zapPool(cur: Item): List<LiveChannel> = zapPool(channelsFor(cur), zapMode, favouritesFor(cur), -cur.id)
-    fun cycleZap(item: Item) {
-        val modes = listOf("All") + (if (favouritesFor(item).isNotEmpty()) listOf("Favourites") else emptyList()) +
-            channelsFor(item).mapNotNull { it.group?.ifBlank { null } }.distinct()
-        zapMode = modes[(modes.indexOf(zapMode) + 1) % modes.size]
+    fun zap(cur: Item, direction: Int, state: LiveZap) = scope.launch {
+        var channels = lineupFor(cur)?.channels.orEmpty()
+        var target = if (direction < 0) state.previous else state.next
+        val wraps = if (direction < 0) target == channels.lastOrNull()?.id else target == channels.firstOrNull()?.id
+        if (chansKey != lineupKey(cur) || !lineupLoaded && (target == null || wraps)) {
+            loadChans(cur)
+            channels = lineupFor(cur)?.channels.orEmpty()
+            val updated = LiveSelection.zap(channels.map(LiveChannel::choice), zapMode, favouritesFor(cur), -cur.id)
+            target = if (direction < 0) updated.previous else updated.next
+        }
+        if (playing === cur) channels.firstOrNull { it.id == target }?.let { continueLive(cur, it) }
     }
-    fun zap(cur: Item, d: Int) = scope.launch {
-        loadChans(cur)
-        val pool = zapPool(cur)
-        val i = pool.indexOfFirst { it.id == -cur.id }
-        if (playing === cur && pool.size > 1 && i >= 0) continueLive(cur, pool[(i + d + pool.size) % pool.size])
-    }
-    // Number keys: the channel numbered 241 (or labelled 2.1) among the channels in the player.
-    var curLive by remember { mutableStateOf<Int?>(null) }
-    var lastLive by remember { mutableStateOf<Int?>(null) } // for "0 = last channel", like a satellite box
     fun stopPlayback() {
         playing = null
         mini = false
@@ -279,12 +292,14 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
         yt = null
         browserFs = false
         tab = "Home"
-        chans = emptyList()
+        if (!keepPlayback) {
+            lineup = LiveGuide()
+            chansKey = null
+            lineupLoaded = false
+        }
         favs.clear()
         favVersion++
         zapMode = "All"
-        curLive = null
-        lastLive = null
         picking = false
         pinFor = null
         pinWrong = false
@@ -471,13 +486,25 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
     }
     Api.onSignedOut = signOut
     Api.onChangeServer = addProfile
-    fun tuneNumber(cur: Item, t: String): Boolean {
-        val c = tuneTarget(channelsFor(cur), t, lastLive) ?: return false
-        if (c.id != -cur.id) continueLive(cur, c)
+    suspend fun tuneNumber(cur: Item, typed: String): Boolean {
+        val owner = Api.playbackOwner(cur)
+        fun target(): LiveChannel? {
+            val guide = lineupFor(cur) ?: return null
+            val previous = if (typed == "0") {
+                LiveHistory.candidates(LiveHistory.ids(ctx, owner), guide.recent)
+            } else emptyList()
+            val id = LiveSelection.number(guide.channels.map(LiveChannel::choice), typed, -cur.id, previous)
+            return guide.channels.firstOrNull { it.id == id }
+        }
+        val channel = target() ?: run {
+            loadChans(cur)
+            target()
+        } ?: return false
+        if (playing !== cur) return false
+        if (channel.id != -cur.id) continueLive(cur, channel)
         return true
     }
     val item = playing
-    LaunchedEffect(item?.id) { val n = if (item?.type == "live") -item.id else null; if (n != null && n != curLive) { lastLive = curLive; curLive = n } }
     LaunchedEffect(item?.takeIf { it.type == "live" }?.let(::lineupKey), rev) {
         if (item?.type == "live") {
             loadChans(item)
@@ -624,7 +651,10 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
                 "Web" -> WebCatalogue(featureOwner) { webTitle = it }
                 "Settings" -> ProfileSettings(featureOwner, look, changeLook, ::chooseServer, bookmarks, update, hostSettings)
                 "Shows" -> ShowsTab { show = it }
-                "Music" -> MusicTab({ album = it }, ::startPlayback, { goTab(it) })
+                "Albums" -> MusicTab({ album = it }, ::startPlayback)
+                "Radio" -> RadioTab { startPlayback(it, emptyList()) }
+                "Music videos" -> SideVideosTab("music", playSingle)
+                "Home videos" -> SideVideosTab("home", playSingle)
                 "Podcasts" -> PodcastsTab { pod = PodcastSelection(it, null, Api.mediaOwner("podcast", it.toString())) }
                 "Playlists", "Collections" -> {
                     val kind = if (tab == "Playlists") "playlists" else "collections"
@@ -666,7 +696,18 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
         val refreshSource = controller?.sources?.firstOrNull {
             owner != null && it.session.owner.serverId == owner.serverId && it.session.owner.profileId == owner.profileId
         }
-        PlayerScreen(item, onExit = ::stopPlayback, onZap = { d -> zap(item, d) }, chans = channelsFor(item), onNumber = { t -> tuneNumber(item, t) }, onPick = { continueLive(item, it) }, pool = zapPool(item), favs = favouritesFor(item), zapMode = zapMode, onFav = { togglePlayerFavourite(item) }, onZapMode = { cycleZap(item) }, onNext = { playing = it }, hidden = mini, onMini = { mini = true }, queueNext = { cur -> queue.indexOfFirst { it.id == cur.id && it.source?.owner == cur.source?.owner }.let { if (it >= 0) queue.getOrNull(it + 1) else null } }, profileAutoSkip = look.autoskip.takeIf { profileFeatures }, onProfileLook = changeLook, onProgressSettled = {
+        val guide = if (item.type == "live") lineupFor(item) else null
+        val channels = guide?.channels.orEmpty()
+        val playerFavs = favouritesFor(item)
+        val navigation = remember(channels, playerFavs, zapMode, item.id) {
+            if (channels.isEmpty()) LiveZap()
+            else LiveSelection.zap(channels.map(LiveChannel::choice), zapMode, playerFavs, -item.id)
+        }
+        PlayerScreen(item, onExit = ::stopPlayback, onZap = { direction -> zap(item, direction, navigation) },
+            chans = channels, recent = guide?.recent.orEmpty(), onNumber = { tuneNumber(item, it) },
+            onPick = { continueLive(item, it) }, navigation = navigation, favs = playerFavs, zapMode = zapMode,
+            onFav = { togglePlayerFavourite(item) }, onZapMode = { zapMode = navigation.nextMode },
+            onNext = { playing = it }, hidden = mini, onMini = { mini = true }, queueNext = { cur -> queue.indexOfFirst { it.id == cur.id && it.source?.owner == cur.source?.owner }.let { if (it >= 0) queue.getOrNull(it + 1) else null } }, profileAutoSkip = look.autoskip.takeIf { profileFeatures }, onProfileLook = changeLook, onProgressSettled = {
             if (controller != null && refreshSource != null) scope.launch {
                 if (combined === controller) controller.state.reload.trySend(listOf(refreshSource))
             }

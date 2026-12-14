@@ -1,11 +1,11 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::{
+    browser_filter::BROWSER_FILTER,
     library_selection::{select_libraries, LibraryMode, LibrarySource, RunningLibrary},
-    preferences::browser_address,
     VERSION,
 };
 
@@ -20,6 +20,23 @@ struct Request {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Action {
+    BrowserFilterLoad {
+        hosts: String,
+    },
+    BrowserResource {
+        url: String,
+        main_frame: bool,
+    },
+    LiveChannels {
+        request: crate::live_selection::ChannelRequest,
+    },
+    LiveHistory {
+        request: crate::live_selection::HistoryRequest,
+    },
+    DeviceSequence {
+        visible: Vec<crate::device_sequence::DeviceItem>,
+        current: String,
+    },
     LibrarySelection {
         mode: LibraryMode,
         sources: Vec<LibrarySource>,
@@ -172,38 +189,10 @@ fn catalogue(files: Vec<DeviceFile>, kind: Option<MediaKind>, query: &str) -> Ve
 }
 
 fn browser(url: &str, page: Option<&str>, shield: bool, redirect: bool) -> Value {
-    let Some(url) = browser_address(url) else {
-        return json!({"allowed": false, "reason": "invalid_address"});
-    };
-    if shield {
-        let host = url.host_str().unwrap_or_default();
-        let tracked = [
-            "doubleclick.net",
-            "googlesyndication.com",
-            "adnxs.com",
-            "scorecardresearch.com",
-            "googletagmanager.com",
-            "popads.net",
-            "taboola.com",
-            "outbrain.com",
-        ];
-        if tracked.iter().any(|domain| {
-            host == *domain
-                || host
-                    .strip_suffix(domain)
-                    .is_some_and(|prefix| prefix.ends_with('.'))
-        }) {
-            return json!({"allowed": false, "reason": "blocked_host"});
-        }
-        if redirect
-            && page
-                .and_then(browser_address)
-                .is_some_and(|page| page.origin() != url.origin())
-        {
-            return json!({"allowed": false, "reason": "cross_origin_redirect"});
-        }
+    match BROWSER_FILTER.navigation(url, page, shield, redirect) {
+        Ok(url) => json!({"allowed": true, "url": url.as_str()}),
+        Err(error) => json!({"allowed": false, "reason": error.reason()}),
     }
-    json!({"allowed":true,"url":url.as_str()})
 }
 
 pub fn dispatch(input: Value) -> Result<Value, &'static str> {
@@ -212,12 +201,28 @@ pub fn dispatch(input: Value) -> Result<Value, &'static str> {
         return Err("unsupported_version");
     }
     let result = match request.action {
+        Action::BrowserFilterLoad { hosts } => {
+            json!({"count": BROWSER_FILTER.replace_hosts(&hosts)})
+        }
+        Action::BrowserResource { url, main_frame } => {
+            json!({"blocked": BROWSER_FILTER.resource(&url, main_frame)})
+        }
+        Action::LiveChannels { request } => crate::live_selection::channels(request),
+        Action::LiveHistory { request } => crate::live_selection::history(request),
+        Action::DeviceSequence { visible, current } => {
+            json!(crate::device_sequence::device_sequence(&visible, &current))
+        }
         Action::LibrarySelection {
             mode,
             sources,
             running,
             selected,
-        } => json!(select_libraries(mode, &sources, running.as_ref(), &selected)?),
+        } => json!(select_libraries(
+            mode,
+            &sources,
+            running.as_ref(),
+            &selected
+        )?),
         Action::DeviceCatalog { files, kind, query } => json!(catalogue(files, kind, &query)),
         Action::BrowserNavigation {
             url,
@@ -231,10 +236,10 @@ pub fn dispatch(input: Value) -> Result<Value, &'static str> {
             recent,
             current,
         } => {
-            let positions: HashMap<_, _> = visible.iter().map(|id| (id.as_str(), ())).collect();
+            let positions: HashSet<_> = visible.iter().map(String::as_str).collect();
             let selected = current
                 .as_deref()
-                .filter(|id| positions.contains_key(id))
+                .filter(|id| positions.contains(id))
                 .or_else(|| {
                     visible
                         .iter()
@@ -242,12 +247,7 @@ pub fn dispatch(input: Value) -> Result<Value, &'static str> {
                         .map(String::as_str)
                 })
                 .or_else(|| visible.first().map(String::as_str));
-            let mut seen = HashSet::new();
-            let rail: Vec<_> = recent
-                .into_iter()
-                .filter(|id| positions.contains_key(id.as_str()) && seen.insert(id.clone()))
-                .take(20)
-                .collect();
+            let rail = crate::live_selection::recent_visible(&visible, &recent);
             json!({"selected":selected,"recent":rail})
         }
     };

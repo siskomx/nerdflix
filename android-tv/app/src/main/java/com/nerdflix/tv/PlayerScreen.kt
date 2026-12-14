@@ -83,11 +83,20 @@ private class ReceiverPlayback(
  */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chans: List<LiveChannel> = emptyList(), onNumber: (String) -> Boolean = { false }, onPick: (LiveChannel) -> Unit = {}, pool: List<LiveChannel> = chans, favs: Set<String> = emptySet(), zapMode: String = "All", onFav: () -> Unit = {}, onZapMode: () -> Unit = {}, onNext: (Item) -> Unit = {}, queueNext: (Item) -> Item? = { null }, hidden: Boolean = false, onMini: () -> Unit = {}, onProgressSettled: () -> Unit = {}, profileAutoSkip: Boolean? = null, onProfileLook: (TvLook) -> Unit = {}) {
+internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {},
+    chans: List<LiveChannel> = emptyList(), recent: List<Int> = emptyList(),
+    onNumber: suspend (String) -> Boolean = { false }, onPick: (LiveChannel) -> Unit = {},
+    navigation: LiveZap = LiveZap(), favs: Set<String> = emptySet(), zapMode: String = "All",
+    onFav: () -> Unit = {}, onZapMode: () -> Unit = {}, onNext: (Item) -> Unit = {},
+    queueNext: (Item) -> Item? = { null }, hidden: Boolean = false, onMini: () -> Unit = {},
+    onProgressSettled: () -> Unit = {}, profileAutoSkip: Boolean? = null, onProfileLook: (TvLook) -> Unit = {},
+) {
     val ctx = LocalContext.current
     val accent = MaterialTheme.colorScheme.primary
     var error by remember { mutableStateOf("") }
     val owner = remember { Api.playbackOwner(item) }
+    val channelsById = remember(chans) { chans.associateBy { it.id } }
+    val localRecent = if (item.type == "live" && item.overview != "radio") LiveHistory.ids(ctx, owner) else emptyList()
     val player = remember { ExoPlayer.Builder(ctx).setSeekBackIncrementMs(10_000).setSeekForwardIncrementMs(10_000).build() }
     var sid by remember { mutableStateOf<String?>(null) }
     var pb by remember { mutableStateOf<Playback?>(null) }
@@ -224,8 +233,9 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
             if (p.mode == "direct" && pos > 1) player.seekTo((pos * 1000).toLong()) // an HLS session already starts at `pos`
             player.setPlaybackSpeed(speed)
             player.playWhenReady = true
+            if (live && !radio) LiveHistory.push(ctx, owner, -item.id)
         } catch (e: CancellationException) { throw e }
-        catch (e: Exception) { error = "Can't play this right now (${e.message})." }
+        catch (e: Exception) { error = friendlyError(e.message) }
     }
     fun absolutePos() = cast?.position() ?: (base + player.currentPosition / 1000.0)
 
@@ -280,7 +290,7 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
 
     DisposableEffect(item.id) { // a file the TV cannot decode: retry once through the server's transcoder, else say what failed
         val l = object : Player.Listener { override fun onPlayerError(e: androidx.media3.common.PlaybackException) {
-            if ((!live || radio) && !force) { force = true; scope.launch { load(absolutePos()) } } else error // radio: a station the TV cannot open itself is retried through the server = "Playback failed (${e.errorCodeName})."
+            if ((!live || radio) && !force) { force = true; scope.launch { load(absolutePos()) } } else error = friendlyError(null, e.errorCodeName) // a station the TV cannot open itself was retried through the server first
         } }
         player.addListener(l); onDispose { player.removeListener(l) }
     }
@@ -332,7 +342,15 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
     LaunchedEffect(zapMode) { if (zapMode != zapSeen) { zapSeen = zapMode; flash = "CH+/CH-: $zapMode" } }
     var noChan by remember { mutableStateOf("") }
     var typed by remember { mutableStateOf("") }
-    LaunchedEffect(typed) { if (typed.isNotEmpty()) { delay(1500); val t = typed; typed = ""; if (!onNumber(t)) noChan = t } }
+    LaunchedEffect(typed) {
+        val number = typed
+        if (number.isNotEmpty()) {
+            delay(1500)
+            val tuned = onNumber(number)
+            typed = ""
+            if (!tuned) noChan = number
+        }
+    }
     LaunchedEffect(noChan) { if (noChan.isNotEmpty()) { delay(1200); noChan = "" } } // its own effect: clearing `typed` above cancels the one that set it
     val upDur = item.duration ?: if (player.duration > 0) player.duration / 1000.0 else 0.0
     val upLeft = (upDur - now).toInt() + 1
@@ -341,10 +359,15 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
     var pillsHasFocus by remember { mutableStateOf(false) } // the bottom pill row has focus (the controller may time out meanwhile; the row stays)
     PlayerCanvas((if (hidden) Modifier.size(1.dp).clipToBounds() else Modifier.fillMaxSize()).onPreviewKeyEvent { e ->
         val digit = if (live && !menu && e.type == KeyEventType.KeyUp) (e.key.nativeKeyCode - android.view.KeyEvent.KEYCODE_0).takeIf { it in 0..9 } else null
-        if (pillsHasFocus && !menu) { if (e.type == KeyEventType.KeyDown && e.key == Key.DirectionDown) { view?.requestFocus(); true } else false } // Left/Right/OK move within the pills
+        if (error.isNotEmpty()) false // the error card's buttons take the keys
+        else if (live && !menu && !guideOn && e.type == KeyEventType.KeyUp && (e.key == Key.ProgramRed || e.key.nativeKeyCode == android.view.KeyEvent.KEYCODE_LAST_CHANNEL)) {
+            scope.launch { onNumber("0") }
+            true
+        }
+        else if (pillsHasFocus && !menu) { if (e.type == KeyEventType.KeyDown && e.key == Key.DirectionDown) { view?.requestFocus(); true } else false } // Left/Right/OK move within the pills
         else if (!live && !hidden && !menu && ctrl && e.type == KeyEventType.KeyDown && e.key == Key.DirectionUp && view?.isControllerFullyVisible == true && !recs) { runCatching { pillFocus.requestFocus() }.isSuccess } // Up from the controls enters the pill row
         else if (guideOn) false
-        else if (live && !menu && !ctrl && e.type == KeyEventType.KeyUp && (e.key == Key.Guide || e.key == Key.DirectionLeft)) { guideOn = true; true }
+        else if (live && !menu && e.key == Key.DirectionLeft) { if (e.type == KeyEventType.KeyUp) { view?.hideController(); guideOn = true }; true } // live has nothing to seek: Left is the channel list, controls showing or not
         else if (live && !menu && e.type == KeyEventType.KeyUp && e.key == Key.Guide) { guideOn = true; true }
         else if (digit != null) { typed = (typed + digit).takeLast(4); true }
         else if (live && !menu && e.type == KeyEventType.KeyUp && e.key == Key.ProgramGreen) { flash = if ("l${-item.id}" in favs) "Removed from favourites" else "★ Added to favourites"; onFav(); true }
@@ -414,13 +437,20 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
         if (radio && !item.art.isNullOrBlank()) AsyncImage(item.art, item.title, Modifier.align(Alignment.BottomEnd).padding(48.dp).size(120.dp), contentScale = ContentScale.Fit) // station logo in the corner, out of the visualiser's way
         if (typed.isNotEmpty() || noChan.isNotEmpty()) Text(if (typed.isNotEmpty()) typed else "No channel $noChan", fontSize = 44.sp, modifier = Modifier.align(Alignment.TopEnd).padding(48.dp).background(Color(0xAA000000), androidx.compose.foundation.shape.RoundedCornerShape(8.dp)).padding(horizontal = 18.dp, vertical = 8.dp))
         if (flash.isNotEmpty()) Text(flash, fontSize = 22.sp, modifier = Modifier.align(Alignment.TopCenter).padding(top = 40.dp).background(Color(0xCC000000), androidx.compose.foundation.shape.RoundedCornerShape(8.dp)).padding(horizontal = 18.dp, vertical = 8.dp))
-        if (live && infoOn && !menu) chans.firstOrNull { it.id == -item.id }?.let { InfoBanner(it, Modifier.align(Alignment.BottomStart).padding(start = 48.dp, bottom = 215.dp)) }
-        if (live && guideOn && chans.isNotEmpty()) ChannelList(chans, -item.id, Modifier.align(Alignment.CenterStart)) { guideOn = false; if (it.id != -item.id) onPick(it) }
+        if (live && infoOn && !menu) channelsById[-item.id]?.let { InfoBanner(it, Modifier.align(Alignment.BottomStart).padding(start = 48.dp, bottom = 215.dp)) }
+        if (live && guideOn && chans.isNotEmpty()) {
+            val history = remember(recent, localRecent) { LiveHistory.candidates(localRecent, recent) }
+            ChannelList(chans, -item.id, favs, history, Modifier.align(Alignment.CenterStart)) {
+                guideOn = false
+                if (it.id != -item.id) onPick(it)
+            }
+        }
         // Previous / next channel (Down / Up on the remote) with logo, number and what is on, above the controls; same strip as the web player.
-        val ci = pool.indexOfFirst { it.id == -item.id }
-        if (live && ctrl && !menu && pool.size > 1 && ci >= 0) Row(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(start = 48.dp, end = 48.dp, bottom = 130.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-            ChannelChip(pool[(ci - 1 + pool.size) % pool.size], "▼")
-            ChannelChip(pool[(ci + 1) % pool.size], "▲")
+        val previousChannel = navigation.previous?.let(channelsById::get)
+        val nextChannel = navigation.next?.let(channelsById::get)
+        if (live && ctrl && !menu && previousChannel != null && nextChannel != null) Row(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(start = 48.dp, end = 48.dp, bottom = 130.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            ChannelChip(previousChannel, "▼")
+            ChannelChip(nextChannel, "▲")
         }
         if (recs && !menu) Column(Modifier.align(Alignment.TopStart).fillMaxWidth().background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color(0xE6000000), Color.Transparent))).padding(start = 48.dp, top = 24.dp, bottom = 32.dp)) {
             Text("More like this", fontSize = 20.sp)
@@ -431,7 +461,15 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
             }
         }
         cast?.let { Text("Casting to ${it.name}  (Menu: stop)", Modifier.align(Alignment.TopCenter).padding(24.dp).background(Color(0xCC000000)).padding(8.dp)) }
-        if (error.isNotEmpty()) Text(error, Modifier.padding(48.dp))
+        if (error.isNotEmpty()) Column(Modifier.align(Alignment.Center).background(Color(0xE6101010), androidx.compose.foundation.shape.RoundedCornerShape(12.dp)).padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            val retryFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+            LaunchedEffect(error) { delay(150); runCatching { retryFocus.requestFocus() } }
+            Text(error, color = Color.White, fontSize = 20.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Button(onClick = { error = ""; force = false; scope.launch { load(absolutePos()) } }, modifier = Modifier.focusRequester(retryFocus)) { Text("Retry") }
+                if (live && nextChannel != null) Button(onClick = { error = ""; onZap(1) }) { Text("Next channel") }
+            }
+        }
         val cur = if (cast != null) null else markers.firstOrNull { now >= it.start && now < it.end - 1 }
         LaunchedEffect(cur) { if (auto && cur != null) { if (pb?.mode == "direct") player.seekTo((cur.end * 1000).toLong()) else load(cur.end) } }
         cur?.let { m ->
@@ -633,20 +671,40 @@ private fun InfoBanner(c: LiveChannel, modifier: Modifier) {
 /** Channel list over the video: D-pad scrolls, OK tunes, Back closes. Opens on the channel being watched. */
 @OptIn(androidx.tv.material3.ExperimentalTvMaterial3Api::class)
 @Composable
-private fun ChannelList(chans: List<LiveChannel>, currentId: Int, modifier: Modifier, onPick: (LiveChannel) -> Unit) {
-    val ci = chans.indexOfFirst { it.id == currentId }.coerceAtLeast(0)
-    val state = androidx.compose.foundation.lazy.rememberLazyListState(ci)
+private fun ChannelList(all: List<LiveChannel>, currentId: Int, favs: Set<String>, recent: List<Int>, modifier: Modifier, onPick: (LiveChannel) -> Unit) {
+    var cat by remember { mutableStateOf("All") }
+    val byId = remember(all) { all.associateBy { it.id } }
+    val choices = remember(all) { all.map(LiveChannel::choice) }
+    val groups = remember(choices) { LiveSelection.categories(choices) }
+    val cats = remember(groups, byId, favs, recent) {
+        buildList {
+            add("All")
+            if (recent.count { it in byId } > 1) add("Recent")
+            if (all.any { "l${it.id}" in favs }) add("Favourites")
+            addAll(groups)
+        }.distinct()
+    }
+    val category = cat.takeIf { it in cats } ?: "All"
+    val view = remember(choices, category, favs, recent, currentId) {
+        LiveSelection.view(choices, category, favs, recent, currentId)
+    }
+    val chans = remember(byId, view) { view.visible.mapNotNull(byId::get) }
+    val ci = chans.indexOfFirst { it.id == view.selected }.coerceAtLeast(0)
+    val state = remember(category) { androidx.compose.foundation.lazy.LazyListState(ci) }
     val fr = remember { androidx.compose.ui.focus.FocusRequester() }
     LaunchedEffect(Unit) { androidx.compose.runtime.withFrameNanos { }; runCatching { fr.requestFocus() } }
     val t = System.currentTimeMillis()
-    androidx.compose.foundation.lazy.LazyColumn(modifier.fillMaxHeight().width(400.dp).background(androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color(0xEE000000), Color(0xEE000000), Color.Transparent))).padding(start = 48.dp, end = 24.dp, top = 24.dp, bottom = 24.dp), state, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        items(chans.size, key = { chans[it].id }) { i ->
-            val c = chans[i]
-            Button(onClick = { onPick(c) }, modifier = if (i == ci) Modifier.fillMaxWidth().focusRequester(fr) else Modifier.fillMaxWidth()) {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (c.logo != null) AsyncImage(c.logo, null, Modifier.size(32.dp), contentScale = ContentScale.Fit)
-                    Text(c.label.ifEmpty { c.number.toString() }, fontSize = 13.sp, color = Color(0xFFBBBBBB), modifier = Modifier.width(36.dp))
-                    Column { Text(c.name, fontSize = 14.sp, maxLines = 1); Text(c.slots.firstOrNull { it.start <= t && t < it.stop }?.title ?: c.group.orEmpty(), fontSize = 11.sp, maxLines = 1, color = Color(0xFFBBBBBB)) }
+    Column(modifier.fillMaxHeight().width(440.dp).background(androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color(0xEE000000), Color(0xEE000000), Color.Transparent))).padding(start = 48.dp, end = 24.dp, top = 24.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) { items(cats.size) { i -> Pill(cats[i], category == cats[i]) { cat = cats[i] } } }
+        androidx.compose.foundation.lazy.LazyColumn(Modifier.weight(1f), state, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            items(chans.size, key = { chans[it].id }) { i ->
+                val c = chans[i]
+                Button(onClick = { onPick(c) }, modifier = if (i == ci) Modifier.fillMaxWidth().focusRequester(fr) else Modifier.fillMaxWidth()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (c.logo != null) AsyncImage(c.logo, null, Modifier.size(32.dp), contentScale = ContentScale.Fit)
+                        Text(c.label.ifEmpty { c.number.toString() }, fontSize = 13.sp, color = Color(0xFFBBBBBB), modifier = Modifier.width(36.dp))
+                        Column { Text(c.name, fontSize = 14.sp, maxLines = 1); Text(c.slots.firstOrNull { it.start <= t && t < it.stop }?.title ?: c.group.orEmpty(), fontSize = 11.sp, maxLines = 1, color = Color(0xFFBBBBBB)) }
+                    }
                 }
             }
         }

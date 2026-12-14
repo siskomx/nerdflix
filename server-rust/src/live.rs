@@ -1,7 +1,7 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     io::Read,
-    sync::{Arc, LazyLock},
+    sync::{Arc, LazyLock, Mutex},
     time::Duration,
 };
 
@@ -13,6 +13,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
 };
+use nerdflix_library_core::live_selection::{categories, is_radio};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use regex::Regex;
 use rusqlite::{Connection, params, params_from_iter, types::Value as SqlValue};
@@ -38,6 +39,11 @@ static HDHR_REF: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[0-9]{1,4}(?:\.[0-9]{1,3})?$").unwrap());
 static XMLTV_ITEM: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?s)<programme\b[^>]*>.*?</programme>").unwrap());
+static XMLTV_CHANNEL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?s)<channel\b[^>]*>.*?</channel>").unwrap());
+static NAME_NOISE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\(.*?\)|\[.*?\]|\b(hd|sd|fhd|uhd|tv|television|channel|canal)\b").unwrap()
+});
 static XMLTV_TIME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^([0-9]{12}(?:[0-9]{2})?)\s*([+-][0-9]{4})?$").unwrap());
 
@@ -120,9 +126,7 @@ fn stream_url(row: &Value) -> ApiResult<Stream> {
     let base = network::http_url(row["url"].as_str().unwrap_or("")).ok();
     let trusted = base.as_ref().and_then(Url::host_str).map(str::to_owned);
     let reference = row["ref"].as_str().unwrap_or("");
-    let radio = row["grp"]
-        .as_str()
-        .is_some_and(|group| group.to_ascii_lowercase().starts_with("radio"));
+    let radio = row["grp"].as_str().is_some_and(is_radio);
     let plain = row["type"] == "m3u";
     let url = match row["type"].as_str() {
         Some("hdhomerun") if HDHR_REF.is_match(reference) => {
@@ -390,7 +394,7 @@ async fn icy_title(stream: Stream) -> Option<String> {
 async fn now_playing(State(state): State<Shared>, Path(id): Path<i64>) -> ApiResult {
     let radio = with_db(state.clone(), move |db, _| {
         Ok(db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM live_channels WHERE id=? AND grp LIKE 'Radio%')",
+            "SELECT EXISTS(SELECT 1 FROM live_channels WHERE id=? AND live_is_radio(grp))",
             [id],
             |row| row.get::<_, bool>(0),
         )?)
@@ -413,11 +417,11 @@ async fn now_playing(State(state): State<Shared>, Path(id): Path<i64>) -> ApiRes
 
 async fn check_radio(State(state): State<Shared>, Extension(p): Extension<Principal>) -> ApiResult {
     library_only(p)?;
-    let _permit = HEALTH_SCAN.try_acquire().map_err(|_| ApiError::rate("A Live TV check is already running"))?;
+    let _permit = state.live_health.try_start()?;
     let radios = with_db(state.clone(), |db, _| {
         let mut query = db.prepare(
             "SELECT c.id FROM live_channels c JOIN live_sources s ON s.id=c.source_id
-             WHERE c.hidden IN (0, 2) AND s.enabled=1 AND c.grp LIKE 'Radio%' ORDER BY c.id",
+             WHERE c.hidden IN (0, 2) AND s.enabled=1 AND live_is_radio(c.grp) ORDER BY c.id",
         )?;
         Ok(query.query_map([], |row| row.get(0))?.collect::<Result<Vec<i64>, _>>()?)
     }).await?;
@@ -735,7 +739,32 @@ async fn note_view(state: &Shared, profile: i64, channel: i64) {
     }).await;
 }
 
-static HEALTH_SCAN: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+#[derive(Default)]
+struct HealthQueue {
+    pending: VecDeque<i64>,
+    running: bool,
+}
+
+pub(crate) struct HealthScans {
+    permit: Arc<tokio::sync::Semaphore>,
+    queue: Mutex<HealthQueue>,
+}
+
+impl Default for HealthScans {
+    fn default() -> Self {
+        Self {
+            permit: Arc::new(tokio::sync::Semaphore::new(1)),
+            queue: Mutex::default(),
+        }
+    }
+}
+
+impl HealthScans {
+    fn try_start(&self) -> ApiResult<tokio::sync::OwnedSemaphorePermit> {
+        self.permit.clone().try_acquire_owned()
+            .map_err(|_| ApiError::rate("A Live TV check is already running"))
+    }
+}
 
 #[derive(Clone, Copy)]
 enum ChannelHealth {
@@ -844,19 +873,24 @@ async fn scan_health(state: Shared, ids: Vec<i64>, batch_size: usize) -> ApiResu
     Ok((checked, hidden))
 }
 
-async fn check_channels(State(state): State<Shared>, Extension(p): Extension<Principal>) -> ApiResult {
-    crate::account::admin_only(p)?;
-    let permit = HEALTH_SCAN.try_acquire().map_err(|_| ApiError::rate("A Live TV check is already running"))?;
+async fn health_channel_ids(state: Shared, source: Option<i64>) -> ApiResult<Vec<i64>> {
     let has_vpn = state.vpn.proxy().is_some();
-    let ids = with_db(state.clone(), move |db, _| {
+    with_db(state, move |db, _| {
         let mut query = db.prepare(&format!(
             "SELECT c.id FROM live_channels c JOIN live_sources s ON s.id=c.source_id
              WHERE s.enabled=1 AND s.type='m3u' AND c.hidden IN (0, 2)
-               AND (?1 OR NOT {CHANNEL_USES_VPN})
+               AND (?1 IS NULL OR (s.id=?1 AND (c.health_at IS NULL OR c.health_at<s.refreshed_at)))
+               AND (?2 OR NOT {CHANNEL_USES_VPN})
              ORDER BY coalesce(c.health_at, 0),c.id LIMIT 2000"
         ))?;
-        Ok(query.query_map([has_vpn], |row| row.get(0))?.collect::<Result<Vec<i64>, _>>()?)
-    }).await?;
+        Ok(query.query_map(params![source, has_vpn], |row| row.get(0))?.collect::<Result<Vec<i64>, _>>()?)
+    }).await
+}
+
+async fn check_channels(State(state): State<Shared>, Extension(p): Extension<Principal>) -> ApiResult {
+    crate::account::admin_only(p)?;
+    let permit = state.live_health.try_start()?;
+    let ids = health_channel_ids(state.clone(), None).await?;
     tokio::spawn(async move {
         let _permit = permit;
         let _ = scan_health(state, ids, 8).await;
@@ -903,13 +937,19 @@ async fn guide(
                 where_sql.push(')');
             }
         }
-        if filter("guide").map(String::as_str) == Some("only") {
-            where_sql.push_str(" AND EXISTS(SELECT 1 FROM live_epg e WHERE e.source_id=c.source_id AND e.epg_id=c.epg_id)");
+        // Channels with programme data in the window: "only" keeps just those, "first" sorts them ahead of the rest.
+        let has_epg = format!("EXISTS(SELECT 1 FROM live_epg e WHERE e.source_id=c.source_id AND e.epg_id=c.epg_id AND e.stop>{} AND e.start<{})", start as i64, stop as i64);
+        let guide_mode = filter("guide").map(String::as_str);
+        if guide_mode == Some("only") {
+            where_sql.push_str(&format!(" AND {has_epg}"));
         }
-        if let Some(group)=filter("group"){where_sql.push_str(" AND c.grp=?");args.push(SqlValue::Text(group.clone()));}
+        if let Some(group)=filter("group").map(|value| value.trim()).filter(|group| !group.is_empty()) {
+            where_sql.push_str(" AND live_category_matches(c.grp,?)");
+            args.push(SqlValue::Text(group.to_owned()));
+        }
         match radio{
-            Some("only")=>where_sql.push_str(" AND coalesce(c.grp,'') LIKE 'Radio%'"),
-            Some("no")=>where_sql.push_str(" AND coalesce(c.grp,'') NOT LIKE 'Radio%'"),
+            Some("only")=>where_sql.push_str(" AND live_is_radio(c.grp)"),
+            Some("no")=>where_sql.push_str(" AND NOT live_is_radio(c.grp)"),
             _=>{}
         }
         if let Some(search)=filter("q"){
@@ -922,15 +962,18 @@ async fn guide(
             args.extend(ids.into_iter().map(SqlValue::Integer));
         }
         let total:i64=db.query_row(&format!("SELECT count(*) {where_sql}"),params_from_iter(&args),|row|row.get(0))?;
-        let except_radio=if radio==Some("no"){" AND c.grp NOT LIKE 'Radio%'"}else{""};
+        let except_radio=match radio {
+            Some("only")=>" AND live_is_radio(c.grp)",
+            Some("no")=>" AND NOT live_is_radio(c.grp)",
+            _=>"",
+        };
         let groups:Vec<String>=db.prepare(&format!("SELECT DISTINCT c.grp FROM live_channels c JOIN live_sources s ON s.id=c.source_id
-            WHERE s.enabled=1 AND c.hidden=0 AND c.grp IS NOT NULL {except_radio} ORDER BY c.grp"))?.query_map([],|row|row.get(0))?.collect::<Result<_,_>>()?;
+            WHERE s.enabled=1 AND c.hidden=0 AND c.grp IS NOT NULL {except_radio} ORDER BY c.grp"))?.query_map([],|row|row.get::<_,String>(0))?.collect::<Result<Vec<_>,_>>()?;
+        let groups = split_groups(&groups);
         let limit=filter("limit").and_then(|n|n.parse::<i64>().ok()).filter(|n|*n!=0).unwrap_or(200).clamp(1,500);
         let offset=filter("offset").and_then(|n|n.parse::<i64>().ok()).unwrap_or(0).max(0);
         args.extend([SqlValue::Integer(limit),SqlValue::Integer(offset)]);
-        let order = if filter("guide").map(String::as_str) == Some("first") {
-            "EXISTS(SELECT 1 FROM live_epg e WHERE e.source_id=c.source_id AND e.epg_id=c.epg_id) DESC,"
-        } else { "" };
+        let order = if guide_mode == Some("first") { format!("{has_epg} DESC,") } else { String::new() };
         let mut channels=rows(db,&format!("SELECT c.id,c.number,CASE WHEN s.type='hdhomerun' THEN c.ref ELSE cast(c.number AS TEXT) END label,
             c.name,c.logo,c.grp \"group\",c.country,c.lang,(c.hidden=0 AND coalesce(c.health_ok,1)<>0) available,
             CASE WHEN s.type='m3u' AND s.public_streams=1 AND NOT {CHANNEL_USES_VPN}
@@ -991,6 +1034,142 @@ struct Programme {
     desc: String,
 }
 
+fn split_groups(groups: &[String]) -> Vec<String> {
+    let set: std::collections::BTreeSet<&str> = groups.iter().flat_map(|group| categories(group)).collect();
+    set.into_iter().map(str::to_owned).collect()
+}
+
+fn normalize_groups(group: &str) -> Option<String> {
+    let mut seen = HashSet::new();
+    let normalized = categories(group)
+        .map(|category| {
+            let end = category.char_indices().nth(80).map_or(category.len(), |(end, _)| end);
+            category[..end].trim_end()
+        })
+        .filter(|category| seen.insert(*category))
+        .take(32)
+        .collect::<Vec<_>>()
+        .join(";");
+    (!normalized.is_empty()).then_some(normalized)
+}
+
+/// "CNN.us@East" or "CNN.us" -> "us".
+fn id_country(id: &str) -> Option<&str> {
+    let code = id.split('@').next()?.rsplit_once('.')?.1;
+    (code.len() == 2 && code.bytes().all(|b| b.is_ascii_alphabetic())).then_some(code)
+}
+
+/// Loose key for matching a playlist channel to a guide channel: no accents, brackets, "HD"/"TV" or punctuation.
+fn name_key(name: &str) -> String {
+    let plain: String = name
+        .to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'á' | 'à' | 'â' | 'ä' | 'ã' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'í' | 'ì' | 'î' | 'ï' => 'i',
+            'ó' | 'ò' | 'ô' | 'ö' | 'õ' => 'o',
+            'ú' | 'ù' | 'û' | 'ü' => 'u',
+            'ñ' => 'n',
+            'ç' => 'c',
+            c => c,
+        })
+        .collect();
+    NAME_NOISE.replace_all(&plain, " ").chars().filter(|c| c.is_alphanumeric()).collect()
+}
+
+/// Guide channel id -> its display names.
+fn xmltv_names(text: &str) -> HashMap<String, Vec<String>> {
+    XMLTV_CHANNEL
+        .find_iter(text)
+        .filter(|m| m.len() < 20_000)
+        .filter_map(|item| {
+            let doc = roxmltree::Document::parse(item.as_str()).ok()?;
+            let channel = doc.root_element();
+            let names = channel
+                .children()
+                .filter(|n| n.has_tag_name("display-name"))
+                .filter_map(|n| n.text())
+                .map(str::to_owned)
+                .collect();
+            Some((channel.attribute("id")?.to_owned(), names))
+        })
+        .collect()
+}
+
+/// Playlists whose tvg-ids are not the guide's: adopt the guide's id when the channel names agree.
+fn match_guide_names(db: &Connection, id: i64, guide: &HashMap<String, Vec<String>>) -> ApiResult<()> {
+    if guide.is_empty() {
+        return Ok(());
+    }
+    let mut by_name = HashMap::<_, Option<&String>>::new();
+    for (guide_id, names) in guide {
+        let base = guide_id.split_once('@').map_or(guide_id.as_str(), |(base, _)| base);
+        let stem = id_country(base).and_then(|_| base.rsplit_once('.').map(|(stem, _)| stem))
+            .unwrap_or(base).replace('.', " ");
+        for name in names.iter().map(String::as_str).chain([stem.as_str()]) {
+            let key = name_key(name);
+            if key.len() > 2 {
+                by_name.entry(key).and_modify(|candidate| {
+                    if candidate.is_some_and(|previous| previous != guide_id) {
+                        *candidate = None;
+                    }
+                }).or_insert(Some(guide_id));
+            }
+        }
+    }
+    let channels: Vec<(i64, String, Option<String>)> = db
+        .prepare("SELECT id,name,epg_id FROM live_channels WHERE source_id=?")?
+        .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    for (channel, name, current) in channels {
+        if current.as_ref().is_some_and(|c| guide.contains_key(c)) {
+            continue;
+        }
+        if let Some(Some(hit)) = by_name.get(&name_key(&name)) {
+            db.execute("UPDATE live_channels SET epg_id=? WHERE id=?", params![hit, channel])?;
+        }
+    }
+    Ok(())
+}
+
+/// iptv-org feed languages are ISO 639-3.
+fn short_language(code: &str) -> &str {
+    const CODES: &[(&str, &str)] = &[
+        ("ara", "ar"), ("ben", "bn"), ("bul", "bg"), ("cat", "ca"), ("ces", "cs"), ("dan", "da"), ("deu", "de"),
+        ("ell", "el"), ("eng", "en"), ("fas", "fa"), ("fin", "fi"), ("fra", "fr"), ("heb", "he"), ("hin", "hi"),
+        ("hrv", "hr"), ("hun", "hu"), ("ind", "id"), ("ita", "it"), ("jpn", "ja"), ("kor", "ko"), ("nld", "nl"),
+        ("nor", "no"), ("pol", "pl"), ("por", "pt"), ("ron", "ro"), ("rus", "ru"), ("slk", "sk"), ("spa", "es"),
+        ("srp", "sr"), ("swe", "sv"), ("tam", "ta"), ("tha", "th"), ("tur", "tr"), ("ukr", "uk"), ("urd", "ur"),
+        ("vie", "vi"), ("zho", "zh"), ("cmn", "zh"),
+    ];
+    CODES.iter().find(|(long, _)| *long == code).map_or(code, |(_, short)| *short)
+}
+
+/// Fills missing languages from the iptv-org feeds list. Best effort: nothing changes if it cannot be fetched.
+async fn iptv_languages(channels: &mut [Imported], proxy: Option<&str>) {
+    if !channels.iter().any(|c| c.lang.is_none() && c.epg.as_deref().is_some_and(|id| id.contains('@'))) {
+        return;
+    }
+    let Ok(url) = network::http_url("https://iptv-org.github.io/api/feeds.json") else { return };
+    let Ok(bytes) = provider(url, None, 30, 30_000_000, true, proxy).await else { return };
+    let Ok(feeds) = serde_json::from_slice::<Vec<Value>>(&bytes) else { return };
+    let mut languages = HashMap::new();
+    for feed in &feeds {
+        if let (Some(channel), Some(lang)) = (feed["channel"].as_str(), feed["languages"][0].as_str())
+            && (feed["is_main"] == true || !languages.contains_key(channel))
+        {
+            languages.insert(channel, lang);
+        }
+    }
+    for c in channels {
+        let found = c.epg.as_deref().and_then(|id| languages.get(id.split('@').next()?));
+        if c.lang.is_none() && let Some(lang) = found {
+            c.lang = Some(nerdflix_library_core::media_decisions::language_key(short_language(lang)));
+        }
+    }
+}
+
 fn m3u(text: &str) -> (Vec<Imported>, Option<String>) {
     let attributes = |line: &str| {
         M3U_FIELD
@@ -1046,7 +1225,16 @@ fn m3u(text: &str) -> (Vec<Imported>, Option<String>) {
                 epg.as_deref().unwrap_or("")
             )))[..12]
                 .to_owned();
-            if !name.is_empty() && seen.insert(reference.clone()) {
+            let grp = attr
+                .get("group-title")
+                .filter(|value| categories(value).next().is_some())
+                .or(group.as_ref());
+            let skipped = grp.is_some_and(|group| {
+                categories(group).any(|category| {
+                    matches!(category.to_ascii_lowercase().as_str(), "religious" | "religion" | "shop" | "shopping")
+                })
+            });
+            if !name.is_empty() && !skipped && seen.insert(reference.clone()) {
                 channels.push(Imported {
                     reference,
                     name: name.chars().take(120).collect(),
@@ -1059,15 +1247,13 @@ fn m3u(text: &str) -> (Vec<Imported>, Option<String>) {
                         .get("tvg-logo")
                         .filter(|value| network::http_url(value).is_ok())
                         .cloned(),
-                    group: attr
-                        .get("group-title")
-                        .filter(|v| !v.is_empty())
-                        .or(group.as_ref())
-                        .map(|g| g.chars().take(80).collect()),
+                    group: grp.and_then(|group| normalize_groups(group)),
+                    country: attr.get("tvg-country").or_else(|| attr.get("country")).filter(|s| !s.is_empty())
+                        .map(String::as_str)
+                        .or_else(|| id_country(epg.as_deref()?))
+                        .map(|value| nerdflix_library_core::media_decisions::country_key(value)),
                     epg,
                     stream: Some(line.into()),
-                    country: attr.get("tvg-country").or_else(|| attr.get("country")).filter(|s| !s.is_empty())
-                        .map(|value| nerdflix_library_core::media_decisions::country_key(value)),
                     lang: attr.get("tvg-language").or_else(|| attr.get("language")).filter(|s| !s.is_empty())
                         .map(|value| nerdflix_library_core::media_decisions::language_key(value)),
                 });
@@ -1090,7 +1276,9 @@ fn xmltv_time(input: &str) -> Option<i64> {
         .map(|date| date.timestamp_millis())
 }
 
-fn xmltv(bytes: Vec<u8>) -> Result<Vec<Programme>, String> {
+type Guide = (Vec<Programme>, HashMap<String, Vec<String>>);
+
+fn xmltv(bytes: Vec<u8>) -> Result<Guide, String> {
     let bytes = if bytes.starts_with(&[0x1f, 0x8b]) {
         let mut out = Vec::new();
         flate2::read::GzDecoder::new(bytes.as_slice())
@@ -1139,7 +1327,7 @@ fn xmltv(bytes: Vec<u8>) -> Result<Vec<Programme>, String> {
             })
         })
         .collect();
-    Ok(result)
+    Ok((result, xmltv_names(&text)))
 }
 
 fn replace_channels(
@@ -1248,9 +1436,11 @@ fn xtream_channels(streams: &Value, categories: &Value) -> Vec<Imported> {
         .into_iter()
         .flatten()
         .filter_map(|row| {
+            let name = &row["category_name"];
             Some((
                 scalar(&row["category_id"], 20)?,
-                scalar(&row["category_name"], 80)?,
+                name.as_str().and_then(normalize_groups)
+                    .or_else(|| name.as_number().map(ToString::to_string))?,
             ))
         })
         .collect();
@@ -1503,10 +1693,15 @@ pub async fn refresh_source(state: Shared, id: i64) -> ApiResult {
     let (lineup, max, epg, hdhr) = lineup(&src, proxy)
         .await
         .map_err(|error| ApiError::upstream(format!("could not read the provider: {error}")))?;
+    let mut lineup = lineup;
+    iptv_languages(&mut lineup, proxy).await;
     let channels = with_db(state.clone(), move |db, _| {
         replace_channels(db, id, lineup, max)
     })
     .await?;
+    if src["type"] == "m3u" && src["enabled"] == 1 {
+        scan_source(state.clone(), id);
+    }
     let mut result = json!({"channels":channels});
     let guide = if let Some(epg) = epg {
         let configured = src["epg_url"].as_str() == Some(&epg);
@@ -1527,7 +1722,7 @@ pub async fn refresh_source(state: Shared, id: i64) -> ApiResult {
         }
     } else if src["type"] == "hdhomerun" {
         Some(if let Some(token) = hdhr {
-            hdhr_guide(&token, proxy).await
+            hdhr_guide(&token, proxy).await.map(|programs| (programs, HashMap::new()))
         } else {
             Err("the device did not give a guide key".into())
         })
@@ -1535,14 +1730,124 @@ pub async fn refresh_source(state: Shared, id: i64) -> ApiResult {
         None
     };
     match guide {
-        Some(Ok(programs)) => {
-            result["guide"] =
-                json!(with_db(state, move |db, _| replace_epg(db, id, programs)).await?)
+        Some(Ok((programs, names))) => {
+            result["guide"] = json!(with_db(state.clone(), move |db, _| {
+                match_guide_names(db, id, &names)?;
+                replace_epg(db, id, programs)
+            }).await?)
         }
         Some(Err(error)) => result["guideError"] = json!(error),
         None => {}
     }
     Ok(Json(result))
+}
+
+/// Coalesce refreshes for queued sources and process one bounded scan at a time.
+fn scan_source(state: Shared, id: i64) {
+    {
+        let mut queue = state.live_health.queue.lock().unwrap();
+        if !queue.pending.contains(&id) {
+            queue.pending.push_back(id);
+        }
+        if queue.running {
+            return;
+        }
+        queue.running = true;
+    }
+    tokio::spawn(async move {
+        loop {
+            let Ok(_permit) = state.live_health.permit.acquire().await else { return };
+            let id = {
+                let mut queue = state.live_health.queue.lock().unwrap();
+                let Some(id) = queue.pending.pop_front() else {
+                    queue.running = false;
+                    return;
+                };
+                id
+            };
+            if let Ok(ids) = health_channel_ids(state.clone(), Some(id)).await {
+                let _ = scan_health(state.clone(), ids, 8).await;
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod parity_tests {
+    use super::*;
+
+    #[test]
+    fn playlist_rules_match_the_old_server() {
+        let list = "#EXTM3U\n#EXTINF:-1 tvg-id=\"A.mx@SD\" group-title=\" News; Public ;;News\",A\nhttp://x/a\n#EXTINF:-1 group-title=\"News; Religious\",B\nhttp://x/b\n";
+        let (channels, _) = m3u(list);
+        assert_eq!(channels.len(), 1);
+        assert_eq!(channels[0].country.as_deref(), Some("MX"));
+        assert_eq!(channels[0].group.as_deref(), Some("News;Public"));
+        assert_eq!(split_groups(&["News;\u{a0}Public ".into(), "News".into()]), ["News", "Public"]);
+        assert_eq!(name_key("Canal Once HD (720p)"), name_key("Once TV"));
+        assert_eq!(xmltv_names("<tv><channel id=\"once.mx\"><display-name>Once</display-name></channel></tv>")["once.mx"], ["Once"]);
+    }
+
+    #[test]
+    fn existing_group_values_match_whole_trimmed_categories() {
+        let db = crate::db::open(std::path::Path::new(":memory:")).unwrap();
+        let matches: (bool, bool, bool, bool) = db.query_row(
+            "SELECT live_category_matches(?1, 'News'), live_category_matches(?1, 'Public'),
+                live_category_matches(?1, 'Pub'), live_is_radio(?1)",
+            [" News ;\u{a0}Public ;\tRadio Local"],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        ).unwrap();
+        assert_eq!(matches, (true, true, false, true));
+    }
+
+    #[test]
+    fn guide_names_handle_feed_suffixes_and_ambiguous_aliases() {
+        let db = crate::db::open(std::path::Path::new(":memory:")).unwrap();
+        db.execute_batch("INSERT INTO live_sources (id,type,name,url) VALUES (1,'m3u','Test','upload://pasted');
+            INSERT INTO live_channels (id,source_id,number,name,ref) VALUES
+                (1,1,1,'Azteca','a'), (2,1,2,'Regional','b');").unwrap();
+        let guide = HashMap::from([
+            ("Azteca.mx@Ñá".into(), Vec::new()),
+            ("regional-east.mx".into(), vec!["Regional".into()]),
+            ("regional-west.mx".into(), vec!["Regional".into()]),
+        ]);
+        match_guide_names(&db, 1, &guide).unwrap();
+        let ids: Vec<Option<String>> = db.prepare("SELECT epg_id FROM live_channels ORDER BY id").unwrap()
+            .query_map([], |row| row.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+        assert_eq!(ids, [Some("Azteca.mx@Ñá".into()), None]);
+    }
+
+    #[tokio::test]
+    async fn refresh_scans_queue_distinct_sources_behind_an_active_check() {
+        let work = tempfile::TempDir::new().unwrap();
+        let state = crate::tests::app_state(&work);
+        with_db(state.clone(), |db, _| {
+            db.execute_batch("INSERT INTO live_sources (id,type,name,url,use_vpn,refreshed_at) VALUES
+                (1,'m3u','First','upload://pasted',0,1), (2,'m3u','Second','upload://pasted',0,1),
+                (3,'m3u','VPN','upload://pasted',1,1);
+                INSERT INTO live_channels (id,source_id,number,name,ref,stream_url) VALUES
+                (1,1,1,'First','a','bad url'), (2,2,2,'Second','b','bad url'), (3,3,3,'VPN','c','bad url');")?;
+            Ok(())
+        }).await.unwrap();
+
+        let permit = state.live_health.try_start().unwrap();
+        for id in [1, 2, 2, 3] {
+            scan_source(state.clone(), id);
+        }
+        assert_eq!(state.live_health.queue.lock().unwrap().pending, [1, 2, 3]);
+        drop(permit);
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while state.live_health.queue.lock().unwrap().running {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.unwrap();
+        let checked = with_db(state, |db, _| {
+            Ok(db.prepare("SELECT id FROM live_channels WHERE health_at IS NOT NULL ORDER BY id")?
+                .query_map([], |row| row.get::<_, i64>(0))?.collect::<Result<Vec<_>, _>>()?)
+        }).await.unwrap();
+        assert_eq!(checked, [1, 2]);
+    }
 }
 
 pub fn start_refresh(state: &Shared) -> tokio::task::JoinHandle<()> {

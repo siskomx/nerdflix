@@ -41,6 +41,7 @@ pub struct AppState {
     pub webdav: Mutex<HashMap<String, crate::host_webdav::WebDav>>,
     pub tv_open: crate::profile_preferences::TvOpen,
     pub vpn: crate::vpn::Vpn,
+    pub(crate) live_health: crate::live::HealthScans,
     pub capabilities: crate::HostCapabilities,
     pub media_root: String,
     pub recording_dir: Option<PathBuf>,

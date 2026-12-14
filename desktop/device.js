@@ -1,8 +1,9 @@
-const { app, BrowserWindow, WebContentsView, dialog, ipcMain, net, protocol, session, shell } = require("electron");
+const { app, BrowserWindow, WebContentsView, dialog, ipcMain, net, protocol, session } = require("electron");
 const { spawn } = require("node:child_process");
 const { existsSync } = require("node:fs");
 const { join } = require("node:path");
 const { pathToFileURL } = require("node:url");
+const { createBrowserFilter, loadCachedHosts, refreshHosts } = require("./adblock");
 const { createInterface } = require("node:readline");
 
 const directory = join(__dirname, "device-web");
@@ -115,20 +116,64 @@ function externalAddress(raw) {
   } catch { return null; }
 }
 
-async function permit(raw, shield = true) {
-  const result = await action("batch", { request: { version: 1, generation: 1, op: "browser_navigation",
-    url: raw, shield } });
-  return result.result?.allowed ? result.result.url : null;
+// Preferred on Windows: the WebView2 helper (webview2/), the system's Edge engine, so Widevine DRM sites play.
+// Without it (dev checkout, other platforms) the isolated Electron window below is used.
+let edge, browserFilter;
+async function openEdge(url, hosts) {
+  if (edge) {
+    const running = edge;
+    if (!(await running.ready) || running.child.exitCode !== null || running.child.killed) return false;
+    running.child.stdin.write(url + "\n");
+    return true;
+  }
+  if (process.platform !== "win32") return false;
+  const base = app.isPackaged ? join(process.resourcesPath, "webview2") : join(__dirname, "webview2", "out");
+  const exe = join(base, "NerdflixBrowser.exe");
+  if (!existsSync(exe) || !existsSync(join(base, "nerdflix_browser_filter.dll"))) return false;
+  const child = spawn(exe, [hosts, url], { stdio: ["pipe", "pipe", "ignore"] });
+  let started;
+  const running = edge = { child, ready: new Promise(resolve => { started = resolve; }) };
+  const timer = setTimeout(() => { child.kill(); started(false); }, 10_000);
+  const output = createInterface({ input: child.stdout });
+  output.on("line", line => {
+    if (line !== "ready") return;
+    clearTimeout(timer);
+    started(true);
+  });
+  function closed() {
+    clearTimeout(timer);
+    started(false);
+    if (edge === running) edge = undefined;
+  }
+  child.once("error", closed);
+  child.once("exit", closed);
+  child.stdin.on("error", () => child.kill());
+  return running.ready;
 }
 
 async function openBrowser(raw = "https://duckduckgo.com/") {
   const address = externalAddress(raw);
   if (!address) return;
-  if (!runtime()) {
-    await shell.openExternal(address);
-    return;
+  const hosts = join(app.getPath("userData"), "adhosts.txt");
+  if (!browserFilter) {
+    const filterDirectory = app.isPackaged
+      ? join(process.resourcesPath, "app.asar.unpacked", "device-web", "library-wasm")
+      : join(__dirname, "device-web", "library-wasm");
+    browserFilter = createBrowserFilter(filterDirectory).then(async filter => {
+      if (!(await loadCachedHosts(hosts, filter))) {
+        void refreshHosts(hosts, filter).then(async updated => {
+          const running = edge;
+          if (updated && running && await running.ready && !running.child.killed && running.child.exitCode === null) {
+            running.child.stdin.write("!reload-hosts\n");
+          }
+        });
+      }
+      return filter;
+    }).catch(error => { browserFilter = undefined; throw error; });
   }
-  const url = await permit(address, browserWindow?.shield ?? true);
+  const filter = await browserFilter;
+  if (!browserWindow && await openEdge(address, hosts)) return;
+  const url = filter.navigation(address, browserWindow?.shield ?? true);
   if (!url) return;
   if (browserWindow) {
     void browserWindow.contents.loadURL(url).catch(() => {});
@@ -148,7 +193,7 @@ async function openBrowser(raw = "https://duckduckgo.com/") {
     webPreferences: { session: partition, contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   const contents = view.webContents;
-  const browser = browserWindow = { window, contents, shield: true };
+  const browser = browserWindow = { window, contents, filter, shield: true };
   window.contentView.addChildView(view);
   function resize() {
     const [width, height] = window.getContentSize();
@@ -159,29 +204,22 @@ async function openBrowser(raw = "https://duckduckgo.com/") {
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   window.webContents.on("will-navigate", event => event.preventDefault());
   contents.setWindowOpenHandler(() => ({ action: "deny" }));
-  contents.on("will-navigate", (event, next) => { if (!externalAddress(next)) event.preventDefault(); });
-  contents.on("will-redirect", (event, next, _inPlace, mainFrame) => {
-    const target = externalAddress(next), from = externalAddress(contents.getURL());
-    if (!target || (mainFrame && browser.shield && from && new URL(target).origin !== new URL(from).origin)) {
-      event.preventDefault();
-    }
+  let previous;
+  contents.on("will-navigate", (event, next) => {
+    if (!filter.navigation(next, browser.shield)) event.preventDefault();
   });
-  const policies = new Map();
+  contents.on("did-start-navigation", (_event, next, inPlace, mainFrame) => {
+    if (mainFrame && !inPlace) previous = next;
+  });
+  contents.on("will-redirect", (event, next, _inPlace, mainFrame) => {
+    if (!filter.navigation(next, browser.shield, mainFrame ? previous : null, mainFrame)) event.preventDefault();
+    else if (mainFrame) previous = next;
+  });
   partition.webRequest.onBeforeRequest({ urls: ["http://*/*", "https://*/*"] }, (request, respond) => {
-    const target = externalAddress(request.url);
-    if (!target) return respond({ cancel: true });
-    if (!browser.shield) return respond({});
-    if (request.resourceType === "mainFrame") {
-      void permit(target).then(allowed => respond({ cancel: !allowed }), () => respond({ cancel: true }));
-      return;
-    }
-    const origin = new URL(target).origin;
-    if (policies.size >= 512) policies.clear();
-    if (!policies.has(origin)) {
-      const decision = permit(origin).catch(() => { policies.delete(origin); return null; });
-      policies.set(origin, decision);
-    }
-    void policies.get(origin).then(allowed => respond({ cancel: !allowed }));
+    const cancel = request.resourceType === "mainFrame"
+      ? !filter.navigation(request.url, browser.shield)
+      : browser.shield && filter.blocked(request.url);
+    respond({ cancel });
   });
   window.on("closed", () => {
     if (browserWindow === browser) browserWindow = null;
@@ -198,8 +236,9 @@ function register(currentPlayer) {
     return window && event.sender === window.webContents && event.senderFrame === event.sender.mainFrame
       && !!externalAddress(event.senderFrame.url);
   }
+  const offline = pathToFileURL(join(__dirname, "offline.html")).href; // the library plays without the server
   ipcMain.handle("device:open", event => {
-    if (!trusted(event)) throw Error("Open Nerdflix first.");
+    if (!trusted(event) && event.senderFrame?.url !== offline) throw Error("Open Nerdflix first.");
     openDevice();
   });
   ipcMain.handle("isolated-browser:open", (event, address) => {
@@ -215,7 +254,7 @@ function register(currentPlayer) {
     switch (command) {
       case "navigate": {
         const address = externalAddress(value);
-        const url = address && await permit(address, browser.shield);
+        const url = address && browser.filter.navigation(address, browser.shield);
         if (!url) throw Error("Invalid or blocked address.");
         if (!contents.isDestroyed()) void contents.loadURL(url).catch(() => {});
         break;
@@ -245,7 +284,7 @@ function register(currentPlayer) {
     }
     return action(method, args, chosen);
   });
-  app.on("before-quit", () => helper?.child.stdin.end());
+  app.on("before-quit", () => { helper?.child.stdin.end(); edge?.child.kill(); });
 }
 
 module.exports = { register, openDevice, openBrowser };

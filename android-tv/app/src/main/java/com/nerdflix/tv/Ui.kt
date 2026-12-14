@@ -1,5 +1,6 @@
 package com.nerdflix.tv
 
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -94,7 +95,7 @@ private suspend fun tintOf(ctx: android.content.Context, url: String?): Color? {
  */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-fun Coverflow(items: List<CoverItem>, stateKey: String, modifier: Modifier = Modifier, playLabel: String = "▶", pills: @Composable RowScope.() -> Unit = {}) {
+fun Coverflow(items: List<CoverItem>, stateKey: String, modifier: Modifier = Modifier, playLabel: String = "▶", coverHeight: androidx.compose.ui.unit.Dp = 250.dp, pills: @Composable RowScope.() -> Unit = {}) {
     if (items.isEmpty()) return
     val ctx = LocalContext.current
     var sel by remember(stateKey) { mutableIntStateOf((picks[stateKey] ?: 0).coerceIn(0, items.lastIndex)) }
@@ -104,7 +105,7 @@ fun Coverflow(items: List<CoverItem>, stateKey: String, modifier: Modifier = Mod
     val cur = items[sel]
     LaunchedEffect(cur.key) { picks[stateKey] = sel; tintOf(ctx, cur.image)?.let { tint = it } }
     val glow by animateColorAsState(tint.copy(alpha = 0.55f), tween(500), label = "ambient")
-    val h = 250.dp
+    val h = coverHeight
     Column(modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(glow, Color.Transparent))).padding(top = 8.dp, bottom = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.fillMaxWidth().height(h + 64.dp).onFocusChanged { focused = it.isFocused }.focusable().onPreviewKeyEvent { e ->
             if (e.type == KeyEventType.KeyDown && e.key == Key.DirectionLeft) { if (sel > 0) sel--; true }
@@ -146,6 +147,28 @@ private fun CoverSlot(c: CoverItem, off: Int, h: Dp, ring: Boolean) {
             AsyncImage(c.image, null, Modifier.size(w, h).graphicsLayer { scaleY = -1f; compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
                 drawContent(); drawRect(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.35f), Color.Transparent), endY = 64.dp.toPx()), blendMode = BlendMode.DstIn)
             }, contentScale = ContentScale.Crop)
+        }
+    }
+}
+
+/** A list in a popup, opened on the current choice; used where cycling one value per press would be too slow. */
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+fun PickerDialog(title: String, options: List<Pair<String, String>>, selected: String, onDismiss: () -> Unit, onPick: (String) -> Unit) {
+    val start = remember { androidx.compose.ui.focus.FocusRequester() }
+    val idx = options.indexOfFirst { it.first == selected }.coerceAtLeast(0)
+    androidx.compose.ui.window.Popup(alignment = Alignment.Center, onDismissRequest = onDismiss, properties = androidx.compose.ui.window.PopupProperties(focusable = true)) {
+        LaunchedEffect(Unit) { kotlinx.coroutines.delay(60); runCatching { start.requestFocus() } }
+        Column(Modifier.width(440.dp).heightIn(max = 400.dp).background(Color(0xFF1E1E1E), RoundedCornerShape(12.dp)).padding(12.dp)) {
+            Text(title, Modifier.padding(8.dp), color = Color.White, fontSize = 18.sp)
+            androidx.compose.foundation.lazy.LazyColumn(state = androidx.compose.foundation.lazy.rememberLazyListState(idx), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                items(options.size) { i ->
+                    val o = options[i]
+                    Button(onClick = { onPick(o.first) }, modifier = Modifier.fillMaxWidth().then(if (i == idx) Modifier.focusRequester(start) else Modifier)) {
+                        Text((if (o.first == selected) "✓  " else "") + o.second, fontSize = 16.sp, maxLines = 1)
+                    }
+                }
+            }
         }
     }
 }

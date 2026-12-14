@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.*
@@ -126,7 +125,7 @@ fun YouTubeTab(onPlay: (String, String) -> Unit) {
             } else Button(onClick = { signIn() }) { Text("Sign in to YouTube", fontSize = 13.sp) }
         }
         code?.let { Text("On your phone open ${it.url} and enter  ${it.user}", Modifier.padding(horizontal = 48.dp, vertical = 8.dp), fontSize = 20.sp) }
-        BasicTextField(q, { q = it }, Modifier.padding(horizontal = 48.dp, vertical = 8.dp).fillMaxWidth().onPreviewKeyEvent { e -> if (e.type == KeyEventType.KeyDown && e.key == Key.DirectionDown) { fm.moveFocus(FocusDirection.Down); true } else false }.background(Color(0xFF222222)).padding(12.dp), singleLine = true,
+        TvTextField(q, { q = it }, Modifier.padding(horizontal = 48.dp, vertical = 8.dp).fillMaxWidth().onPreviewKeyEvent { e -> if (e.type == KeyEventType.KeyDown && e.key == Key.DirectionDown) { fm.moveFocus(FocusDirection.Down); true } else false }.background(Color(0xFF222222)).padding(12.dp), singleLine = true,
             textStyle = TextStyle(color = Color.White, fontSize = 18.sp), cursorBrush = SolidColor(Color.White),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { go(); fm.moveFocus(FocusDirection.Down) }))
         if (msg.isNotEmpty()) Text(msg, Modifier.padding(horizontal = 48.dp), color = TvMuted)

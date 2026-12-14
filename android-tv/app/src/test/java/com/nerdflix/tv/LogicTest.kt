@@ -1,8 +1,11 @@
 package com.nerdflix.tv
 
 import com.nerdflix.host.HostEntry
+import com.nerdflix.host.MediaOwner
+import com.nerdflix.host.SourceConnection
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -29,30 +32,30 @@ class LogicTest {
         }
     }
 
-    private fun ch(id: Int, number: Int, label: String = "", group: String? = null) = LiveChannel(id, number, label, "ch$id", group = group)
-    private val chans = listOf(ch(1, 2, "2.1", "News"), ch(2, 241, group = "Sport"), ch(3, 7, group = "Sport"), ch(4, 9, group = "Kids"))
+    @Test fun livePagesTrackServerOffsetsAndTotalsAcrossDuplicateRows() {
+        fun channel(id: Int) = LiveChannel(id, id, name = "Channel $id")
+        val first = LivePages().append(LiveGuide((1..300).map(::channel), total = 600))
+        assertEquals(300, first.nextOffset)
+        val end = first.append(LiveGuide((300..599).map(::channel), total = 600))
+        assertEquals(null, end.nextOffset)
+        assertEquals((1..599).toList(), end.channels.map { it.id })
 
-    @Test fun zapAllUsesEveryChannel() = assertEquals(chans, zapPool(chans, "All", emptyList(), 1))
-
-    @Test fun zapFavouritesKeepsTheCurrentChannel() =
-        assertEquals(listOf(2, 3), zapPool(chans, "Favourites", listOf("l3"), 2).map { it.id })
-
-    @Test fun zapGroupKeepsTheCurrentChannel() =
-        assertEquals(listOf(1, 2, 3), zapPool(chans, "Sport", emptyList(), 1).map { it.id })
-
-    @Test fun zapPoolOfOneFallsBackToEverything() =
-        assertEquals(chans, zapPool(chans, "Kids", emptyList(), 4))
-
-    @Test fun typedNumberMatchesNumberOrLabelDigits() {
-        assertEquals(2, tuneTarget(chans, "241", null)?.id)
-        assertEquals(1, tuneTarget(chans, "21", null)?.id) // label 2.1
-        assertEquals(3, tuneTarget(chans, "007", null)?.id) // leading zeros
-        assertNull(tuneTarget(chans, "999", null))
+        val legacy = LivePages().append(LiveGuide((1..300).map(::channel)))
+        assertEquals(300, legacy.nextOffset)
+        assertEquals(null, legacy.append(LiveGuide()).nextOffset)
+        assertEquals(null, legacy.append(LiveGuide((1..300).map(::channel))).nextOffset)
     }
 
-    @Test fun zeroIsTheLastChannel() {
-        assertEquals(3, tuneTarget(chans, "0", 3)?.id)
-        assertNull(tuneTarget(chans, "0", null))
+    @Test fun liveHistoryFollowsThePinnedServerAndProfileAcrossRoutes() {
+        fun owner(server: String, profile: String, origin: String, credential: String) =
+            Api.PlaybackOwner(credential, listOf(origin),
+                SourceConnection(MediaOwner(server, profile, "live", "8"), origin, credential))
+
+        val pinned = owner("a", "adult", "http://server-a:8090", "profile-a")
+        assertEquals(pinned.liveProfile(), pinned.forMedia("live", "29").liveProfile())
+        assertEquals(pinned.liveProfile(), owner("a", "adult", "https://server-a:8443", "new-token").liveProfile())
+        assertNotEquals(pinned.liveProfile(), owner("a", "child", "http://server-a:8090", "profile-b").liveProfile())
+        assertNotEquals(pinned.liveProfile(), owner("b", "adult", "http://server-a:8090", "profile-a").liveProfile())
     }
 
     private fun ep(id: Int, s: Int, e: Int, p: Progress? = null) = Item(id, "episode", "Show", season = s, episode = e, progress = p)

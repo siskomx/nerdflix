@@ -1,5 +1,6 @@
 package com.nerdflix.tv
 
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -61,7 +62,7 @@ import kotlinx.coroutines.launch
 import coil.compose.AsyncImage
 
 /** Top-level tabs; Video and Music open a second row of sections (a section name is what MainActivity switches on). */
-val SUBS = mapOf("Video" to listOf("Movies", "Shows", "Web", "Collections", "YouTube"), "Music" to listOf("Music", "Podcasts", "Playlists"), "Reading" to listOf("Reading", "Games"))
+val SUBS = mapOf("Video" to listOf("Movies", "Shows", "Web", "Collections", "YouTube"), "Music" to listOf("Albums", "Radio", "Music videos", "Home videos", "Podcasts", "Playlists"), "Reading" to listOf("Reading", "Games"))
 private val TABS = listOf("Home", "Video", "Music", "Reading", "TV", "Browser", "Device")
 
 /** Horizontal D-pad movement previews sections. Device opens its own activity on activation. */
@@ -355,27 +356,50 @@ fun Grid(cells: List<Cell>, empty: String, stateKey: String? = null) {
 private fun itemCells(list: List<Item>, onPlay: (Item) -> Unit) = list.map { Cell("i${it.id}", it.label, null, Api.image(it)) { onPlay(it) } }
 
 /** Movies as a coverflow (Play starts it, OK opens its page); the Grid pill switches to the poster wall. */
-@Composable fun MoviesTab(onOpen: (Item) -> Unit, onPlay: (Item) -> Unit = onOpen) = Load("movies", { Api.movies() }) { list ->
-    var grid by remember { mutableStateOf(false) }
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+fun MoviesTab(onOpen: (Item) -> Unit, onPlay: (Item) -> Unit = onOpen) {
+    var grid by rememberSaveable { mutableStateOf(false) }
+    var genre by rememberSaveable { mutableStateOf("") }
+    var decade by rememberSaveable { mutableStateOf("") }
+    var sort by rememberSaveable { mutableStateOf("az") }
+    var pick by remember { mutableStateOf("") }
+    var facets by remember { mutableStateOf(MovieFacets()) }
+    LaunchedEffect(Unit) { runCatching { Api.movieFacets() }.getOrNull()?.let { facets = it } }
+    val sorts = listOf("az" to "A–Z", "newest" to "Newest", "popular" to "Popular", "quality" to "Best quality")
     Column(Modifier.fillMaxSize()) {
-        if (grid) { Row(Modifier.padding(horizontal = 48.dp, vertical = 4.dp)) { Pill("Coverflow") { grid = false } }; Grid(itemCells(list, onOpen), "No movies yet.", "movies") }
-        else if (list.isEmpty()) Text("No movies yet.", Modifier.padding(48.dp), color = TvMuted)
-        else Coverflow(list.map { m -> CoverItem("m${m.id}", m.title, listOfNotNull(m.year?.toString(), m.rating?.takeIf { it > 0 }?.let { "★ %.1f".format(it) }, m.duration?.takeIf { it > 0 }?.let { "${(it / 60).toInt()} min" }).joinToString(" · "), Api.image(m), onPlay = { onPlay(m) }, onOpen = { onOpen(m) }) }, "movies", Modifier.fillMaxWidth()) { Pill("Grid") { grid = true } }
+        Row(Modifier.padding(horizontal = 48.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (facets.genres.isNotEmpty()) Pill("Genre: " + genre.ifEmpty { "All" }) { pick = "genre" }
+            if (facets.decades.isNotEmpty()) Pill("Decade: " + if (decade.isEmpty()) "All" else "${decade}s") { pick = "decade" }
+            Pill("Sort: " + sorts.first { it.first == sort }.second) { pick = "sort" }
+            Pill(if (grid) "Coverflow" else "Grid") { grid = !grid }
+        }
+        // language=mine: the profile's content languages; the TV has no override.
+        val q = "&language=mine" + (if (genre.isEmpty()) "" else "&genre=" + java.net.URLEncoder.encode(genre, "UTF-8")) + (if (decade.isEmpty()) "" else "&decade=$decade") + "&sort=$sort"
+        Load("movies|$q", { Api.movies(q) }) { list ->
+            if (list.isEmpty()) Text(if (genre.isEmpty() && decade.isEmpty()) "No movies yet." else "No movies match. Change a filter above.", Modifier.padding(48.dp), color = TvMuted)
+            else if (grid) Grid(itemCells(list, onOpen), "No movies yet.", "movies")
+            else Coverflow(list.map { m -> CoverItem("m${m.id}", m.title, listOfNotNull(m.year?.toString(), m.rating?.takeIf { it > 0 }?.let { "★ %.1f".format(it) }, m.duration?.takeIf { it > 0 }?.let { "${(it / 60).toInt()} min" }).joinToString(" · "), Api.image(m), onPlay = { onPlay(m) }, onOpen = { onOpen(m) }) }, "movies|$q", Modifier.fillMaxWidth(), coverHeight = 200.dp)
+        }
+    }
+    when (pick) {
+        "genre" -> PickerDialog("Genre", listOf("" to "All genres") + facets.genres.map { it to it }, genre, { pick = "" }) { genre = it; pick = "" }
+        "decade" -> PickerDialog("Decade", listOf("" to "All decades") + facets.decades.map { it.toString() to "${it}s" }, decade, { pick = "" }) { decade = it; pick = "" }
+        "sort" -> PickerDialog("Sort by", sorts, sort, { pick = "" }) { sort = it; pick = "" }
     }
 }
-@Composable fun WatchlistTab(onPlay: (Item) -> Unit) = Load("watchlist", { Api.items("/api/watchlist") }) { Grid(itemCells(it, onPlay), "Your watchlist is empty. Add titles from the web app.") }
+@Composable fun WatchlistTab(onPlay: (Item) -> Unit) = Load("watchlist", { Api.items("/api/watchlist") }) { Grid(itemCells(it, onPlay), "Your watchlist is empty. Open a movie and choose + Watchlist.") }
 @Composable fun HistoryTab(onPlay: (Item) -> Unit) = Load("history", { Api.items("/api/history") }) { Grid(itemCells(it, onPlay), "Nothing watched yet.") }
 @Composable fun ShowsTab(onShow: (String) -> Unit) = Load("shows", { Api.shows() }) { list ->
     Grid(list.map { s -> Cell("s" + s.key, s.title, "${s.seasons} season${if (s.seasons == 1) "" else "s"} · ${s.episodes} ep", Api.image(s.poster)) { onShow(s.key) } }, "No shows yet.", "shows")
 }
-/** Music: albums, plus live radio (an M3U live source whose group starts with "Radio"). */
+/** Music: albums. Radio, Music videos, Home videos, Podcasts and Playlists are their own sections in the sub row. */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-fun MusicTab(onAlbum: (Album) -> Unit, onPlay: (Item, List<Item>) -> Unit, onTab: (String) -> Unit = {}) {
-    var part by remember { mutableStateOf("Albums") }
+fun MusicTab(onAlbum: (Album) -> Unit, onPlay: (Item, List<Item>) -> Unit) {
     val scope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize()) {
-        if (part == "Albums") Load("music", { Api.albums() }) { list ->
+        Load("music", { Api.albums() }) { list ->
             if (list.isEmpty()) Text("No music yet.", Modifier.padding(48.dp), color = TvMuted)
             else Coverflow(list.map { album ->
                 CoverItem(
@@ -392,19 +416,21 @@ fun MusicTab(onAlbum: (Album) -> Unit, onPlay: (Item, List<Item>) -> Unit, onTab
                     },
                     onOpen = { onAlbum(album) },
                 )
-            }, "albums") {
-                Pill("Albums", true) {}; Pill("Live radio") { part = "Live radio" }; Pill("Playlists") { onTab("Playlists") }
-            }
-        } else {
-            Row(Modifier.padding(horizontal = 48.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) { Pill("Albums") { part = "Albums" }; Pill("Live radio", true) {} }
-            RadioGrid { onPlay(it, emptyList()) }
+            }, "albums")
         }
     }
 }
 
+/** Live radio: an M3U live source whose group starts with "Radio". */
 @Composable
-private fun RadioGrid(onPlay: (Item) -> Unit) = Load("radio", { Api.liveGuide(radio = "only").sortedBy { it.number } }) { list ->
-    Grid(list.map { c -> Cell("r${c.id}", c.name, c.group, c.logo, square = true) { onPlay(c.asItem()) } }, "No radio stations. Add an M3U live source with group-title \"Radio ...\".")
+fun RadioTab(onPlay: (Item) -> Unit) = Load("radio", { Api.liveGuide(radio = "only").sortedBy { it.number } }) { list ->
+    Grid(list.map { c -> Cell("r${c.id}", c.name, c.group, c.logo, square = true) { onPlay(c.asItem(radio = true)) } }, "No radio stations. Add an M3U live source with group-title \"Radio ...\".")
+}
+
+/** Music videos and home videos (libraries with those categories): OK plays the video. */
+@Composable
+fun SideVideosTab(kind: String, onPlay: (Item) -> Unit) = Load("videos-$kind", { Api.sideVideos(kind) }) { list ->
+    Grid(itemCells(list, onPlay), if (kind == "music") "No music videos yet. Add a library with the Music videos category in the web app." else "No home videos yet. Add a library with the Home videos category in the web app.", "videos-$kind")
 }
 
 /** One album: tracks in order; OK plays that track. */

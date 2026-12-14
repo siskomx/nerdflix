@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
@@ -60,7 +59,7 @@ internal fun WebCatalogue(owner: Api.PlaybackOwner, open: (WebCard) -> Unit) = L
     }
     Column(Modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            BasicTextField(query, { query = it.take(120) }, Modifier.weight(1f), singleLine = true,
+            TvTextField(query, { query = it.take(120) }, Modifier.weight(1f), singleLine = true,
                 textStyle = TextStyle(color = Color.White), decorationBox = { inner ->
                     if (query.isEmpty()) Text("Search web video")
                     inner()

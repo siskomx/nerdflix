@@ -47,10 +47,26 @@ import java.net.URL
 @Serializable data class LiveChannel(val id: Int, val number: Int, val label: String = "", val name: String, val logo: String? = null, val group: String? = null, val slots: List<Slot> = emptyList(), val country: String? = null,
     val lang: String? = null, val publicUrl: String? = null, val available: Int = 1)
 @Serializable data class NowPlaying(val title: String? = null)
-/** A live channel as a playable Item (negative id = channel id). Radio channels (group "Radio...") carry their logo in `art` and "radio" in `overview`. */
-fun LiveChannel.asItem() = Item(id = -id, type = "live", title = name, art = logo, overview = if (group?.startsWith("Radio", true) == true) "radio" else null)
+/** A live channel as a playable Item (negative id = channel id). The lineup supplies whether it is radio. */
+fun LiveChannel.asItem(radio: Boolean = false) = Item(id = -id, type = "live", title = name, art = logo, overview = if (radio) "radio" else null)
+@Serializable data class MovieFacets(val genres: List<String> = emptyList(), val decades: List<Int> = emptyList())
 @Serializable data class LiveGuide(val channels: List<LiveChannel> = emptyList(),
-    val countries: List<String> = emptyList(), val langs: List<String> = emptyList(), val recent: List<Int> = emptyList())
+    val countries: List<String> = emptyList(), val langs: List<String> = emptyList(), val recent: List<Int> = emptyList(),
+    val total: Int? = null, val groups: List<String> = emptyList(),
+    @kotlinx.serialization.Transient val complete: Boolean = true)
+
+private const val livePageSize = 300
+
+internal data class LivePages(val channels: List<LiveChannel> = emptyList(), val nextOffset: Int? = 0) {
+    fun append(page: LiveGuide): LivePages {
+        val offset = nextOffset ?: return this
+        val merged = (channels + page.channels).distinctBy { it.id }
+        val next = offset + page.channels.size
+        val more = page.channels.isNotEmpty() && if (page.total != null) next < page.total
+            else page.channels.size >= livePageSize && merged.size > channels.size
+        return LivePages(merged, next.takeIf { more })
+    }
+}
 @Serializable data class Found(val items: List<Item> = emptyList(), val shows: List<Show> = emptyList())
 @Serializable data class Me(
     val profileName: String = "Profile",
@@ -59,6 +75,9 @@ fun LiveChannel.asItem() = Item(id = -id, type = "live", title = name, art = log
     val kind: String? = null,
     val profileKids: Boolean? = null,
 )
+// ponytail: HomeMedia's /api/me has no profileKids. Its profile 1 cannot be restricted; other profiles
+// stay read-only until the server says whether they are for kids.
+internal fun Me.withKnownKids() = if (profileKids == null && profile == 1) copy(profileKids = false) else this
 @Serializable data class Account(val name: String, val token: String)
 @Serializable data class Pairing(val code: String, val pollSecret: String)
 @Serializable data class Poll(val status: String, val token: String? = null)
@@ -323,9 +342,18 @@ object Api {
     internal suspend fun dismissContinue(owner: PlaybackOwner, extra: ContinueExtra) {
         playbackCall(owner, "DELETE", "/api/continue/" + extra.key)
     }
-    suspend fun movies(): List<Item> {
+    /** [query] is the extra filter part, e.g. "&genre=Drama&sort=newest". */
+    suspend fun movies(query: String = "&sort=az"): List<Item> {
         val owner = mediaOwner("movies", "")
-        return json.decodeFromString<ItemList>(browse(owner, "/api/movies?sort=az")).items.map(owner::item)
+        return json.decodeFromString<ItemList>(browse(owner, "/api/movies?" + query.removePrefix("&"))).items.map(owner::item)
+    }
+    internal suspend fun movieFacets() = json.decodeFromString<MovieFacets>(browse(mediaOwner("movies", ""), "/api/movies/facets"))
+    /** Music videos ("music") or home videos ("home"). */
+    suspend fun sideVideos(kind: String) = items("/api/videos/$kind")
+    internal suspend fun inWatchlist(owner: PlaybackOwner, id: Int) =
+        json.decodeFromString<List<Item>>(playbackCall(owner, "GET", "/api/watchlist")).any { it.id == id }
+    internal suspend fun setWatchlist(owner: PlaybackOwner, id: Int, on: Boolean) {
+        playbackCall(owner, if (on) "PUT" else "DELETE", "/api/watchlist/$id")
     }
     suspend fun items(path: String): List<Item> {
         val owner = mediaOwner("library", "")
@@ -341,14 +369,32 @@ object Api {
     private fun atQ(at: Long?) = at?.let { "&at=$it" } ?: ""
     internal suspend fun libraryGuide(at: Long?, owner: PlaybackOwner) =
         json.decodeFromString<List<LibChannel>>(mediaCall(owner, "GET", "/api/tv/guide?hours=3" + atQ(at)))
-    internal suspend fun liveGuide(at: Long? = null, radio: String = "no", owner: PlaybackOwner? = null): List<LiveChannel> {
+    internal suspend fun liveGuide(at: Long? = null, radio: String = "no", owner: PlaybackOwner? = null): List<LiveChannel> =
+        liveNavigation(at, radio, owner).channels
+
+    internal suspend fun liveNavigation(at: Long? = null, radio: String = "no", owner: PlaybackOwner? = null,
+        onFirstPage: (LiveGuide) -> Unit = {}): LiveGuide {
         val session = owner ?: playbackOwner()
-        return try {
-            liveLineup(at, radio, session).channels
+        val guideTime = at ?: System.currentTimeMillis()
+        val initial = try {
+            liveLineup(guideTime, radio, session, guideFirst = false)
         } catch (error: java.io.IOException) {
             if (!offlineLiveFailure(error)) throw error
-            offlineLineup(session, radio)?.channels ?: throw error
+            return offlineLineup(session, radio) ?: throw error
         }
+        var pages = LivePages().append(initial)
+        val order = compareBy<LiveChannel>({ it.number }, { it.id })
+        onFirstPage(initial.copy(channels = pages.channels.sortedWith(order)))
+        while (true) {
+            val offset = pages.nextOffset ?: break
+            try {
+                pages = pages.append(liveLineup(guideTime, radio, session, offset = offset, guideFirst = false))
+            } catch (error: java.io.IOException) {
+                if (!offlineLiveFailure(error)) throw error
+                break
+            }
+        }
+        return initial.copy(channels = pages.channels.sortedWith(order), complete = pages.nextOffset == null)
     }
 
     private fun ownsOfflineLineup(owner: PlaybackOwner): Boolean {
@@ -373,20 +419,23 @@ object Api {
     }
 
     internal suspend fun liveLineup(at: Long? = null, radio: String = "no", owner: PlaybackOwner? = null,
-        language: String = "", country: String = ""): LiveGuide {
+        language: String = "", country: String = "", offset: Int = 0, group: String = "", ids: List<Int> = emptyList(),
+        guideFirst: Boolean = true): LiveGuide {
         val extra = (if (language.isNotEmpty()) "&lang=" + enc(language) else "") +
-            (if (country.isNotEmpty()) "&country=" + enc(country) else "")
+            (if (country.isNotEmpty()) "&country=" + enc(country) else "") +
+            (if (group.isNotEmpty()) "&group=" + enc(group) else "") +
+            (if (ids.isNotEmpty()) "&ids=" + enc(ids.joinToString(",")) else "")
         val session = owner ?: playbackOwner()
         val guide = try {
             json.decodeFromString<LiveGuide>(
-                mediaCall(session, "GET", "/api/live/guide?hours=3&limit=300&radio=$radio" + atQ(at) + extra)
+                mediaCall(session, "GET", "/api/live/guide?hours=3&limit=$livePageSize&offset=$offset&radio=$radio" + (if (radio == "no" && guideFirst) "&guide=first" else "") + atQ(at) + extra)
             )
         } catch (error: Exception) {
             invalidateOfflineLineup(session, error)
             throw error
         }
         val context = appCtx
-        if (context != null && ownsOfflineLineup(session)) {
+        if (offset == 0 && ids.isEmpty() && group.isEmpty() && context != null && ownsOfflineLineup(session)) {
             if (guide.channels.none { it.publicUrl != null }) {
                 OfflineLiveChannels.save(context, session, radio, language, country, guide)
             } else {
@@ -399,7 +448,7 @@ object Api {
                     null
                 }
                 if (viewer != null && viewer["locked"]?.jsonPrimitive?.booleanOrNull == false &&
-                    viewer["profileKids"]?.jsonPrimitive?.booleanOrNull == false && ownsOfflineLineup(session)) {
+                    json.decodeFromJsonElement<Me>(viewer).withKnownKids().profileKids == false && ownsOfflineLineup(session)) {
                     OfflineLiveChannels.save(context, session, radio, language, country, guide)
                 } else if (viewer != null) {
                     OfflineLiveChannels.clear(context, session)
@@ -439,7 +488,8 @@ object Api {
     internal suspend fun saveLook(owner: PlaybackOwner, field: String, value: JsonPrimitive): TvLook =
         json.decodeFromString(mediaCall(owner, "PUT", "/api/profile/look", buildJsonObject { put(field, value) }.toString()))
 
-    internal suspend fun profileViewer(owner: PlaybackOwner): Me = json.decodeFromString(mediaCall(owner, "GET", "/api/me"))
+    internal suspend fun profileViewer(owner: PlaybackOwner): Me =
+        json.decodeFromString<Me>(mediaCall(owner, "GET", "/api/me")).withKnownKids()
 
     internal suspend fun saveAvatar(owner: PlaybackOwner, profile: Int, avatar: String) =
         mediaCall(owner, "PUT", "/api/profiles/$profile", buildJsonObject { put("avatar", avatar) }.toString())

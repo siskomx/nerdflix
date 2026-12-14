@@ -46,6 +46,7 @@ pub(crate) fn app_state(work: &TempDir) -> http::Shared {
         webdav: Default::default(),
         tv_open: Default::default(),
         vpn: Default::default(),
+        live_health: Default::default(),
         capabilities: crate::HostCapabilities::standalone(),
         public_url: None,
         port: 8080,
@@ -540,6 +541,9 @@ async fn live_refresh_revisits_only_stale_enabled_sources_after_an_hour() {
                 let observed = observed.clone();
                 let stream_url = stream_url.clone();
                 async move {
+                    if source == "stream.ts" {
+                        return (StatusCode::OK, "fixture stream".to_owned());
+                    }
                     let failing = source == "unavailable";
                     observed.lock().unwrap().push(source);
                     if failing {

@@ -8,7 +8,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -446,19 +445,13 @@ private fun BookmarkEditor(
 @Composable
 private fun BookmarkField(label: String, value: String, keyboardType: KeyboardType, onChange: (String) -> Unit) {
     var focused by remember { mutableStateOf(false) }
-    val keyboard = LocalSoftwareKeyboardController.current
     val shape = RoundedCornerShape(8.dp)
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         TvSettingsDescription(label)
-        BasicTextField(
+        TvTextField(
             value, onChange,
             Modifier.fillMaxWidth()
                 .onFocusChanged { focused = it.isFocused }
-                .onPreviewKeyEvent { event ->
-                    val activate = event.key == Key.DirectionCenter || event.key == Key.Enter
-                    if (activate && event.type == KeyEventType.KeyUp) keyboard?.show()
-                    activate
-                }
                 .background(TvInk.copy(alpha = 0.06f), shape)
                 .border(2.dp, if (focused) TvRing else TvInk.copy(alpha = 0.15f), shape)
                 .padding(12.dp),

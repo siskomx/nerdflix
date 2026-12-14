@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -241,7 +240,7 @@ internal fun CombinedLibrary(
 
     Column(Modifier.fillMaxSize().padding(38.dp), Arrangement.spacedBy(12.dp)) {
         Text("All libraries")
-        BasicTextField(state.search, { state.search = it.take(200) }, singleLine = true, textStyle = TextStyle(color = Color.White))
+        TvTextField(state.search, { state.search = it.take(200) }, singleLine = true, textStyle = TextStyle(color = Color.White))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Pill("Search libraries") { state.changeMode(libraryQuery(state.search), false) }
             Pill("Watchlist", selected = showWatchlist) { state.changeMode(state.query, !showWatchlist) }

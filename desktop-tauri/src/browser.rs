@@ -1,26 +1,87 @@
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
 };
 
+use nerdflix_library_core::browser_filter::{BROWSER_FILTER, HOST_LIST_URL, MAX_HOST_LIST_BYTES};
 use tauri::{
     AppHandle, Manager, WebviewUrl,
     webview::{DownloadEvent, NewWindowResponse, PermissionKind, PermissionResponse},
 };
+use tokio::io::AsyncReadExt;
 
 const LABEL: &str = "isolated-browser";
+const HOST_LIST_AGE: Duration = Duration::from_secs(7 * 86_400);
 
 #[derive(Default)]
 pub struct Browser {
     open: tokio::sync::Mutex<()>,
+    hosts: tokio::sync::OnceCell<()>,
     shield: Arc<AtomicBool>,
 }
 
 fn allowed(url: &str, page: Option<&str>, redirect: bool, shield: bool) -> bool {
-    let input = serde_json::json!({"version":1,"generation":1,"op":"browser_navigation","url":url,"page":page,"redirect":redirect,"shield":shield});
-    let decision = nerdflix_library_core::dispatch_json(&input.to_string());
-    serde_json::from_str::<serde_json::Value>(&decision)
-        .is_ok_and(|response| response["result"]["allowed"] == true)
+    BROWSER_FILTER
+        .navigation(url, page, shield, redirect)
+        .is_ok()
+}
+
+async fn load_hosts(connection: &super::Connection) {
+    let path = connection.web_data.join("adhosts.txt");
+    if let Ok(file) = tokio::fs::File::open(&path).await {
+        let fresh = file
+            .metadata()
+            .await
+            .ok()
+            .and_then(|file| file.modified().ok())
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age < HOST_LIST_AGE);
+        let mut text = String::new();
+        if file
+            .take(MAX_HOST_LIST_BYTES as u64 + 1)
+            .read_to_string(&mut text)
+            .await
+            .is_ok()
+            && BROWSER_FILTER.replace_hosts(&text) > 0
+            && fresh
+        {
+            return;
+        }
+    }
+    let client = connection.client.clone();
+    tauri::async_runtime::spawn(async move { refresh_hosts(client, path).await });
+}
+
+async fn refresh_hosts(client: reqwest::Client, path: PathBuf) {
+    let downloaded = async {
+        let mut response = client
+            .get(HOST_LIST_URL)
+            .timeout(Duration::from_secs(7))
+            .send()
+            .await?
+            .error_for_status()?;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            if bytes.len() + chunk.len() > MAX_HOST_LIST_BYTES {
+                return Ok::<_, reqwest::Error>(None);
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(String::from_utf8(bytes).ok())
+    }
+    .await;
+    if let Ok(Some(text)) = downloaded
+        && BROWSER_FILTER.replace_hosts(&text) > 0
+    {
+        let temporary = path.with_extension("new");
+        if tokio::fs::write(&temporary, &text).await.is_ok() {
+            let _ = tokio::fs::rename(temporary, path).await;
+        }
+    }
 }
 
 pub fn open(app: &AppHandle, raw: &str) {
@@ -31,6 +92,10 @@ pub fn open(app: &AppHandle, raw: &str) {
     tauri::async_runtime::spawn(async move {
         let browser = app.state::<Browser>();
         let _guard = browser.open.lock().await;
+        browser
+            .hosts
+            .get_or_init(|| async { load_hosts(&app.state::<super::Connection>()).await })
+            .await;
         if let Err(error) = open_window(&app, url, browser.shield.clone()) {
             eprintln!("Could not open the isolated browser: {error}");
         }
@@ -168,9 +233,14 @@ fn attach_webview2_policy(
     landing: tauri::Url,
     shield: Arc<AtomicBool>,
 ) -> tauri::Result<()> {
-    use std::cell::RefCell;
+    use std::{cell::RefCell, rc::Rc};
     use webview2_com::{
-        Microsoft::Web::WebView2::Win32::{COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, ICoreWebView2_2},
+        LaunchingExternalUriSchemeEventHandler,
+        Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+            COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL, ICoreWebView2_2, ICoreWebView2_18,
+            ICoreWebView2_22,
+        },
         NavigationStartingEventHandler, WebResourceRequestedEventHandler, take_pwstr,
     };
     use windows::{
@@ -183,7 +253,8 @@ fn attach_webview2_policy(
         let register = || unsafe {
             let webview = view.controller().CoreWebView2()?;
             let environment = webview.cast::<ICoreWebView2_2>()?.Environment()?;
-            let previous = RefCell::new(None::<String>);
+            let previous = Rc::new(RefCell::new(None::<String>));
+            let last_request = previous.clone();
             let navigation_shield = shield.clone();
             let navigation = NavigationStartingEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else { return Ok(()) };
@@ -192,26 +263,34 @@ fn attach_webview2_policy(
                 args.IsRedirected(&mut redirected)?;
                 args.Uri(&mut address)?;
                 let address = take_pwstr(address);
-                if address != "about:blank"
-                    && !allowed(
-                        &address,
-                        previous.borrow().as_deref(),
-                        redirected.as_bool(),
-                        navigation_shield.load(Ordering::Relaxed),
-                    )
-                {
-                    args.SetCancel(true)?;
+                if address == "about:blank" {
+                    return Ok(());
+                }
+                if allowed(
+                    &address,
+                    last_request.borrow().as_deref(),
+                    redirected.as_bool(),
+                    navigation_shield.load(Ordering::Relaxed),
+                ) {
+                    last_request.replace(Some(address));
                 } else {
-                    previous.replace(Some(address));
+                    args.SetCancel(true)?;
                 }
                 Ok(())
             }));
             let resources = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else { return Ok(()) };
+                if !shield.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
                 let mut address = PWSTR::null();
+                let mut context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
                 args.Request()?.Uri(&mut address)?;
                 let address = take_pwstr(address);
-                if shield.load(Ordering::Relaxed) && !allowed(&address, None, false, true) {
+                args.ResourceContext(&mut context)?;
+                let main_frame = context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT
+                    && previous.borrow().as_deref() == Some(address.as_str());
+                if BROWSER_FILTER.resource(&address, main_frame) {
                     let response = environment.CreateWebResourceResponse(
                         None::<&IStream>,
                         403,
@@ -223,10 +302,28 @@ fn attach_webview2_policy(
                 Ok(())
             }));
             webview.add_NavigationStarting(&navigation, &mut 0)?;
-            webview.AddWebResourceRequestedFilter(
-                w!("http*://*"),
-                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-            )?;
+            if let Ok(runtime) = webview.cast::<ICoreWebView2_18>() {
+                let external =
+                    LaunchingExternalUriSchemeEventHandler::create(Box::new(|_, args| {
+                        if let Some(args) = args {
+                            args.SetCancel(true)?;
+                        }
+                        Ok(())
+                    }));
+                runtime.add_LaunchingExternalUriScheme(&external, &mut 0)?;
+            }
+            if let Ok(runtime) = webview.cast::<ICoreWebView2_22>() {
+                runtime.AddWebResourceRequestedFilterWithRequestSourceKinds(
+                    w!("http*://*"),
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+                )?;
+            } else {
+                webview.AddWebResourceRequestedFilter(
+                    w!("http*://*"),
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                )?;
+            }
             webview.add_WebResourceRequested(&resources, &mut 0)?;
             let address = webview2_com::CoTaskMemPWSTR::from(landing.as_str());
             webview.Navigate(*address.as_ref().as_pcwstr())

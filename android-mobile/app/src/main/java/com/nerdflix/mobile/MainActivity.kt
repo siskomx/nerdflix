@@ -49,7 +49,12 @@ import com.nerdflix.host.ServerRegistry
 import com.nerdflix.host.SourceConnection
 import com.nerdflix.host.DeviceLibraryActivity
 import com.nerdflix.host.browserAddress
+import com.nerdflix.host.AdHosts
+import com.nerdflix.host.browserResourceBlocked
+import com.nerdflix.host.browserScripts
 import com.nerdflix.host.browserShield
+import com.nerdflix.host.hideAdBoxes
+import com.nerdflix.host.saveBrowserScripts
 import com.nerdflix.host.saveBrowserShield
 import com.nerdflix.host.configureExternalBrowser
 import com.nerdflix.host.protectedPlayback
@@ -815,13 +820,26 @@ class MainActivity : ComponentActivity() {
     private fun openBrowser(initial: String? = null) {
         if (browser != null) return
         val root = rootView ?: return
+        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) { AdHosts.load(filesDir) }
         val bw = WebView(this).apply {
             configureExternalBrowser(this, this@MainActivity)
             settings.javaScriptEnabled = true; settings.domStorageEnabled = true; settings.mediaPlaybackRequiresUserGesture = false
             webViewClient = object : WebViewClient() {
+                @Volatile var shield = true // read on the network thread
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     if (!request.isForMainFrame) return false
                     return browserAddress(request.url.toString(), view.url, browserShield(this@MainActivity, view.url), request.isRedirect) == null
+                }
+                override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+                    shield = browserShield(this@MainActivity, url)
+                    view.settings.javaScriptEnabled = browserScripts(this@MainActivity, url)
+                }
+                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): android.webkit.WebResourceResponse? =
+                    if (shield && browserResourceBlocked(request.url.toString(), request.isForMainFrame))
+                        android.webkit.WebResourceResponse("text/plain", "utf-8", java.io.ByteArrayInputStream(ByteArray(0)))
+                    else null
+                override fun onPageFinished(view: WebView, url: String?) {
+                    if (shield && browserScripts(this@MainActivity, url)) hideAdBoxes(view)
                 }
             }
             val playerChrome = web?.webChromeClient
@@ -860,10 +878,13 @@ class MainActivity : ComponentActivity() {
             text = "Site settings"
             setOnClickListener {
                 val host = bw.url?.let { Uri.parse(it).host } ?: return@setOnClickListener
+                val on = booleanArrayOf(browserShield(this@MainActivity, bw.url), browserScripts(this@MainActivity, bw.url))
                 AlertDialog.Builder(this@MainActivity).setTitle(host)
-                    .setSingleChoiceItems(arrayOf("Block ad redirects", "Allow redirects"), if (browserShield(this@MainActivity, bw.url)) 0 else 1) { dialog, choice ->
-                        saveBrowserShield(this@MainActivity, bw.url, choice == 0)
-                        dialog.dismiss()
+                    .setMultiChoiceItems(arrayOf("Block ads and ad redirects", "JavaScript"), on) { _, choice, checked -> on[choice] = checked }
+                    .setPositiveButton("Apply") { _, _ ->
+                        saveBrowserShield(this@MainActivity, bw.url, on[0])
+                        saveBrowserScripts(this@MainActivity, bw.url, on[1])
+                        bw.reload()
                     }.setNegativeButton("Cancel", null).show()
             }
         }

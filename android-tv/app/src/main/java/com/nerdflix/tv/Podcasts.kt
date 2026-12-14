@@ -4,7 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -47,7 +46,7 @@ fun PodcastsTab(onOpen: (Int) -> Unit) {
     Load("podcasts", { Api.podcasts() }) { list ->
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 48.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item {
-                BasicTextField(q, { q = it }, Modifier.fillMaxWidth().background(Color(0xFF222222)).padding(14.dp),
+                TvTextField(q, { q = it }, Modifier.fillMaxWidth().background(Color(0xFF222222)).padding(14.dp),
                     textStyle = TextStyle(color = Color.White, fontSize = 20.sp), cursorBrush = SolidColor(Color.White), singleLine = true,
                     decorationBox = { inner -> if (q.isEmpty()) Text("Search LibriVox audiobooks (public domain)…", color = DIM, fontSize = 20.sp); inner() })
                 if (msg.isNotEmpty()) Text(msg, color = TvMuted, modifier = Modifier.padding(top = 8.dp))

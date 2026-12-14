@@ -1,5 +1,6 @@
 package com.nerdflix.tv
 
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.ui.draw.clip
@@ -89,6 +90,9 @@ fun CastCrew(m: Meta?, onPerson: (Person) -> Unit) {
 @Composable
 fun MovieScreen(item: Item, onPlay: (Item) -> Unit, onPerson: (Person) -> Unit, onMovie: (Item) -> Unit = {}) {
     val owner = remember(item) { Api.playbackOwner(item) }
+    val scope = rememberCoroutineScope()
+    var listed by remember(owner) { mutableStateOf<Boolean?>(null) } // null until the server says
+    LaunchedEffect(owner) { listed = runCatching { Api.inWatchlist(owner, item.id) }.getOrNull() }
     var d by remember(owner) { mutableStateOf<MovieDetail?>(null) }
     LaunchedEffect(owner) {
         d = runCatching { Api.movie(item.id, owner.takeIf { item.source != null }) }.getOrNull()
@@ -107,7 +111,13 @@ fun MovieScreen(item: Item, onPlay: (Item) -> Unit, onPerson: (Person) -> Unit, 
             if (facts.isNotEmpty()) Text(facts.joinToString("  ·  "), fontSize = 13.sp, color = TvMuted)
             val ov = d?.overview ?: item.overview
             if (!ov.isNullOrBlank()) Text(ov, fontSize = 14.sp, maxLines = 5, color = TvMuted, modifier = Modifier.padding(top = 8.dp))
-            Button(onClick = { onPlay(item) }, modifier = Modifier.padding(top = 12.dp)) { Text(if (item.progress?.resumable == true) "Resume" else "Play") }
+            Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Button(onClick = { onPlay(item) }) { Text(if (item.progress?.resumable == true) "Resume" else "Play") }
+                listed?.let { on -> Button(onClick = {
+                    listed = !on
+                    scope.launch { runCatching { Api.setWatchlist(owner, item.id, !on) }.onFailure { listed = on } }
+                }) { Text(if (on) "✓ In watchlist" else "+ Watchlist") } }
+            }
         }
         item { CastCrew(d?.meta, onPerson) }
         d?.similar?.takeIf { it.isNotEmpty() }?.let { sim -> item {

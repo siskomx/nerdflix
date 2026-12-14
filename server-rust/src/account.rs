@@ -232,6 +232,16 @@ async fn update_device(
 ) -> ApiResult {
     admin_only(principal)?;
     let body = body.map_or(Value::Null, |Json(value)| value);
+    if let Some(name) = body["name"].as_str() {
+        let name: String = name.trim().chars().take(60).collect();
+        if name.is_empty() {
+            return Err(ApiError::bad("name is required"));
+        }
+        return with_db(state, move |db, _| {
+            changed(db.execute("UPDATE devices SET name = ? WHERE id = ?", params![name, id])?)
+        })
+        .await;
+    }
     let fallback = body["admin"]
         .as_bool()
         .map(|value| json!(if value { "admin" } else { "device" }));

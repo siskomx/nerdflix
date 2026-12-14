@@ -65,7 +65,7 @@ class LivePlaybackTest {
                 assertEquals("off", off.sid)
                 assertTrue(off.subTracks.isEmpty())
             }
-            val bodies = listOf("{}", """{"replace":"initial","sub":2}""", """{"replace":"with-subtitles"}""")
+            val bodies = listOf("""{"transport":"mpegts"}""", """{"transport":"mpegts","replace":"initial","sub":2}""", """{"transport":"mpegts","replace":"with-subtitles"}""")
             val expected = bodies.map {
                 Triple("POST /api/live/channels/7/playback HTTP/1.1", "Bearer fixture-tv-token", Json.decodeFromString<JsonObject>(it))
             }

@@ -22,7 +22,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
 import com.nerdflix.host.browserAddress
+import com.nerdflix.host.AdHosts
+import com.nerdflix.host.browserResourceBlocked
+import com.nerdflix.host.browserScripts
 import com.nerdflix.host.browserShield
+import com.nerdflix.host.hideAdBoxes
+import com.nerdflix.host.saveBrowserScripts
 import com.nerdflix.host.saveBrowserShield
 import com.nerdflix.host.configureExternalBrowser
 import com.nerdflix.host.protectedPlayback
@@ -36,7 +41,6 @@ import androidx.compose.ui.unit.IntSize
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.*
@@ -66,17 +70,8 @@ fun toUrl(s: String): String { val t = s.trim(); return when {
     t.contains(' ') || !t.contains('.') -> "https://www.google.com/search?q=" + java.net.URLEncoder.encode(t, "UTF-8")
     else -> "https://$t" } }
 
-/** Ad/tracker host blocklist (Peter Lowe's list, fetched at runtime and cached a week; nothing bundled). Blocks a host and its subdomains. */
+/** DNS-based blocking on top of [AdHosts], for this browser only. */
 private object Ads { // ponytail: DoH answer cache never expires within a session; fine for a blocklist
-    @Volatile var hosts: Set<String> = emptySet()
-    suspend fun load(dir: java.io.File) = withContext(Dispatchers.IO) {
-        if (hosts.isNotEmpty()) return@withContext
-        val f = java.io.File(dir, "adhosts.txt")
-        if (!f.exists() || System.currentTimeMillis() - f.lastModified() > 7 * 86_400_000L) runCatching {
-            f.writeText(java.net.URL("https://pgl.yoyo.org/adservers/serverlist.php?hostformat=nohtml&showintro=0&mimetype=plaintext").readText())
-        }
-        if (f.exists()) hosts = f.readLines().map { it.trim().lowercase() }.filter { it.isNotEmpty() && !it.startsWith("#") }.toHashSet()
-    }
     /** DoH endpoint from the server's setting ("" = off). Per-app: only this browser asks, the TV's own DNS is untouched. */
     @Volatile var doh = ""
     private val seen = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
@@ -93,8 +88,6 @@ private object Ads { // ponytail: DoH answer cache never expires within a sessio
             rcode == 3 || (an > 0 && r.size >= 4 && r.takeLast(4).all { it.toInt() == 0 })
         }.getOrDefault(false) }
     }
-    fun blocked(host: String?): Boolean { var h = host?.lowercase() ?: return false; val set = hosts
-        while (true) { if (h in set) return true; val i = h.indexOf('.'); if (i < 0 || h.indexOf('.', i + 1) < 0) return false; h = h.substring(i + 1) } }
 }
 
 /** Largest visible <video> on the page: count (to show the button), stretch it over the viewport (works without a user gesture, unlike requestFullscreen), put it back. */
@@ -165,6 +158,7 @@ internal fun BrowserTab(
     var canFwd by remember { mutableStateOf(false) }
     var cursor by remember { mutableStateOf(true) } // D-pad drives a pointer (Menu switches to walking links); pushing up past the page top hands focus to the toolbar
     var ads by remember { mutableStateOf(true) }
+    var scripts by remember { mutableStateOf(true) }
     var pos by remember { mutableStateOf(Offset(400f, 300f)) }
     var box by remember { mutableStateOf(IntSize(1, 1)) }
     var zoomPct by remember { mutableIntStateOf(100) } // page zoom, tracked from the WebView's own scale changes
@@ -206,7 +200,7 @@ internal fun BrowserTab(
     fun saveMarks(updated: List<TvBookmark>) {
         browserScope.launch { bookmarks.replace(updated) }
     }
-    LaunchedEffect(Unit) { Ads.load(ctx.filesDir); Ads.doh = runCatching { Api.dns() }.getOrDefault("").let { if (Regex("[0-9a-f]{6}").matches(it)) "https://dns.nextdns.io/$it" else it } }
+    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { AdHosts.load(ctx.filesDir) }; Ads.doh = runCatching { Api.dns() }.getOrDefault("").let { if (Regex("[0-9a-f]{6}").matches(it)) "https://dns.nextdns.io/$it" else it } }
     BackHandler(enabled = canBack && !cursor) { web?.goBack() }
     BackHandler(enabled = panel || vidPanel) { closePanel() }
     LaunchedEffect(web) { while (true) { delay(2000); web?.evaluateJavascript(VIDEO_COUNT_JS) { videos = it?.trim('"')?.toIntOrNull() ?: 0 } } }
@@ -232,10 +226,10 @@ internal fun BrowserTab(
             Button(onClick = { web?.goBack() }, enabled = canBack) { Text("◀") }
             Button(onClick = { web?.goForward() }, enabled = canFwd) { Text("▶") }
             Button(onClick = { web?.reload() }) { Text("⟳") }
-            BasicTextField(addr, { addr = it }, Modifier.weight(1f).background(Color(0xFF222222)).padding(12.dp), singleLine = true,
+            TvTextField(addr, { addr = it }, Modifier.weight(1f).background(Color(0xFF222222)).padding(12.dp), singleLine = true,
                 textStyle = TextStyle(color = Color.White, fontSize = 16.sp), cursorBrush = SolidColor(Color.White),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
-                keyboardActions = KeyboardActions(onGo = { web?.loadUrl(toUrl(addr)) }))
+                keyboardActions = KeyboardActions(onGo = { browserAddress(toUrl(addr))?.let { web?.loadUrl(it) } }))
             Button(onClick = { cursor = !cursor; if (cursor) web?.requestFocus() }) { Text(if (cursor) "◎ ●" else "◎") }
             if (found.isNotEmpty()) Button(onClick = { vidPanel = !vidPanel; panel = false }) { Text("▶ ${found.size}") }
             Button(onClick = { panel = !panel; vidPanel = false }) { Text(if (panel) "★ ●" else "★") }
@@ -244,6 +238,12 @@ internal fun BrowserTab(
                 (ctx as? android.app.Activity)?.let { saveBrowserShield(it, web?.url, ads) }
                 web?.reload()
             }) { Text(if (ads) "Hide ads ✓" else "Hide ads") }
+            Button(onClick = {
+                scripts = !scripts
+                (ctx as? android.app.Activity)?.let { saveBrowserScripts(it, web?.url, scripts) }
+                web?.settings?.javaScriptEnabled = scripts
+                web?.reload()
+            }) { Text(if (scripts) "No JS" else "No JS ✓") }
             Button(onClick = { zoom(1f / 1.15f) }) { Text("－") }
             Button(onClick = { zoom(1.15f) }) { Text("＋") }
             Button(onClick = { goFull() }) { Text(if (videos > 0) "⛶ ●" else "⛶") }
@@ -313,10 +313,15 @@ internal fun BrowserTab(
                 override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): WebResourceResponse? {
                     val u = r.url.toString()
                     if (MEDIA.containsMatchIn(u) && found.none { it.url == u }) found.add(SeenVideo(u, r.requestHeaders["Referer"] ?: lastUrl)) // the player iframe's own address is what the stream host expects as Referer
-                    val blk = ads && (Ads.blocked(r.url.host) || Ads.dnsBlocked(r.url.host))
+                    val blk = ads && (browserResourceBlocked(u, r.isForMainFrame) || Ads.dnsBlocked(r.url.host))
                     return if (blk) WebResourceResponse("text/plain", "utf-8", java.io.ByteArrayInputStream(ByteArray(0))) else null
                 }
-                override fun onPageFinished(v: WebView, url: String?) { if (zoomPct != 100) applyZoom(v) }
+                // JavaScript off is per site, and only counts if set before the document runs
+                override fun onPageStarted(v: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+                    scripts = (ctx as? android.app.Activity)?.let { browserScripts(it, url) } ?: true
+                    v.settings.javaScriptEnabled = scripts
+                }
+                override fun onPageFinished(v: WebView, url: String?) { if (zoomPct != 100) applyZoom(v); if (ads && scripts) hideAdBoxes(v) }
                 override fun doUpdateVisitedHistory(v: WebView, url: String, isReload: Boolean) { if (url != lastUrl) found.clear()
                     lastUrl = url; addr = url; canBack = v.canGoBack(); canFwd = v.canGoForward()
                     ads = (ctx as? android.app.Activity)?.let { browserShield(it, url) } ?: true }
