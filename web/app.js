@@ -1,6 +1,11 @@
 // Views + router. Hash routes: #/ #/movies #/shows #/show/:key #/music #/album/:key #/title/:id #/search/:q #/watchlist #/settings
 import { featured, homeItems, homeRows } from "./home.js";
 import { allLibraries, approveLibrary } from "./library-links.js";
+import { browserBatch } from "./library-engine.js";
+import { browserPanel, languagesPanel, vpnPanel } from "./profile-tools.js";
+import { loadProfileLook, profileLook, updateProfileLook } from "./profile-state.js";
+import { webVideo, webSourcesPanel } from "./webvideo.js";
+import { deviceLibrary } from "./device-library.js";
 import { eqState, levelingOn, setEq, setLeveling } from "./audiofx.js";
 import { BANDS, PRESETS, simpleToBands } from "./eq.js";
 import { api, bus, captureSession, getToken, setToken, getProfile, setProfile, img, fmtDur, fmtBytes, fmtClock, epLabel, langName } from "./api.js";
@@ -55,7 +60,7 @@ const play = (item, opts) => player.start(item, opts);
 // Sub-sections of Music (keeps the top menu short).
 const subTabs = (list, on) => h("div", { class: "subtabs" }, list.map(([k, t]) => h("a", { href: "#/" + k, class: k === on ? "on" : "" }, t)));
 const musicTabs = (on) => subTabs([["music", "Albums"], ["radio", "Live radio"], ["musicvideos", "Music videos"], ["homevideos", "Home videos"], ["podcasts", "Podcasts"]], on);
-const videoTabs = (on) => subTabs([["movies", "Movies"], ["shows", "Shows"]], on);
+const videoTabs = (on) => subTabs([["movies", "Movies"], ["shows", "Shows"], ["web", "Web"]], on);
 const libraryTabs = (on) => subTabs([["photos", "Photos"], ["comics", "Comics"], ["games", "Games"]], on);
 async function sideVideos(kind, title, catType, emptyText) {
   const cat = sessionStorage.getItem("hmp_cat_" + catType) || "";
@@ -181,26 +186,51 @@ function watchlistBtn(item, session = captureSession()) {
 
 // Per-device display settings (localStorage; this device only).
 const DISPLAY_DEFAULT = { continue: true, recent: true, movies: true, shows: true, history: true, homeCovers: false, grouped: true, zoom: 100, thumbs: "m", autoskip: false, theme: "default", accent: "" };
-const display = () => { try { return { ...DISPLAY_DEFAULT, ...JSON.parse(localStorage.getItem("hmp_display") || "{}") }; } catch { return { ...DISPLAY_DEFAULT }; } };
-const saveDisplay = (d) => { try { localStorage.setItem("hmp_display", JSON.stringify(d)); } catch {} applyZoom(); };
+const localDisplay = () => { try { return { ...DISPLAY_DEFAULT, ...JSON.parse(localStorage.getItem("hmp_display") || "{}") }; } catch { return { ...DISPLAY_DEFAULT }; } };
+const display = () => ({ ...localDisplay(), ...profileLook() });
+const saveDisplay = (d) => {
+  const local = localDisplay();
+  const preferences = profileLook() ? { ...d, theme: local.theme, accent: local.accent, autoskip: local.autoskip } : d;
+  try { localStorage.setItem("hmp_display", JSON.stringify(preferences)); } catch {}
+  applyZoom();
+};
 function applyZoom() { const d = display(); document.body.style.zoom = d.zoom / 100; document.body.dataset.thumbs = d.thumbs; document.documentElement.dataset.theme = d.theme; document.documentElement.style.setProperty("--acc", /^#[0-9a-f]{6}$/i.test(d.accent) ? d.accent : ""); }
 applyZoom();
-function displayPanel() {
+window.addEventListener("nerdflix:profile-look", applyZoom);
+function displayPanel(session) {
   const d = display();
-  const check = (key, label) => h("label", { class: "chk" }, h("input", { type: "checkbox", checked: d[key], onchange: (e) => { d[key] = e.target.checked; saveDisplay(d); } }), label);
+  const check = (key, label) => h("label", { class: "chk" }, h("input", { type: "checkbox", checked: d[key], onchange: async (e) => {
+    const input = e.currentTarget;
+    const value = input.checked;
+    try {
+      if (key !== "autoskip" || !await updateProfileLook(session, { autoskip: value })) {
+        if (session.isCurrent()) { d[key] = value; saveDisplay(d); }
+      }
+    } catch (error) { input.checked = !value; toast(error.message); }
+  } }), label);
   const zoom = h("select", { "aria-label": "zoom", onchange: () => { d.zoom = +zoom.value; saveDisplay(d); } }, [80, 90, 100, 110, 125, 150].map((z) => h("option", { value: z }, z + "%")));
   zoom.value = d.zoom;
   const thumbs = h("select", { "aria-label": "Thumbnail size", onchange: () => { d.thumbs = thumbs.value; saveDisplay(d); } }, [["s", "Small"], ["m", "Medium"], ["l", "Large"], ["xl", "Extra large"]].map(([v, n]) => h("option", { value: v }, n)));
   thumbs.value = d.thumbs;
   const THEMES = [["default", "Nerdflix", "Charcoal with a red accent."], ["oled", "OLED", "Pure black. On an OLED screen the pixels are off."], ["light", "Light", "A light grey page, for a bright room."]];
   const SWATCHES = ["#d6343f", "#7c4dff", "#2f7df6", "#22b8cf", "#3bb54a", "#f59f00", "#f76707", "#e64980"];
-  const pick = (k, v) => { d[k] = v; saveDisplay(d); for (const b of document.querySelectorAll(".themes [data-v], .swatches [data-v]")) b.classList.toggle("on", b.dataset.v === (b.closest(".themes") ? d.theme : d.accent)); };
+  const pick = async (k, v) => {
+    try {
+      const supported = await updateProfileLook(session, { [k]: v });
+      if (!session.isCurrent()) return;
+      d[k] = v;
+      if (!supported) saveDisplay(d);
+      for (const b of document.querySelectorAll(".themes [data-v], .swatches [data-v]")) {
+        b.classList.toggle("on", b.dataset.v === (b.closest(".themes") ? d.theme : d.accent));
+      }
+    } catch (error) { toast(error.message); }
+  };
   const themes = h("div", { class: "themes" }, THEMES.map(([v, n, t]) => h("button", { class: "theme" + (d.theme === v ? " on" : ""), dataset: { v }, type: "button", onclick: () => pick("theme", v) }, h("span", { class: "tprev " + v }), h("strong", null, n), h("small", null, t))));
   const swatches = h("div", { class: "swatches" }, SWATCHES.map((c) => h("button", { class: "sw" + (d.accent === c ? " on" : ""), dataset: { v: c }, type: "button", style: { background: c }, "aria-label": "Accent " + c, onclick: () => pick("accent", c) })),
     h("input", { type: "color", "aria-label": "Custom accent", value: /^#[0-9a-f]{6}$/i.test(d.accent) ? d.accent : "#d6343f", onchange: (e) => pick("accent", e.target.value) }),
     h("button", { class: "btn pill", type: "button", onclick: () => pick("accent", "") }, "Reset"));
-  return h("section", { class: "panel" }, secHead("Display (this device)"),
-    h("div", { class: "setrow wrap" }, h("div", null, h("strong", null, "Theme"), h("p", { class: "note" }, "Pick how the app looks on this device.")), themes),
+  return h("section", { class: "panel" }, secHead("Appearance and display"),
+    h("div", { class: "setrow wrap" }, h("div", null, h("strong", null, "Theme"), h("p", { class: "note" }, "Choose an appearance for this profile.")), themes),
     h("div", { class: "setrow wrap" }, h("div", null, h("strong", null, "Accent colour"), h("p", { class: "note" }, "Buttons, highlights and the focus ring.")), swatches),
     h("div", { class: "setrow" }, h("div", null, h("strong", null, "TV cover carousel"), h("p", { class: "note" }, "Browse and play titles from Home. Swipe or use the arrow keys.")),
       h("div", { class: "actions" }, check("homeCovers", "On"))),
@@ -280,7 +310,23 @@ async function playAlbum(key) {
   } catch (error) { toast(error.message); }
 }
 
+const liveSnapshots = new WeakMap();
 const views = {
+  web(arg, session) {
+    const revision = routeRevision;
+    return webVideo(arg, session, play, videoTabs("web"), () => session.isCurrent() && revision === routeRevision);
+  },
+  browser(_arg, session) { return browserPanel(session); },
+  device() {
+    if (window.NerdflixDeviceLauncher?.open) {
+      return h("section", { class: "panel" }, h("h1", null, "On this device"),
+        btn("Open device folders", "primary", () => NerdflixDeviceLauncher.open()));
+    }
+    const root = h("div");
+    const close = deviceLibrary(root);
+    leave = () => close?.();
+    return root;
+  },
   libraries(_arg, session) { return allLibraries(session, cleanup => { leave = cleanup; }); },
   "link-library"(_arg, session) { return approveLibrary(session, cleanup => { leave = cleanup; }); },
   async home(_arg, session) {
@@ -364,7 +410,7 @@ const views = {
       bar.replaceChildren(
         single("genre", "Genre", facets.genres), single("decade", "Decade", facets.decades, (d) => d + "s"),
         single("minRating", "Min rating", [9, 8, 7, 6, 5], (r) => r + "+"), single("certification", "Rating", facets.certifications),
-        single("language", "Language", facets.languages, langName),
+        single("language", "Language", ["mine", ...facets.languages], code => code === "mine" ? "My languages" : langName(code)),
         dropdown(res, ["2160p", "1080p", "720p"].map((r) => ({ label: r, value: r, checked: f.resolution?.includes(r) })), { multi: true, onpick: (v, on) => { const s = new Set(f.resolution || []); on ? s.add(v) : s.delete(v); f.resolution = [...s]; reload(); } }),
         dropdown(h("button", { class: "btn pill" + (f.watched ? " on" : "") }, f.watched ? (f.watched === "watched" ? "Watched" : "Unwatched") : "Watch status"),
           [{ label: "All", value: "", checked: !f.watched }, { label: "Unwatched", value: "unwatched", checked: f.watched === "unwatched" }, { label: "Watched", value: "watched", checked: f.watched === "watched" }], { onpick: (v) => { f.watched = v || undefined; reload(); } }),
@@ -426,7 +472,9 @@ const views = {
 
   async more() {
     const links = [...document.querySelectorAll("nav a.sec:not(.navp)")];
-    return h("div", null, h("h1", null, "More"), h("div", { class: "morelist" }, links.map((a) => h("a", { href: a.getAttribute("href") }, a.textContent))));
+    return h("div", null, h("h1", null, "More"), h("div", { class: "morelist" }, links.map((a) => h("a", { href: a.getAttribute("href") }, a.textContent)),
+      h("a", { href: "#/browser" }, "Browser bookmarks"),
+      h("a", { href: "#/device" }, "On this device")));
   },
 
   async show(key) {
@@ -509,8 +557,10 @@ const views = {
     const { favourites: favs, save: saveFavs, importLegacy } = await guideFavourites(session, me);
     const guideAt = () => api(`/api/tv/guide?at=${at}&hours=${hours}`).catch(() => []);
     let lib = await guideAt();
-    let group = "", q = "", onlyFavs = false, rows = [], groups = [];
-    const liveQuery = () => { const p = new URLSearchParams({ at, hours, limit: 200, radio: "no" }); if (group) p.set("group", group); if (q) p.set("q", q); if (onlyFavs) p.set("ids", [...favs].filter((k) => k[0] === "l").map((k) => k.slice(1)).join(",") || "0"); return p; };
+    let group = "", q = "", country = "", language = "", onlyFavs = false, rows = [], groups = [];
+    let countries = [], languages = [], recent = [];
+    const recentRail = h("div", { class: "actions" });
+    const liveQuery = () => { const p = new URLSearchParams({ at, hours, limit: 200, radio: "no" }); if (group) p.set("group", group); if (q) p.set("q", q); if (country) p.set("country", country); if (language) p.set("lang", language); if (onlyFavs) p.set("ids", [...favs].filter((k) => k[0] === "l").map((k) => k.slice(1)).join(",") || "0"); return p; };
     const pct = (t) => Math.max(0, Math.min(100, ((t - at) / win) * 100));
     const clock = (t) => new Date(t).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
     const onNow = (b) => b.start <= Date.now() && Date.now() < b.end;
@@ -551,29 +601,54 @@ const views = {
             w > 7 || phone ? [h("strong", null, b.title), h("small", null, b.n > 1 ? `+${b.n - 1} more` : phone ? `${clock(b.start)}–${clock(b.end)}` : clock(b.start)), phone && onNow(b) ? h("i", { class: "tvprog", style: { width: Math.max(2, Math.min(100, ((Date.now() - b.start) / (b.end - b.start)) * 100)) + "%" } }) : null] : null);
         }) : h("button", { class: "tvnone", onclick: r.tune }, "No guide data. Watch live"), Date.now() >= at && Date.now() < at + win ? h("i", { class: "tvnow", style: { left: pct(Date.now()) + "%" } }) : null)));
       grid.replaceChildren(head, ...body);
-      const first = rows.find((r) => r.live && favs.has(r.key)) || rows.find((r) => r.live);
+      const live = rows.filter(r => r.live && r.available !== false);
+      const first = live.find(r => favs.has(r.key)) || live[0];
       const pick = first || rows[0];
       if (pick) show(pick, pick.slots.find(onNow));
-      if (first && !onair && !player.item) { onair = first.key; prev.live({ id: first.id, name: first.name }); }
+      const epoch = generation;
+      void browserBatch({ version: 1, generation: epoch, op: "live_selection", visible: live.map(r => r.key),
+        favourites: [...favs], recent: recent.map(id => "l" + id), current: onair }).catch(() => null).then(batch => {
+        if (!current() || generation !== epoch) return;
+        const result = batch?.generation === epoch ? batch.result : null;
+        const preview = live.find(r => r.key === result?.selected) || first;
+        if (preview && !onair && !player.item && !note.dataset.offline) {
+          onair = preview.key; prev.live({ id: preview.id, name: preview.name });
+        }
+        const list = (result?.recent || []).map(key => live.find(r => r.key === key)).filter(Boolean);
+        recentRail.replaceChildren(...(list.length ? [h("strong", null, "Recent"), ...list.map(r => btn(r.name, "", r.tune))] : []));
+      });
     };
     const load = async () => {
       if (!current()) return;
       const request = ++generation;
       let g = { channels: [], total: 0, groups }, err = "";
-      if (group !== "__lib") try { g = await api("/api/live/guide?" + liveQuery()); } catch (e) { err = e.message; } // 403 for kids profiles: library channels only
+      if (group !== "__lib") try {
+        g = await session.api("/api/live/guide?" + liveQuery());
+        liveSnapshots.set(session, g);
+      } catch (e) {
+        err = e.message;
+        const cached = liveSnapshots.get(session);
+        if (cached && !e.status) {
+          g = { ...cached, channels: cached.channels.filter(channel => channel.publicUrl) };
+        }
+      }
+      note.dataset.offline = err && g.channels.length ? "true" : "";
       if (!current() || request !== generation) return;
       if (g.groups.length) groups = g.groups;
+      countries = g.countries || countries; languages = g.langs || languages; recent = g.recent || recent;
       const mine = (!group || group === "__lib") ? lib.filter((r) => (!q || r.name.toLowerCase().includes(q.toLowerCase())) && (!onlyFavs || favs.has("t" + r.id))) : [];
       rows = [
-        ...g.channels.map((c) => ({ key: "l" + c.id, id: c.id, live: true, label: c.label, name: c.name, slots: c.slots.map((s) => ({ start: s.start, end: s.stop, n: 1, title: s.title, text: s.desc })), tune: stopThen(() => player.tuneLive({ id: c.id, number: c.number, name: c.name }, g.channels, session)) })),
+        ...g.channels.map((c) => ({ key: "l" + c.id, id: c.id, live: true, label: c.label, name: c.name, available: c.available !== 0, slots: c.slots.map((s) => ({ start: s.start, end: s.stop, n: 1, title: s.title, text: s.desc })), tune: stopThen(() => player.tuneLive(c, g.channels, session)) })),
         ...mine.map((r) => ({ key: "t" + r.id, label: String(r.number), name: r.name, slots: blocks(r.slots), tune: stopThen(() => player.tune(r.id, mine.map((x) => x.id), session)) })),
       ];
-      note.textContent = err && !err.includes("not allowed") ? err : g.total > g.channels.length ? `Showing ${g.channels.length} of ${g.total} live channels. Search or pick a group to narrow it.` : `${rows.length} channel${rows.length === 1 ? "" : "s"}`;
+      note.textContent = note.dataset.offline ? "Server offline. Showing available public streams." : err && !err.includes("not allowed") ? err : g.total > g.channels.length ? `Showing ${g.channels.length} of ${g.total} live channels. Search or pick a group to narrow it.` : `${rows.length} channel${rows.length === 1 ? "" : "s"}`;
       draw();
     };
     await load();
     const recordingsLink = () => canRecord ? h("a", { class: "btn", href: "#/recordings" }, "Recordings") : null;
-    if (!rows.length) return h("div", null, h("h1", null, "TV"), recordingsLink(), empty(isAdmin ? "No channels yet. Add an HDHomeRun, Xtream or M3U source under Settings, Live TV, or scan your library for channels made from your own files." : "No channels yet."));
+    if (!rows.length && !groups.length && !lib.length) return h("div", null, h("h1", null, "TV"), recordingsLink(), note,
+      btn("Retry", "", load), grid,
+      empty(isAdmin ? "Add an HDHomeRun, Xtream or M3U source under Settings, Live TV." : "No channels are available."));
     const importButton = importLegacy ? btn("Import old favourites", "", async () => {
       try { await importLegacy(); if (current()) { importButton.remove(); load(); } } catch (e) { toast(e.message); }
     }) : null;
@@ -582,8 +657,13 @@ const views = {
     // Jump to a later window (the guide data runs a few hours to days ahead, depending on the source).
     const jump = h("select", { "aria-label": "Jump to time", onchange: async (e) => { at = Math.floor((Date.now() + Number(e.target.value) * 3_600_000) / half) * half; lib = await guideAt(); load(); } },
       [["Now", 0], ["In 3 hours", 3], ["In 6 hours", 6], ["In 12 hours", 12], ["Tomorrow", 24]].map(([t, v]) => h("option", { value: v }, t)));
-    return h("div", null, h("h1", null, "TV"), prev.el,
-      h("div", { class: "actions" }, search, groups.length ? sel : null, jump, h("label", null, h("input", { type: "checkbox", onchange: (e) => { onlyFavs = e.target.checked; load(); } }), " Favourites only"), importButton, recordingsLink(), note),
+    const picker = (label, values, changed) => h("select", { "aria-label": label, onchange: e => { changed(e.target.value); load(); } },
+      h("option", { value: "" }, label), ...values.map(([value, name]) => h("option", { value }, name)));
+    return h("div", null, h("h1", null, "TV"), prev.el, recentRail,
+      h("div", { class: "actions" }, search, groups.length ? sel : null,
+        countries.length ? picker("Country", countries.map(c => [c, c]), c => country = c) : null,
+        languages.length ? picker("Language", [["mine", "My languages"], ...languages.map(l => [l, l])], l => language = l) : null,
+        btn("Retry", "", load), jump, h("label", null, h("input", { type: "checkbox", onchange: (e) => { onlyFavs = e.target.checked; load(); } }), " Favourites only"), importButton, recordingsLink(), note),
       grid);
   },
   live(arg, session) { return views.tv(arg, session); },
@@ -1110,7 +1190,7 @@ const views = {
       found.length ? found.map(([n, l]) => h("section", null, h("h2", { class: "sec" }, `${n} (${l.length})`), h("div", { class: "grid" }, l.map((i) => card(i))))) : empty(q ? "No matches." : "Type in the search box."));
   },
 
-  async settings() {
+  async settings(_arg, session) {
     const soft = (p) => api(p).catch(() => null); // 403 while browsing as a restricted profile
     const [me, devices, home, prefs, issues, profiles] = await Promise.all([api("/api/me"), soft("/api/devices"), api("/api/home"), api("/api/settings"), soft("/api/library/issues"), soft("/api/profiles")]);
     const admin = me.kind === "admin" && !!profiles && !profiles.find((p) => String(p.id) === getProfile())?.kids; // browsing as a normal profile only changes the data; a kids view hides admin tools
@@ -1135,16 +1215,16 @@ const views = {
       h("section", { class: "panel" }, secHead("Casting"),
         h("p", { class: "note" }, "Cast uses Chrome's cast button on the player. The server must be reachable from the TV: set BIND=0.0.0.0 (and PUBLIC_URL when running in Docker). Casts are limited to H.264/AAC at up to 1080p.")),
       tmdbNote()),
-    tab("Customize", displayPanel()),
+    tab("Customize", displayPanel(session), await languagesPanel(session)),
     tab("Library",
       h("section", { class: "panel" }, secHead("Library"),
         h("p", { class: "note" }, `${s.items} items · ${s.movies} movies · ${s.shows} shows · ${s.music} tracks · ${fmtBytes(s.bytes)} · ${Math.round(s.durationSec / 3600)} h`),
         h("p", { class: "note" }, `Source: ${s.source}` + (s.disk ? ` · ${fmtBytes(s.disk.free)} free of ${fmtBytes(s.disk.total)}` : "")),
         h("div", { class: "actions" }, run("Scan library", "/api/scan"), run("Refresh metadata", "/api/metadata/refresh"), mgr ? run("Detect intros", "/api/library/detect-markers") : null), out),
-      admin ? keysPanel(await api("/api/keys")) : null, admin ? dnsPanel(await api("/api/dns")) : null, mgr ? await librariesPanel() : null, mgr ? await uploadPanel() : null, issues && issuesPanel(issues), mgr ? duplicatesPanel() : null, admin ? backupPanel() : null),
+      admin ? keysPanel(await api("/api/keys")) : null, admin ? dnsPanel(await api("/api/dns")) : null, mgr ? await librariesPanel() : null, mgr ? await uploadPanel() : null, admin ? await webSourcesPanel(session) : null, issues && issuesPanel(issues), mgr ? duplicatesPanel() : null, admin ? backupPanel() : null),
     admin ? await remoteTab() : null,
     mgr ? tab("Channels", await channelsPanel()) : null,
-    mgr ? tab("Live TV", await liveSourcesPanel(), admin ? await sharingAppsPanel() : null) : null,
+    mgr ? tab("Live TV", await liveSourcesPanel(), admin ? await vpnPanel(session) : null, admin ? await sharingAppsPanel() : null) : null,
     admin ? tab("Profiles", profilesPanel(profiles), pinPanel((await api("/api/pin")).set)) : null,
     tab("Audio", languagePanel(prefs), levelingPanel(admin), equalizerPanel(), admin ? scrobblePanel(await api("/api/scrobble")) : null)].filter(Boolean);
     const names = panes.map((p) => p.dataset.tab);
@@ -1864,6 +1944,7 @@ let routeRevision = 0;
 async function route() {
   const revision = ++routeRevision;
   const session = captureSession();
+  if (getToken()) void loadProfileLook(session);
   clearInterval(heroTimer);
   leave?.(); leave = null;
   const [, name = "home", arg] = location.hash.replace(/^#/, "").split("/");

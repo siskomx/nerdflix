@@ -1,0 +1,12 @@
+html.device-shell{color-scheme:dark;font-family:system-ui,sans-serif;background:#141416;color:#f5f5f6}
+html.device-shell body{margin:0}
+.device-library{width:min(100% - 2rem,76rem);margin:1rem auto 3rem}
+.device-library h1{font-size:clamp(1.5rem,4vw,2.5rem);line-height:1.15}
+.device-actions,.device-gallery{display:flex;gap:.55rem;flex-wrap:wrap;align-items:center}
+.device-library button,.device-library select,.device-library input{font:inherit;background:#26262b;color:inherit;border:1px solid #777780;border-radius:.5rem;padding:.7rem}
+.device-library :focus-visible{outline:3px solid #ff606d;outline-offset:3px}
+.device-gallery{margin-top:1rem;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,13rem),1fr))}
+.device-gallery button{text-align:left;overflow-wrap:anywhere}
+.device-player:not(:empty){background:#242428;margin-top:1rem;padding:1rem;border-radius:.7rem}
+.device-player video,.device-player img{display:block;max-width:100%;max-height:70vh;margin:.7rem auto 0}
+.device-player audio{display:block;width:100%;margin-top:.7rem}

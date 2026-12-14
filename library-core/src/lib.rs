@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
+mod client_ops;
+pub use client_ops::{MediaKind, media_kind};
 pub mod media_decisions;
 pub mod preferences;
 
@@ -318,6 +320,19 @@ pub fn batch_json(input: &str) -> String {
         .and_then(assemble);
     match result {
         Ok(batch) => serde_json::to_string(&batch).unwrap_or_else(|_| error_json("invalid_output")),
+        Err(error) => error_json(error),
+    }
+}
+
+pub fn dispatch_json(input: &str) -> String {
+    let Ok(data) = serde_json::from_str::<serde_json::Value>(input) else {
+        return error_json("malformed_request");
+    };
+    if data.get("op").is_none() {
+        return batch_json(input);
+    }
+    match client_ops::dispatch(data) {
+        Ok(result) => result.to_string(),
         Err(error) => error_json(error),
     }
 }

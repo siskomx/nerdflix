@@ -39,7 +39,7 @@ pub(crate) fn combined_batch(
     input: String,
 ) -> Result<String, String> {
     allow_combined(&window, &connection)?;
-    Ok(nerdflix_library_core::batch_json(&input))
+    Ok(nerdflix_library_core::dispatch_json(&input))
 }
 
 #[tauri::command]
