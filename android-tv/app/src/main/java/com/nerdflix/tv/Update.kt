@@ -2,17 +2,16 @@ package com.nerdflix.tv
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -20,62 +19,190 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import androidx.tv.material3.Text
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 
-@Serializable data class TvRelease(val versionCode: Long = 0, val versionName: String = "")
+@Serializable
+internal data class TvRelease(val versionCode: Long = 0, val versionName: String = "") {
+    val label: String get() = versionName.ifBlank { versionCode.toString() }
+}
 
-/** Self-update for the sideloaded APK: the server publishes the newest build; Android still asks the user to confirm the install. */
-object Updater {
+private class NoTvRelease : IOException()
+
+/** The existing Nerdflix sideloaded TV channel. Android owns installer approval and signature verification. */
+internal object Updater {
     private val json = Json { ignoreUnknownKeys = true }
 
-    @Suppress("DEPRECATION")
-    private fun installed(c: Context) = c.packageManager.getPackageInfo(c.packageName, 0).let { if (android.os.Build.VERSION.SDK_INT >= 28) it.longVersionCode else it.versionCode.toLong() }
+    fun supported(context: Context) = context.packageName == "com.nerdflix.tv"
 
-    /** The published release when it is newer than this install, else null (also null when the server has none or is unreachable). */
-    suspend fun available(c: Context): TvRelease? = withContext(Dispatchers.IO) {
-        runCatching {
-            val k = URL(Api.base + "/api/app/tv").openConnection() as HttpURLConnection
-            k.connectTimeout = 5000; k.readTimeout = 8000; k.setRequestProperty("Authorization", "Bearer ${Api.token}")
-            try { json.decodeFromString<TvRelease>(k.inputStream.bufferedReader().readText()).takeIf { it.versionCode > installed(c) } } finally { k.disconnect() }
-        }.getOrNull()
+    @Suppress("DEPRECATION")
+    private fun PackageInfo.code(): Long =
+        if (Build.VERSION.SDK_INT >= 28) longVersionCode else versionCode.toLong()
+
+    private fun connection(owner: Api.PlaybackOwner, path: String, readMs: Int): HttpURLConnection {
+        val url = owner.connection?.url(path)?.toURL()
+            ?: owner.origins.firstOrNull()?.let { URL(it + path) }
+            ?: throw IOException("Pair a server to check for updates.")
+        return (url.openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = false
+            connectTimeout = 5_000
+            readTimeout = readMs
+            setRequestProperty("Authorization", "Bearer ${owner.credential}")
+        }
     }
 
-    /** Downloads the APK and opens the system installer. Returns an error text, or null when the installer was launched. */
-    suspend fun install(c: Context): String? = withContext(Dispatchers.IO) {
-        runCatching {
-            if (!c.packageManager.canRequestPackageInstalls()) { // "install unknown apps" is off for this app: send the user to that screen once
-                c.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${c.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                return@withContext "Allow installs from this app, then press Update again"
+    suspend fun available(context: Context, owner: Api.PlaybackOwner): TvRelease? = withContext(Dispatchers.IO) {
+        val connection = connection(owner, "/api/app/tv", 8_000)
+        try {
+            when (val status = connection.responseCode) {
+                404 -> throw NoTvRelease()
+                !in 200..299 -> throw IOException("Couldn't check for updates (HTTP $status).")
             }
-            val dir = File(c.cacheDir, "updates").apply { mkdirs() }
-            val f = File(dir, "tv.apk")
-            val k = URL(Api.base + "/api/app/tv.apk").openConnection() as HttpURLConnection
-            k.connectTimeout = 8000; k.readTimeout = 30000; k.setRequestProperty("Authorization", "Bearer ${Api.token}")
-            try { k.inputStream.use { i -> f.outputStream().use { i.copyTo(it) } } } finally { k.disconnect() }
-            val uri = FileProvider.getUriForFile(c, "${c.packageName}.files", f)
-            c.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
-            null
-        }.getOrElse { it.message ?: "download failed" }
+            val release = connection.inputStream.bufferedReader().use { json.decodeFromString<TvRelease>(it.readText()) }
+            if (release.versionCode <= 0) throw IOException("The TV update information is invalid.")
+            release.takeIf { it.versionCode > context.packageManager.getPackageInfo(context.packageName, 0).code() }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    suspend fun install(context: Context, owner: Api.PlaybackOwner, release: TvRelease): String {
+        check(supported(context))
+        if (!context.packageManager.canRequestPackageInstalls()) {
+            context.startActivity(
+                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+            return "Allow installs from this app, then choose the update again."
+        }
+        val apk = withContext(Dispatchers.IO) {
+            val directory = File(context.cacheDir, "updates").apply { mkdirs() }
+            val file = File.createTempFile("tv-", ".apk", directory)
+            try {
+                val connection = connection(owner, "/api/app/tv.apk", 30_000)
+                try {
+                    connection.inputStream.use { input ->
+                        file.outputStream().use { output ->
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                ensureActive()
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                output.write(buffer, 0, count)
+                            }
+                        }
+                    }
+                } finally {
+                    connection.disconnect()
+                }
+                val archive = context.packageManager.getPackageArchiveInfo(file.path, 0)
+                if (archive == null || archive.packageName != context.packageName || archive.code() < release.versionCode) {
+                    throw IOException("The APK doesn't match the Nerdflix TV update.")
+                }
+                ensureActive()
+                file
+            } catch (error: Exception) {
+                file.delete()
+                throw error
+            }
+        }
+        try {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", apk)
+            context.startActivity(
+                Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        } catch (error: Exception) {
+            apk.delete()
+            throw error
+        }
+        return "Finish installing in Android's package installer."
+    }
+}
+
+internal class TvUpdate(
+    private val context: Context,
+    private val owner: Api.PlaybackOwner,
+    private val scope: CoroutineScope,
+) {
+    var release by mutableStateOf<TvRelease?>(null)
+        private set
+    var note by mutableStateOf("")
+        private set
+    var busy by mutableStateOf(false)
+        private set
+
+    fun check(manual: Boolean = true) {
+        if (busy) return
+        busy = true
+        note = if (manual) "Checking for updates…" else ""
+        release = null
+        scope.launch {
+            try {
+                release = Updater.available(context, owner)
+                if (manual && release == null) note = "You're up to date."
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: NoTvRelease) {
+                if (manual) note = "This server has no TV update published."
+            } catch (_: Exception) {
+                if (manual) note = "Couldn't check for updates. Check your server connection and try again."
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun install() {
+        val candidate = release ?: return
+        if (busy) return
+        busy = true
+        note = "Downloading update…"
+        scope.launch {
+            try {
+                note = Updater.install(context, owner, candidate)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                note = error.message ?: "Couldn't install the TV update."
+            } finally {
+                busy = false
+            }
+        }
     }
 }
 
 @Composable
-fun UpdateBanner() {
-    val ctx = androidx.compose.ui.platform.LocalContext.current
-    val scope = rememberCoroutineScope()
-    var rel by remember { mutableStateOf<TvRelease?>(null) }
-    var note by remember { mutableStateOf("") }
-    LaunchedEffect(Unit) { rel = Updater.available(ctx) }
-    val r = rel ?: return
-    Row(Modifier.padding(horizontal = 48.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(note.ifEmpty { "Update ${r.versionName} is available" }, fontSize = 16.sp)
-        Button(onClick = { note = "Downloading…"; scope.launch { note = Updater.install(ctx) ?: "" } }) { Text("Update", fontSize = 14.sp) }
+internal fun UpdateSettings(update: TvUpdate) {
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Button(onClick = { update.check() }) { Text("Check for update") }
+        update.release?.let { release ->
+            Button(onClick = update::install) { Text("Update to ${release.label}") }
+        }
+    }
+    if (update.note.isNotEmpty()) Text(update.note)
+    else if (update.busy) Text("Checking for updates…")
+}
+
+@Composable
+internal fun UpdateBanner(update: TvUpdate) {
+    val release = update.release ?: return
+    Row(
+        Modifier.padding(horizontal = 48.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(update.note.ifEmpty { "Update ${release.label} is available" }, fontSize = 16.sp)
+        Button(onClick = update::install) { Text("Update", fontSize = 14.sp) }
     }
 }

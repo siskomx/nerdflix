@@ -1,0 +1,7 @@
+{
+  "identifier": "browser-toolbar",
+  "description": "Controls the isolated browser from the bundled toolbar.",
+  "webviews": ["browser-toolbar"],
+  "local": true,
+  "permissions": ["allow-browser-control"]
+}

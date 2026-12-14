@@ -1,0 +1,16 @@
+[package]
+name = "nerdflix-library-jni"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+jni = "0.21"
+nerdflix-library-core = { path = ".." }
+
+[profile.release]
+strip = true
+lto = true

@@ -1,0 +1,39 @@
+#EXTM3U
+# Free Spanish-language live channels, verified 2026-10-21. Add in Live TV > Sources > M3U (paste content).
+# Ottera/Amagi need a device id; any fixed UUID works (ponytail: static id, swap it if a channel starts refusing).
+#EXTINF:-1 group-title="Canela" tvg-id="canela-main",Canela TV
+https://stream.ads.ottera.tv/playlist.m3u8?network_id=11014&avod=1&coppa=0&is_lat=0&dnt=0&app_bundle=com.canela.ott&app_domain=canela.tv&app_name=canelatv&consent=1&gdpr=0&livestream=1&did=7c1f2a0e-5b3d-4e8a-9c41-0d2f6b8a1e33&ifa_type=sessionid
+#EXTINF:-1 group-title="Canela",Azteca Corazón
+https://stream.ads.ottera.tv/playlist.m3u8?network_id=4826&avod=1&coppa=0&is_lat=0&dnt=0&app_bundle=com.canela.ott&app_domain=canela.tv&app_name=canelatv&consent=1&gdpr=0&livestream=1&did=7c1f2a0e-5b3d-4e8a-9c41-0d2f6b8a1e33&ifa_type=sessionid
+#EXTINF:-1 group-title="Canela",Canal 6 CDMX
+https://stream.ads.ottera.tv/playlist.m3u8?network_id=7402&avod=1&coppa=0&is_lat=0&dnt=0&app_bundle=com.canela.ott&app_domain=canela.tv&app_name=canelatv&consent=1&gdpr=0&livestream=1&did=7c1f2a0e-5b3d-4e8a-9c41-0d2f6b8a1e33&ifa_type=sessionid
+#EXTINF:-1 group-title="Canela",Azteca UNO
+https://stream.ads.ottera.tv/playlist.m3u8?network_id=4833&avod=1&coppa=0&is_lat=0&dnt=0&app_bundle=com.canela.ott&app_domain=canela.tv&app_name=canelatv&consent=1&gdpr=0&livestream=1&did=7c1f2a0e-5b3d-4e8a-9c41-0d2f6b8a1e33&ifa_type=sessionid
+#EXTINF:-1 group-title="Canela",Imagen Televisión
+https://stream.ads.ottera.tv/playlist.m3u8?network_id=6149&avod=1&coppa=0&is_lat=0&dnt=0&app_bundle=com.canela.ott&app_domain=canela.tv&app_name=canelatv&consent=1&gdpr=0&livestream=1&did=7c1f2a0e-5b3d-4e8a-9c41-0d2f6b8a1e33&ifa_type=sessionid
+#EXTINF:-1 group-title="Cine",PeliMex
+https://5649a38847154602a389db073b038f46.mediatailor.us-east-1.amazonaws.com/v1/master/0fb304b2320b25f067414d481a779b77db81760d/CanelaTV_PeliMex/playlist.m3u8?ads.wurl_channel=1184
+#EXTINF:-1 group-title="Cine",Cine Estrella TV
+https://cdn-uw2-prod.tsv2.amagi.tv/linear/amg00567-estrellamedia-cineestrella-lgus/playlist.m3u8?device_id=7c1f2a0e-5b3d-4e8a-9c41-0d2f6b8a1e33
+#EXTINF:-1 group-title="Cine",Filmex
+https://filmex-filmex-xumo.amagi.tv/playlist.m3u8
+#EXTINF:-1 group-title="Entretenimiento",Estrella TV
+https://estrellatv-oando.amagi.tv/playlistR720P.m3u8?device_id=7c1f2a0e-5b3d-4e8a-9c41-0d2f6b8a1e33
+#EXTINF:-1 group-title="Entretenimiento",RCN Más
+https://rcntv-rcnmas-1-us.plex.wurl.tv/playlist.m3u8
+#EXTINF:-1 group-title="Noticias",Estrella News
+https://estrella-news-oando.amagi.tv/playlist.m3u8
+#EXTINF:-1 group-title="Noticias",France 24 Español
+https://live.france24.com/hls/live/2037220-b/F24_ES_HI_HLS/master_5000.m3u8
+#EXTINF:-1 group-title="Noticias",DW Español
+https://dwamdstream104.akamaized.net/hls/live/2015530/dwstream104/master.m3u8
+#EXTINF:-1 group-title="Público MX",Canal 22
+https://5fc584f3f19c9.streamlock.net/canal22/smil:canal22.smil/playlist.m3u8
+#EXTINF:-1 group-title="Público MX",Canal Once
+https://vivo.canaloncelive.tv/securepkgr3/oncemexico/playlist.m3u8
+#EXTINF:-1 group-title="Público MX",ILCE Canal 15
+https://live-ilce.ovp-vivaro.digital/ovp-origin-abr/ngrp:6359ef999f3fb_all/playlist.m3u8
+#EXTINF:-1 group-title="Público MX",Justicia TV (SCJN)
+https://live-scjn.ovp-vivaro.digital/ovp-origin/638a22b47746d/playlist.m3u8
+#EXTINF:-1 group-title="Público ES",RTVE La 2
+https://rtvelivestream.rtve.es/rtvesec/la2/la2_main.m3u8

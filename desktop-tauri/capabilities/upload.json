@@ -1,0 +1,7 @@
+{
+  "identifier": "upload",
+  "description": "Choose and upload files from the local Add to library window.",
+  "webviews": ["upload"],
+  "local": true,
+  "permissions": ["allow-helper-status", "allow-install-helper", "allow-upload-libraries", "allow-upload-files", "allow-upload-disc-sources", "allow-upload-disc-titles", "allow-upload-disc", "allow-cancel-upload"]
+}

@@ -3,6 +3,7 @@ package com.nerdflix.tv
 import android.Manifest
 import android.content.pm.PackageManager
 import android.media.audiofx.Visualizer
+import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
@@ -72,7 +73,7 @@ fun Spectrum(player: ExoPlayer, style: String = "auto", modifier: Modifier = Mod
     val dph = remember { floatArrayOf(0f) } // dancer: step phase
     var tick by remember { mutableIntStateOf(0) }
     var spin by remember { mutableFloatStateOf(0f) }
-    val t0 = remember { System.currentTimeMillis() }
+    val startedAt = remember { SystemClock.elapsedRealtime() }
     val seasonal = remember { java.util.Calendar.getInstance().let { seasonalStyles(it.get(java.util.Calendar.MONTH) + 1, it.get(java.util.Calendar.DAY_OF_MONTH)) } }
     if (!granted) return
     LaunchedEffect(player) {
@@ -110,8 +111,9 @@ fun Spectrum(player: ExoPlayer, style: String = "auto", modifier: Modifier = Mod
     Box(modifier) {
         Canvas(Modifier.fillMaxSize()) {
             tick // redraw on every frame
-            val st = if (style == "auto") autoVizStyle(System.currentTimeMillis() - t0, seasonal) else style
-            val now = (System.currentTimeMillis() - t0) / 1000f
+            val elapsed = SystemClock.elapsedRealtime() - startedAt
+            val st = if (style == "auto") autoVizStyle(elapsed, seasonal) else style
+            val now = elapsed / 1000f
             val bass = (level[0] + level[1] + level[2] + level[3]) / 4f
             val hue = 345f - bass * 40f
             var treble = 0f
@@ -190,9 +192,8 @@ fun Spectrum(player: ExoPlayer, style: String = "auto", modifier: Modifier = Mod
                 }
                 "night" -> {
                     drawRect(Brush.verticalGradient(listOf(Color(0xFF050818), Color(0xFF16204A), Color(0xFF2A2F5C))))
-                    val now = System.currentTimeMillis()
                     for (i in 0 until 170) {
-                        val tw = 0.5f + 0.5f * sin(now * 0.003f + sky[i * 3 + 2] * 20f)
+                        val tw = 0.5f + 0.5f * sin(now * 3f + sky[i * 3 + 2] * 20f)
                         drawCircle(Color.White.copy(alpha = 0.25f + 0.6f * tw), 1f + sky[i * 3 + 2] * 2f, Offset(sky[i * 3] * size.width, sky[i * 3 + 1] * size.height * 0.7f))
                     }
                     val mx = size.width * 0.8f; val my = size.height * 0.22f; val mr = m * 0.07f
@@ -402,7 +403,8 @@ fun Spectrum(player: ExoPlayer, style: String = "auto", modifier: Modifier = Mod
                         val o = i * 5
                         hr[o + 1] -= (0.0008f + hr[o + 3] * 0.0018f) * (1f + bass * 3f)
                         if (hr[o + 1] < -0.1f) { hr[o + 1] = 1.1f; hr[o] = rnd.nextFloat() }
-                        heart(Color.hsv(340f + hr[o + 4] * 30f, 0.85f, 0.65f + level[i % BARS] * 0.3f, 0.75f), hr[o] * size.width + sin(now + i) * 16f, hr[o + 1] * size.height, m * 0.03f * (0.5f + hr[o + 2]) * (1f + level[i % BARS] * 0.8f))
+                        val heartHue = (340f + hr[o + 4] * 30f) % 360f
+                        heart(Color.hsv(heartHue, 0.85f, 0.65f + level[i % BARS] * 0.3f, 0.75f), hr[o] * size.width + sin(now + i) * 16f, hr[o + 1] * size.height, m * 0.03f * (0.5f + hr[o + 2]) * (1f + level[i % BARS] * 0.8f))
                     }
                     val k = 1f + bass * 0.35f + 0.04f * sin(now * 5f)
                     heart(Color(0x44FF2D6F), cx, cy, m * 0.36f * k)

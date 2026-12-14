@@ -132,6 +132,11 @@ test("burn-in forces a video re-encode; HDR is tone-mapped only when re-encoding
   const args = buildHlsArgs("a.mkv", p, 0, "libx264", "out").join(" ");
   assert.match(args, /-filter_complex \[0:v:0\]null\[b\];\[b\]\[0:5\]overlay\[v\] -map \[v\]/);
   assert.ok(!args.includes("-vf"));
+  assert.ok(!args.includes("-discard"));
+  const resumed = buildHlsArgs("a.m2ts", p, 17, "libx264", "out").join(" ");
+  assert.match(resumed, /-ss 17 -f mpegts -i a\.m2ts -discard all -discard:5 none -f mpegts -i a\.m2ts/);
+  assert.match(resumed, /\[b\]\[1:5\]overlay\[v\]/);
+  assert.ok(!buildHlsArgs("a.mkv", { ...p, burnSub: undefined }, 17, "libx264", "out").includes("-discard"));
   const hdr = hls(decidePlayback(info({ hdr: true, vcodec: "hevc" }), ".mkv", { ...WEB, video: ["h264", "hevc"] }, { burnSub: 5, maxHeight: 720 }));
   assert.ok(hdr.tonemap);
   assert.match(buildHlsArgs("a.mkv", hdr, 0, "libx264", "out").join(" "), /tonemap=tonemap=hable.*overlay,scale=-2:720\[v\]/);

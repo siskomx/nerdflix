@@ -1,0 +1,17 @@
+[package]
+name = "nerdflix-library-wasm"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+nerdflix-library-core = { path = ".." }
+wasm-bindgen = "=0.2.123"
+
+[profile.release]
+strip = true
+lto = true
+opt-level = "s"

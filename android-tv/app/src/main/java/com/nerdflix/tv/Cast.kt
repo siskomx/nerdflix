@@ -3,6 +3,7 @@ package com.nerdflix.tv
 import android.content.Context
 import androidx.mediarouter.media.MediaRouteSelector
 import androidx.mediarouter.media.MediaRouter
+import com.google.android.gms.cast.CastDevice
 import com.google.android.gms.cast.MediaInfo
 import com.google.android.gms.cast.MediaLoadRequestData
 import com.google.android.gms.cast.MediaMetadata
@@ -13,6 +14,8 @@ import com.google.android.gms.cast.framework.SessionManagerListener
 import com.google.android.gms.cast.framework.SessionProvider
 import com.google.android.gms.cast.framework.CastOptions
 import com.google.android.gms.cast.CastMediaControlIntent
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Declared in the manifest: sends to the stock Default Media Receiver, which plays the server's HLS / MP4 URLs as they are. */
 class CastOpts : OptionsProvider {
@@ -43,29 +46,89 @@ object Cast {
         return { r.removeCallback(cb) }
     }
 
-    /** Selects the route; `ready` fires once the session is up. */
-    fun connect(c: Context, route: MediaRouter.RouteInfo, ready: (CastSession) -> Unit) {
-        val cc = context(c) ?: return
-        val sm = cc.sessionManager
-        sm.currentCastSession?.takeIf { it.isConnected }?.let { ready(it); return }
-        val l = object : SessionManagerListener<CastSession> {
-            override fun onSessionStarted(s: CastSession, id: String) { sm.removeSessionManagerListener(this, CastSession::class.java); ready(s) }
-            override fun onSessionStartFailed(s: CastSession, e: Int) { sm.removeSessionManagerListener(this, CastSession::class.java) }
-            override fun onSessionStarting(s: CastSession) {}; override fun onSessionResumed(s: CastSession, w: Boolean) {}; override fun onSessionResumeFailed(s: CastSession, e: Int) {}
-            override fun onSessionEnded(s: CastSession, e: Int) {}; override fun onSessionEnding(s: CastSession) {}; override fun onSessionResuming(s: CastSession, id: String) {}; override fun onSessionSuspended(s: CastSession, r: Int) {}
+    /** Reuse a session only when it already belongs to the selected route. */
+    suspend fun connect(c: Context, route: MediaRouter.RouteInfo): CastSession {
+        val manager = context(c)?.sessionManager ?: error("Cast is unavailable on this device")
+        val router = router(c)
+        val deviceId = route.extras?.let(CastDevice::getFromBundle)?.deviceId
+        fun selected(session: CastSession) = router.selectedRoute.id == route.id &&
+            (deviceId == null || session.castDevice?.deviceId == deviceId)
+        manager.currentCastSession?.takeIf { it.isConnected && selected(it) }?.let { return it }
+        val ready = CompletableDeferred<CastSession>()
+        val listener = object : CastListener() {
+            override fun onSessionStarted(session: CastSession, id: String) = accept(session)
+            override fun onSessionResumed(session: CastSession, wasSuspended: Boolean) = accept(session)
+            override fun onSessionStartFailed(session: CastSession, error: Int) = failed(error)
+            override fun onSessionResumeFailed(session: CastSession, error: Int) = failed(error)
+
+            private fun accept(session: CastSession) {
+                if (selected(session)) ready.complete(session)
+            }
+
+            private fun failed(code: Int) {
+                if (router.selectedRoute.id == route.id) {
+                    ready.completeExceptionally(IllegalStateException("Receiver connection failed ($code)"))
+                }
+            }
         }
-        sm.addSessionManagerListener(l, CastSession::class.java)
-        router(c).selectRoute(route)
+        manager.addSessionManagerListener(listener, CastSession::class.java)
+        try {
+            router.selectRoute(route)
+            return withTimeoutOrNull(15_000) { ready.await() } ?: error("Receiver did not connect")
+        } finally {
+            manager.removeSessionManagerListener(listener, CastSession::class.java)
+        }
     }
 
-    fun load(s: CastSession, url: String, hls: Boolean, title: String, startSec: Double) {
-        val md = MediaMetadata(MediaMetadata.MEDIA_TYPE_MOVIE).apply { putString(MediaMetadata.KEY_TITLE, title) }
-        val info = MediaInfo.Builder(url).setStreamType(MediaInfo.STREAM_TYPE_BUFFERED).setContentType(if (hls) "application/x-mpegURL" else "video/mp4").setMetadata(md).build()
-        s.remoteMediaClient?.load(MediaLoadRequestData.Builder().setMediaInfo(info).setAutoplay(true).setCurrentTime((startSec * 1000).toLong()).build())
+    suspend fun load(session: CastSession, url: String, hls: Boolean, title: String, startMs: Long) {
+        val client = session.remoteMediaClient ?: error("Receiver is unavailable")
+        val metadata = MediaMetadata(MediaMetadata.MEDIA_TYPE_MOVIE).apply { putString(MediaMetadata.KEY_TITLE, title) }
+        val media = MediaInfo.Builder(url).setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
+            .setContentType(if (hls) "application/x-mpegURL" else "video/mp4").setMetadata(metadata).build()
+        val request = MediaLoadRequestData.Builder().setMediaInfo(media).setAutoplay(true).setCurrentTime(startMs).build()
+        val pending = client.load(request)
+        val accepted = CompletableDeferred<Boolean>()
+        pending.setResultCallback { accepted.complete(it.status.isSuccess) }
+        try {
+            check(withTimeoutOrNull(15_000) { accepted.await() } == true) { "Receiver did not accept playback" }
+        } finally {
+            if (!accepted.isCompleted) pending.cancel()
+        }
     }
 
-    fun position(c: Context): Double = (context(c)?.sessionManager?.currentCastSession?.remoteMediaClient?.approximateStreamPosition ?: 0L) / 1000.0
+    fun watchEnd(c: Context, session: CastSession, ended: () -> Unit): () -> Unit {
+        val manager = context(c)?.sessionManager ?: return {}
+        val listener = object : CastListener() {
+            override fun onSessionEnded(current: CastSession, error: Int) {
+                if (current === session) ended()
+            }
+        }
+        manager.addSessionManagerListener(listener, CastSession::class.java)
+        if (manager.currentCastSession !== session) ended()
+        return { manager.removeSessionManagerListener(listener, CastSession::class.java) }
+    }
 
-    fun stop(c: Context) { context(c)?.sessionManager?.endCurrentSession(true) }
-    fun casting(c: Context) = context(c)?.sessionManager?.currentCastSession?.isConnected == true
+    fun stop(c: Context, session: CastSession) {
+        val manager = context(c)?.sessionManager ?: return
+        if (manager.currentCastSession === session) manager.endCurrentSession(true)
+    }
+
+    private abstract class CastListener : SessionManagerListener<CastSession> {
+        override fun onSessionStarting(session: CastSession) {}
+        override fun onSessionStarted(session: CastSession, id: String) {}
+        override fun onSessionStartFailed(session: CastSession, error: Int) {}
+        override fun onSessionResuming(session: CastSession, id: String) {}
+        override fun onSessionResumed(session: CastSession, wasSuspended: Boolean) {}
+        override fun onSessionResumeFailed(session: CastSession, error: Int) {}
+        override fun onSessionEnding(session: CastSession) {}
+        override fun onSessionEnded(session: CastSession, error: Int) {}
+        override fun onSessionSuspended(session: CastSession, reason: Int) {}
+    }
+}
+
+/** HLS starts a new stream clock. Direct playback uses the title's original timeline. */
+internal class CastTimeline(offer: Playback, private val requested: Double) {
+    private val base = if (offer.mode == "hls") offer.start ?: requested else 0.0
+    val receiverStartMs = if (offer.mode == "hls") 0L else (requested * 1000).toLong()
+    fun position(receiverMs: Long?) = receiverMs?.takeIf { it >= 0 }?.let { base + it / 1000.0 } ?: requested
 }

@@ -1,5 +1,5 @@
 // Tiny DOM helpers and shared components. Everything is built with textContent/nodes, never innerHTML with data.
-import { api, img, fmtDur, epLabel } from "./api.js";
+import { captureSession, img, fmtDur, epLabel } from "./api.js";
 
 export function h(tag, props, ...kids) {
   const el = document.createElement(tag);
@@ -92,6 +92,7 @@ export function tintOf(url) {
 document.addEventListener("touchstart", (e) => { for (const p of document.querySelectorAll(".poster.held")) if (!p.contains(e.target)) p.classList.remove("held"); }, { passive: true });
 
 export function card(item, { href, onclick, badge } = {}) {
+  const session = captureSession();
   const isShow = item.key != null && item.episodes != null;
   const poster = h("div", { class: "poster" }, item.poster ? null : h("span", { class: "ph" }, item.title));
   if (item.poster) { // fade the artwork in once it has loaded instead of popping
@@ -110,7 +111,10 @@ export function card(item, { href, onclick, badge } = {}) {
   if (p?.watched || (isShow && item.watched >= item.episodes)) poster.append(h("span", { class: "tick", title: "Watched" }, icon("check", 14)));
   // Desktop hover: quick Play and Watchlist without opening the page (app.js listens for hmp:quick).
   if ((item.type === "movie" || item.type === "episode") && item.id != null) {
-    const quick = (action) => (e) => { e.preventDefault(); e.stopPropagation(); document.dispatchEvent(new CustomEvent("hmp:quick", { detail: { item, action } })); };
+    const quick = (action) => (e) => {
+      e.preventDefault(); e.stopPropagation();
+      if (session.isCurrent()) document.dispatchEvent(new CustomEvent("hmp:quick", { detail: { item, action, session } }));
+    };
     poster.append(h("div", { class: "qa" }, h("button", { class: "ib", title: "Play", "aria-label": "Play " + item.title, onclick: quick("play") }, icon("play", 22)), h("button", { class: "ib", title: "Add to watchlist", "aria-label": "Watchlist " + item.title, onclick: quick("watchlist") }, icon("plus", 20))));
   }
   // Desktop hover: after a short hover, play the title's existing seek-preview frames over the poster (never triggers a build: ?peek=1).
@@ -119,8 +123,9 @@ export function card(item, { href, onclick, badge } = {}) {
     const stop = () => { clearTimeout(timer); clearInterval(tick); box?.remove(); box = null; };
     poster.addEventListener("pointerenter", () => { timer = setTimeout(async () => {
       try {
-        const t = await api(`/api/media/${item.id}/trickplay?peek=1`);
-        if (t.status !== "ready" || !poster.matches(":hover")) return;
+        if (!session.isCurrent()) return;
+        const t = await session.api(`/api/media/${item.id}/trickplay?peek=1`);
+        if (t.status !== "ready" || !session.isCurrent() || !poster.matches(":hover")) return;
         const s = poster.clientWidth / t.w; let i = 0;
         box = h("div", { class: "prev", style: { height: t.h * s + "px", backgroundImage: `url(${t.url})`, backgroundSize: `${t.cols * t.w * s}px auto` } });
         poster.append(box);
@@ -187,17 +192,31 @@ export function coverflow(items, { square = false, pills = [], playLabel = "Open
   const title = h("div", { class: "cf-t" }), sub = h("div", { class: "cf-s" });
   const root = h("section", { class: "cflow" + (square ? " sq" : ""), tabIndex: 0, "aria-label": "Browse covers, use the left and right arrow keys" },
     h("div", { class: "cf-stage" }, covers), title, sub,
-    h("div", { class: "cf-actions" }, h("button", { class: "cf-play", "aria-label": playLabel, onclick: () => open() }, icon("play", 30)), pills.map((p) => h("a", { class: "btn pill", href: p.href }, p.label))));
-  const open = () => { const it = list[i]; if (it.play) it.play(); else location.hash = it.href; };
+    h("div", { class: "cf-actions" }, h("button", { class: "cf-play", "aria-label": playLabel, onclick: () => (list[i].play || open)() }, icon("play", 30)), pills.map((p) => h("a", { class: "btn pill", href: p.href }, p.label))));
+  const open = () => { const it = list[i]; if (it.href) location.hash = it.href; else it.play(); };
   function set(n) {
     i = Math.max(0, Math.min(list.length - 1, n));
     covers.forEach((c, k) => { const d = k - i; c.style.setProperty("--d", d); c.style.setProperty("--a", Math.abs(d)); c.classList.toggle("on", d === 0); c.hidden = Math.abs(d) > 4; });
     title.textContent = list[i].title; sub.textContent = list[i].sub || "";
-    tintOf(list[i].art).then((t) => { if (t) root.style.setProperty("--tint", t); });
+    const art = list[i].art;
+    tintOf(art).then((t) => { if (t && list[i].art === art) root.style.setProperty("--tint", t); });
   }
   root.addEventListener("keydown", (e) => {
     if (e.key === "ArrowLeft") { e.preventDefault(); set(i - 1); } else if (e.key === "ArrowRight") { e.preventDefault(); set(i + 1); } else if (e.key === "Enter" && e.target === root) open();
   });
+  const stage = root.querySelector(".cf-stage");
+  let start;
+  stage.addEventListener("touchstart", (e) => {
+    start = e.touches.length === 1 ? e.touches[0] : null;
+  }, { passive: true });
+  stage.addEventListener("touchend", (e) => {
+    if (!start) return;
+    const end = e.changedTouches[0], dx = end.clientX - start.clientX, dy = end.clientY - start.clientY;
+    start = null;
+    if (Math.abs(dx) < 36 || Math.abs(dx) <= Math.abs(dy)) return;
+    e.preventDefault(); // A swipe must never activate the newly centered title.
+    set(i - Math.sign(dx));
+  }, { passive: false });
   root.addEventListener("wheel", (e) => { if (Math.abs(e.deltaX) > Math.abs(e.deltaY) && Math.abs(e.deltaX) > 20) { e.preventDefault(); set(i + Math.sign(e.deltaX)); } }, { passive: false });
   set(i);
   return root;

@@ -48,7 +48,10 @@ export function guardedGet(url: string, headers: Record<string, string> = {}, ti
       }
       const h = new Headers();
       for (const [k, v] of Object.entries(res.headers)) if (v != null) h.set(k, Array.isArray(v) ? v.join(", ") : v);
-      resolve(new Response([204, 304].includes(res.statusCode ?? 0) ? null : (Readable.toWeb(res) as ReadableStream), { status: res.statusCode ?? 502, headers: h }));
+      const status = res.statusCode ?? 502;
+      const noBody = [204, 205, 304].includes(status);
+      if (noBody) res.resume();
+      resolve(new Response(noBody ? null : (Readable.toWeb(res) as ReadableStream), { status, headers: h }));
     });
     req.on("timeout", () => req.destroy(new Error("timed out")));
     req.on("error", reject);

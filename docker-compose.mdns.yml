@@ -1,0 +1,19 @@
+# Linux only. Apply AFTER docker-compose.rust.yml. See docs/mdns.md.
+services:
+  mdns:
+    image: nerdflix-server-rust
+    network_mode: host
+    command: ["--mdns-only"]
+    restart: unless-stopped
+    depends_on:
+      server:
+        condition: service_healthy
+    environment:
+      BIND: ${BIND:?Set BIND to the server LAN IPv4 address or 0.0.0.0}
+      PORT: ${PORT:-8080}
+      MDNS_HOST: ${MDNS_HOST:-nerdflix}
+    healthcheck:
+      disable: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]

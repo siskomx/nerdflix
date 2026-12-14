@@ -1,0 +1,274 @@
+import { bus, getToken, getProfile } from "./api.js";
+import { h, btn } from "./ui.js";
+import { combinedView } from "./combined.js";
+import librarySession from "./combined-source.js";
+import { browserBatch } from "./library-engine.js";
+
+// Each origin stays signed in independently. Only a tab opened by this page
+// and explicitly approved by the user can return data over its private port.
+const links = new Map();
+const linkChanges = new EventTarget();
+let incoming, incomingCleanup, active, cancelLink, nextSource = 0;
+let localSource;
+let viewState = {};
+function disconnectAll() {
+  cancelLink?.();
+  incomingCleanup?.();
+  incomingCleanup = null;
+  incoming?.postMessage({ disconnect: true });
+  incoming?.close();
+  incoming = null;
+  for (const link of links.values()) link.remove();
+  links.clear();
+  active?.stop();
+  localSource = null;
+  viewState = {};
+}
+for (const event of ["tokenchange", "profilechange", "signout"]) bus.addEventListener(event, disconnectAll);
+window.addEventListener("storage", e => {
+  if (!e.key || ["hmp_token", "hmp_profile"].includes(e.key)) disconnectAll();
+});
+window.addEventListener("pagehide", disconnectAll);
+
+function localRequest() {
+  const run = librarySession();
+  return (cmd, signal) => {
+    if (localStorage.getItem("hmp_token") !== getToken() || localStorage.getItem("hmp_profile") !== getProfile()) {
+      return Promise.resolve({ error: "Sign-in changed. Reload this tab." });
+    }
+    return run(cmd, signal);
+  };
+}
+
+function connectTab(tab, origin, port) {
+  const callbacks = new Map();
+  let next = 0;
+  const link = {
+    origin, id: origin, coreId: "browser-" + ++nextSource, session: "link-" + nextSource,
+    label: new URL(origin).host, port,
+    call(cmd, signal) {
+      if (tab.closed) return Promise.resolve({ error: "Tab closed. Disconnect and add again." });
+      if (cmd.op === "open") tab.focus();
+      return new Promise(resolve => {
+        const id = ++next;
+        const cancel = () => {
+          port.postMessage({ cancel: id });
+          callbacks.get(id)?.({ error: "Unavailable" });
+        };
+        const timer = setTimeout(cancel, 8000);
+        callbacks.set(id, result => {
+          clearTimeout(timer);
+          signal?.removeEventListener("abort", cancel);
+          callbacks.delete(id);
+          resolve(result);
+        });
+        if (signal?.aborted) cancel();
+        else {
+          signal?.addEventListener("abort", cancel, { once: true });
+          port.postMessage({ id, cmd });
+        }
+      });
+    },
+    remove() {
+      if (links.get(origin) !== link) return;
+      for (const done of callbacks.values()) done({ error: "Disconnected" });
+      port.postMessage({ disconnect: true });
+      port.close();
+      links.delete(origin);
+      const list = active?.sources;
+      if (list?.includes(link)) list.splice(list.indexOf(link), 1);
+      linkChanges.dispatchEvent(new Event("change"));
+    },
+  };
+  port.onmessage = ({ data }) => {
+    if (data?.disconnect) {
+      link.remove();
+      active?.view.reconcile();
+    } else if (data?.progress) {
+      active?.view.invalidate(link);
+    } else {
+      callbacks.get(data?.id)?.(data.result);
+    }
+  };
+  links.set(origin, link);
+  active?.sources.push(link);
+  active?.view.refresh(link);
+  linkChanges.dispatchEvent(new Event("change"));
+}
+
+export async function libraryLinkAllowed(session, me, pin = undefined) {
+  if (!session.isCurrent() || me.profileKids !== false || me.locked !== false) return false;
+  if (me.kind !== "admin") return true;
+  const currentPin = pin === undefined ? await session.api("/api/pin").catch(() => null) : pin;
+  return session.isCurrent() && currentPin?.set === false;
+}
+
+export async function allLibraries(session, setLeave) {
+  const me = await session.api("/api/me");
+  if (!await libraryLinkAllowed(session, me)) {
+    return h("p", { class: "note" }, "All libraries requires an unlocked adult profile.");
+  }
+  if (!session.isCurrent()) return h("div");
+  const root = h("section");
+  let view;
+  const onFocus = () => view.refreshReturned();
+  const onProgress = () => { if (session.isCurrent()) view.invalidate(localSource); };
+  function stop() {
+    window.removeEventListener("focus", onFocus);
+    window.removeEventListener("nerdflix:progress-saved", onProgress);
+    if (active?.view === view) active = null;
+    view?.dispose();
+    root.replaceChildren();
+  }
+  if (!setLeave(stop)) return root;
+  localSource ??= {
+    id: location.origin, coreId: "local", session: "local-" + ++nextSource, label: "This server",
+    origin: location.origin, call: localRequest(),
+  };
+  const sources = [localSource, ...links.values()];
+  const controls = h("div", { class: "nf-controls" }, h("a", { class: "btn", href: "#/settings/servers" }, "Servers"));
+  view = combinedView(root, sources, controls, { batch: browserBatch, engine: "wasm", state: viewState });
+  window.addEventListener("focus", onFocus);
+  window.addEventListener("nerdflix:progress-saved", onProgress);
+  active = { view, sources, stop };
+  return root;
+}
+
+export function manageLinkedServers(session, setLeave) {
+  const address = h("input", { type: "text", placeholder: "http://nerdflix.local:8080", "aria-label": "Server address", required: true });
+  const tip = h("p", { class: "note", role: "status" });
+  const form = h("form", { class: "actions" }, address, h("button", { class: "btn", type: "submit" }, "Add server"));
+  const list = h("div", { class: "eps" });
+  let pending;
+  let stopped = false;
+  function cancelPending() {
+    pending?.channel?.close();
+    pending = null;
+  }
+  function refresh() {
+    list.replaceChildren(...[...links.values()].map(link => h("div", { class: "ep" },
+      h("span", { class: "et" }, link.label),
+      btn("Disconnect", "", () => { if (session.isCurrent()) link.remove(); }))));
+  }
+  function ready(e) {
+    if (!pending || e.source !== pending.tab || e.origin !== pending.origin ||
+        e.data !== "nerdflix-link-ready" || !session.isCurrent()) return;
+    const { tab, origin } = pending;
+    const channel = new MessageChannel();
+    pending.channel?.close();
+    pending.channel = channel.port1;
+    channel.port1.onmessage = ({ data }) => {
+      if (channel.port1 !== pending?.channel || !session.isCurrent()) return;
+      pending = null;
+      if (data !== "approved") { tip.textContent = "Connection declined."; channel.port1.close(); return; }
+      connectTab(tab, origin, channel.port1);
+      address.value = "";
+      tip.textContent = "Connected. Keep the library tab open.";
+      window.focus();
+    };
+    tab.postMessage("nerdflix-request-link", origin, [channel.port2]);
+  }
+  window.addEventListener("message", ready);
+  linkChanges.addEventListener("change", refresh);
+  refresh();
+  if (setLeave(() => {
+    stopped = true;
+    window.removeEventListener("message", ready);
+    linkChanges.removeEventListener("change", refresh);
+    cancelPending();
+    if (cancelLink === cancelPending) cancelLink = null;
+  })) cancelLink = cancelPending;
+  form.onsubmit = e => {
+    e.preventDefault();
+    if (stopped || !session.isCurrent()) return;
+    const raw = address.value.trim();
+    let url;
+    try { url = new URL(raw.includes("://") ? raw : "http://" + raw); } catch {}
+    if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password ||
+        url.pathname !== "/" || url.search || url.hash) {
+      tip.textContent = "Enter only the server address and port."; return;
+    }
+    if (url.origin === location.origin || links.has(url.origin)) { tip.textContent = "Already connected."; return; }
+    if (links.size >= 7) { tip.textContent = "Disconnect a server before adding another."; return; }
+    const tab = window.open(url.origin + "/#/link-library", "_blank");
+    if (!tab) { tip.textContent = "Allow pop-ups to connect another server."; return; }
+    pending?.channel?.close();
+    pending = { origin: url.origin, tab };
+    tip.textContent = "Sign in and approve in the new tab. Both servers need the updated web app.";
+  };
+  return h("div", null, h("h3", null, "Linked servers"),
+    h("p", { class: "note" }, "Add a trusted server for All libraries. Approve the request in the new tab and keep that tab open."),
+    form, tip, list, h("a", { class: "btn primary", href: "#/libraries" }, "All libraries"));
+}
+
+export async function approveLibrary(session, setLeave) {
+  const me = await session.api("/api/me");
+  if (!await libraryLinkAllowed(session, me)) {
+    return h("p", { class: "note" }, "Use an unlocked adult profile to share this library.");
+  }
+  const opener = window.opener;
+  const box = h("section", { class: "panel" }, h("h1", null, "Connect this library"),
+    h("p", null, opener ? "Waiting for the requesting tab…" : "Open Settings → Servers on your main server to connect."));
+  if (!opener) return box;
+  function receive(e) {
+    if (e.source !== opener || !/^https?:\/\//.test(e.origin) || e.data !== "nerdflix-request-link" ||
+        !e.ports[0] || !session.isCurrent()) return;
+    window.removeEventListener("message", receive);
+    const port = e.ports[0];
+    const finish = () => {
+      box.replaceChildren(h("p", null, "You can close this tab."));
+      port.postMessage("declined");
+      port.close();
+    };
+    const approve = () => {
+      if (!session.isCurrent()) return finish();
+      const run = localRequest();
+      incoming = port;
+      const requests = new Map();
+      const onProgress = () => { if (session.isCurrent()) port.postMessage({ progress: true }); };
+      window.addEventListener("nerdflix:progress-saved", onProgress);
+      function cleanup() {
+        window.removeEventListener("nerdflix:progress-saved", onProgress);
+        for (const controller of requests.values()) controller.abort();
+        requests.clear();
+      }
+      incomingCleanup = cleanup;
+      const close = () => {
+        cleanup();
+        if (incoming === port) {
+          incoming = null;
+          incomingCleanup = null;
+        }
+        port.postMessage({ disconnect: true });
+        port.close();
+        box.replaceChildren(h("p", null, "Disconnected."));
+      };
+      port.onmessage = async ({ data }) => {
+        if (data?.disconnect || !session.isCurrent()) return close();
+        if (Number.isSafeInteger(data?.cancel)) {
+          requests.get(data.cancel)?.abort();
+          return;
+        }
+        if (!Number.isSafeInteger(data?.id) || !data.cmd) return;
+        const controller = new AbortController();
+        requests.set(data.id, controller);
+        try {
+          const result = await run(data.cmd, controller.signal);
+          if (session.isCurrent() && !controller.signal.aborted) port.postMessage({ id: data.id, result });
+        } finally { requests.delete(data.id); }
+      };
+      port.postMessage("approved");
+      box.replaceChildren(h("h1", null, "Library connected"), h("p", null, "Keep this tab open for " + e.origin + "."),
+        btn("Disconnect", "", close));
+      opener.focus();
+    };
+    box.replaceChildren(h("h1", null, "Share this library?"), h("strong", null, e.origin),
+      h("p", null, "Allow this site to browse your catalog, see your progress, open titles and change your watchlist while this tab is open. Approve only a server you trust."),
+      h("div", { class: "actions" }, btn("Allow", "primary", approve), btn("Decline", "", finish)));
+  }
+  window.addEventListener("message", receive);
+  if (!setLeave(() => window.removeEventListener("message", receive))) return box;
+  // No data is shared before the requester identifies its origin and the user approves.
+  opener.postMessage("nerdflix-link-ready", "*");
+  return box;
+}

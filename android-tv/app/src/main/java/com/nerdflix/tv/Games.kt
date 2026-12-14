@@ -19,7 +19,7 @@ import androidx.tv.material3.Text
 @Composable
 fun GamesTab(onOpen: (Int) -> Unit) = Load("games", { Api.games() }) { list ->
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 48.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (list.isEmpty()) item { Text("No games yet. Add a library with the Games category in the web app.", color = Color(0xFFAAAAAA)) }
+        if (list.isEmpty()) item { Text("No games yet. Add a library with the Games category in the web app.", color = TvMuted) }
         items(list, key = { it.id }) { g -> Button(onClick = { onOpen(g.id) }, modifier = Modifier.fillMaxWidth()) { Text("${g.title}  ·  ${g.system}${if (g.hasState) "  ·  saved" else ""}", fontSize = 18.sp, modifier = Modifier.fillMaxWidth()) } }
     }
 }

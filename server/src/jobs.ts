@@ -112,8 +112,13 @@ export function tmdbFetcher(apiKey: string): TmdbFetcher {
 /** Fill TMDB fields for video rows. tmdb_id 0 = searched, no confident match. One lookup per show. */
 export const matchKey = (tv: boolean, showKey: string, year: number | null) => `${tv ? "tv" : "movie"}|${showKey}|${year ?? ""}`;
 
-const FILL = `UPDATE media SET tmdb_id = ?, poster = ?, backdrop = ?, overview = ?, tagline = ?, rating = ?, votes = ?, language = ?,
-  certification = ?, collection = ?, genres = ?, meta = ?, year = COALESCE(year, ?) WHERE id = ?`;
+const FILL = `UPDATE media AS m SET tmdb_id = ?, poster = COALESCE(edits.poster, ?), backdrop = ?,
+  overview = COALESCE(edits.overview, ?), tagline = ?, rating = ?, votes = ?, language = ?,
+  certification = ?, collection = ?, genres = ?, meta = ?, year = COALESCE(edits.year, m.year, ?),
+  title = COALESCE(edits.title, CASE WHEN m.kind = 'video' AND m.season IS NULL AND m.lib_type IS NULL
+    THEN NULLIF(?, '') END, m.title), show_key = COALESCE(edits.show_key, m.show_key)
+  FROM (SELECT item, title, year, poster, overview, show_key FROM (SELECT ? AS item)
+    LEFT JOIN media_edits ON media_id = item) AS edits WHERE m.id = edits.item`;
 
 /** Write TMDB details into media rows. */
 function fill(d: DatabaseSync, ids: number[], tmdbId: number, det: TmdbDetails, fallbackPoster?: string | null) {
@@ -121,7 +126,7 @@ function fill(d: DatabaseSync, ids: number[], tmdbId: number, det: TmdbDetails, 
   const year = Number((det.release_date ?? det.first_air_date ?? "").slice(0, 4)) || null;
   const upd = d.prepare(FILL);
   for (const id of ids) upd.run(tmdbId, m.poster ?? fallbackPoster ?? null, m.backdrop ?? null, m.overview ?? null, m.tagline ?? null, m.rating ?? null, m.votes ?? null,
-    m.language ?? null, m.certification ?? null, m.collection ?? null, JSON.stringify(m.genres), JSON.stringify(m), year, id);
+    m.language ?? null, m.certification ?? null, m.collection ?? null, JSON.stringify(m.genres), JSON.stringify(m), year, m.title ?? null, id);
   applyEdits(d);
 }
 
@@ -153,10 +158,7 @@ export async function refreshMetadata(d: DatabaseSync, f: TmdbFetcher, limit = 1
   }
   const rows = d.prepare("SELECT id, title, year, season, show_key FROM media WHERE kind = 'video' AND missing = 0 AND tmdb_id IS NULL AND lib_type IS NULL LIMIT ?").all(limit) as
     { id: number; title: string; year: number | null; season: number | null; show_key: string }[];
-  const upd = d.prepare(
-    `UPDATE media SET tmdb_id = ?, poster = ?, backdrop = ?, overview = ?, tagline = ?, rating = ?, votes = ?, language = ?,
-       certification = ?, collection = ?, genres = ?, meta = ?, year = COALESCE(year, ?) WHERE id = ?`,
-  );
+  const upd = d.prepare(FILL);
   const none = d.prepare("UPDATE media SET tmdb_id = 0 WHERE id = ?");
   const cache = new Map<string, { hit: TmdbResult; meta: ReturnType<typeof parseDetails> } | undefined>();
   const override = d.prepare("SELECT tmdb_id FROM match_overrides WHERE k = ?");
@@ -178,7 +180,7 @@ export async function refreshMetadata(d: DatabaseSync, f: TmdbFetcher, limit = 1
     const year = Number((c.hit.release_date ?? c.hit.first_air_date ?? "").slice(0, 4)) || null;
     upd.run(c.hit.id, m.poster ?? c.hit.poster_path ?? null, m.backdrop ?? null, m.overview ?? c.hit.overview ?? null, m.tagline ?? null,
       m.rating ?? null, m.votes ?? null, m.language ?? null, m.certification ?? null, m.collection ?? null,
-      JSON.stringify(m.genres), JSON.stringify(m), year, r.id);
+      JSON.stringify(m.genres), JSON.stringify(m), year, m.title ?? null, r.id);
     matched++;
   }
   applyEdits(d);

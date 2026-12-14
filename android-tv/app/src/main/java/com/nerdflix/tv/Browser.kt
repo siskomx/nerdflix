@@ -19,6 +19,18 @@ import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.platform.LocalFocusManager
 import android.view.ViewGroup
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import com.nerdflix.host.browserAddress
+import com.nerdflix.host.AdHosts
+import com.nerdflix.host.browserResourceBlocked
+import com.nerdflix.host.browserScripts
+import com.nerdflix.host.browserShield
+import com.nerdflix.host.hideAdBoxes
+import com.nerdflix.host.saveBrowserScripts
+import com.nerdflix.host.saveBrowserShield
+import com.nerdflix.host.configureExternalBrowser
+import com.nerdflix.host.protectedPlayback
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.border
 import androidx.compose.ui.geometry.Offset
@@ -29,7 +41,6 @@ import androidx.compose.ui.unit.IntSize
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.*
@@ -59,17 +70,8 @@ fun toUrl(s: String): String { val t = s.trim(); return when {
     t.contains(' ') || !t.contains('.') -> "https://www.google.com/search?q=" + java.net.URLEncoder.encode(t, "UTF-8")
     else -> "https://$t" } }
 
-/** Ad/tracker host blocklist (Peter Lowe's list, fetched at runtime and cached a week; nothing bundled). Blocks a host and its subdomains. */
+/** DNS-based blocking on top of [AdHosts], for this browser only. */
 private object Ads { // ponytail: DoH answer cache never expires within a session; fine for a blocklist
-    @Volatile var hosts: Set<String> = emptySet()
-    suspend fun load(dir: java.io.File) = withContext(Dispatchers.IO) {
-        if (hosts.isNotEmpty()) return@withContext
-        val f = java.io.File(dir, "adhosts.txt")
-        if (!f.exists() || System.currentTimeMillis() - f.lastModified() > 7 * 86_400_000L) runCatching {
-            f.writeText(java.net.URL("https://pgl.yoyo.org/adservers/serverlist.php?hostformat=nohtml&showintro=0&mimetype=plaintext").readText())
-        }
-        if (f.exists()) hosts = f.readLines().map { it.trim().lowercase() }.filter { it.isNotEmpty() && !it.startsWith("#") }.toHashSet()
-    }
     /** DoH endpoint from the server's setting ("" = off). Per-app: only this browser asks, the TV's own DNS is untouched. */
     @Volatile var doh = ""
     private val seen = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
@@ -86,26 +88,77 @@ private object Ads { // ponytail: DoH answer cache never expires within a sessio
             rcode == 3 || (an > 0 && r.size >= 4 && r.takeLast(4).all { it.toInt() == 0 })
         }.getOrDefault(false) }
     }
-    fun blocked(host: String?): Boolean { var h = host?.lowercase() ?: return false; val set = hosts
-        while (true) { if (h in set) return true; val i = h.indexOf('.'); if (i < 0 || h.indexOf('.', i + 1) < 0) return false; h = h.substring(i + 1) } }
 }
 
 /** Largest visible <video> on the page: count (to show the button), stretch it over the viewport (works without a user gesture, unlike requestFullscreen), put it back. */
 private const val VIDEO_COUNT_JS = "(function(){return [].filter.call(document.querySelectorAll('video,iframe'),function(x){var r=x.getBoundingClientRect();return r.width>=(x.tagName=='IFRAME'?400:200)&&r.height>=(x.tagName=='IFRAME'?220:100)}).length})()"
-private const val VIDEO_FULL_JS = "(function(){var l=[].slice.call(document.querySelectorAll('video,iframe')).sort(function(a,b){return b.clientWidth*b.clientHeight-a.clientWidth*a.clientHeight}),v=l[0];if(!v||v.clientWidth<100)return 0;window.__hmpS=[];for(var e=v;e;e=e.parentElement){window.__hmpS.push([e,e.getAttribute('style')||'']);if(e!==v)e.style.cssText+=';transform:none!important;overflow:visible!important;contain:none!important;filter:none!important;backdrop-filter:none!important;perspective:none!important;will-change:auto!important;container-type:normal!important;content-visibility:visible!important;clip-path:none!important;z-index:2147483647!important;'}document.documentElement.style.cssText+=';overflow:hidden!important;';document.body.style.cssText+=';overflow:hidden!important;';scrollTo(0,0);var fit=function(){v.style.setProperty('width',innerWidth+'px','important');v.style.setProperty('height',innerHeight+'px','important')};v.style.cssText+=';position:fixed!important;left:0!important;top:0!important;max-width:none!important;max-height:none!important;z-index:2147483647!important;background:#000!important;object-fit:contain!important;';fit();window.__hmpFit=fit;addEventListener('resize',fit);try{if(v.play)v.play()}catch(x){}return v.tagName=='IFRAME'?2:1})()"
-private const val VIDEO_RESTORE_JS = "(function(){removeEventListener('resize',window.__hmpFit);(window.__hmpS||[]).forEach(function(p){p[0].setAttribute('style',p[1])});window.__hmpS=null})()"
+private val VIDEO_FULL_JS = """
+    (function() {
+        var active = window.__hmpFullscreen;
+        if (active) return active.mode;
+        var media = Array.from(document.querySelectorAll('video,iframe'));
+        media.sort(function(a, b) { return b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight });
+        var selected = media[0];
+        if (!selected || selected.clientWidth < 100) return 0;
+        var state = {
+            mode: selected.tagName === 'IFRAME' ? 2 : 1,
+            video: selected.tagName === 'VIDEO' ? selected : null,
+            styles: [],
+            scrollX: scrollX,
+            scrollY: scrollY
+        };
+        window.__hmpFullscreen = state;
+        for (var element = selected; element; element = element.parentElement) {
+            state.styles.push([element, element.getAttribute('style')]);
+            if (element !== selected) {
+                element.style.cssText += ';transform:none!important;overflow:visible!important;contain:none!important;filter:none!important;backdrop-filter:none!important;perspective:none!important;will-change:auto!important;container-type:normal!important;content-visibility:visible!important;clip-path:none!important;z-index:2147483647!important;';
+            }
+        }
+        document.documentElement.style.setProperty('overflow', 'hidden', 'important');
+        document.body.style.setProperty('overflow', 'hidden', 'important');
+        scrollTo(0, 0);
+        selected.style.cssText += ';position:fixed!important;left:0!important;top:0!important;max-width:none!important;max-height:none!important;z-index:2147483647!important;background:#000!important;object-fit:contain!important;';
+        state.fit = function() {
+            selected.style.setProperty('width', innerWidth + 'px', 'important');
+            selected.style.setProperty('height', innerHeight + 'px', 'important');
+        };
+        state.fit();
+        addEventListener('resize', state.fit);
+        if (state.video) state.video.play().catch(function() {});
+        return state.mode;
+    })()
+""".trimIndent()
+private val VIDEO_RESTORE_JS = """
+    (function() {
+        var state = window.__hmpFullscreen;
+        if (!state) return;
+        removeEventListener('resize', state.fit);
+        state.styles.forEach(function(pair) {
+            if (pair[1] === null) pair[0].removeAttribute('style');
+            else pair[0].setAttribute('style', pair[1]);
+        });
+        delete window.__hmpFullscreen;
+        scrollTo(state.scrollX, state.scrollY);
+    })()
+""".trimIndent()
 
 /** A plain web browser: address bar + back/forward/reload over a WebView. The remote's D-pad walks the page's links; OK follows one. Back goes back in history first. */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-fun BrowserTab(onPlayUrl: (url: String, referer: String, title: String) -> Unit = { _, _, _ -> }, onFullscreen: (Boolean) -> Unit = {}) {
+internal fun BrowserTab(
+    browserOwner: Api.PlaybackOwner,
+    bookmarks: TvBookmarks,
+    onPlayUrl: (url: String, referer: String, title: String) -> Unit,
+    onFullscreen: (Boolean) -> Unit,
+) {
     var web by remember { mutableStateOf<WebView?>(null) }
     var addr by remember { mutableStateOf(lastUrl) }
     var canBack by remember { mutableStateOf(false) }
     var canFwd by remember { mutableStateOf(false) }
     var cursor by remember { mutableStateOf(true) } // D-pad drives a pointer (Menu switches to walking links); pushing up past the page top hands focus to the toolbar
     var ads by remember { mutableStateOf(true) }
+    var scripts by remember { mutableStateOf(true) }
     var pos by remember { mutableStateOf(Offset(400f, 300f)) }
     var box by remember { mutableStateOf(IntSize(1, 1)) }
     var zoomPct by remember { mutableIntStateOf(100) } // page zoom, tracked from the WebView's own scale changes
@@ -122,52 +175,75 @@ fun BrowserTab(onPlayUrl: (url: String, referer: String, title: String) -> Unit 
     LaunchedEffect(pos, fs) { idle = false; delay(3000); idle = true }
     DisposableEffect(Unit) { onDispose { onFullscreen(false) } }
     val ctx = LocalContext.current
-    val prefs = remember { ctx.getSharedPreferences("browser", 0) }
-    // bookmarks live on this TV only: one "title<TAB>url" per line
-    var marks by remember { mutableStateOf(prefs.getString("marks", "")!!.lines().filter { '\t' in it }.map { it.substringBefore('\t') to it.substringAfter('\t') }) }
+    val marks = bookmarks.marks
     var panel by remember { mutableStateOf(false) }
     val found = remember { mutableStateListOf<SeenVideo>() }
     var vidPanel by remember { mutableStateOf(false) }
+    var download by remember { mutableStateOf<BrowserDownload?>(null) }
     var pageTitle by remember { mutableStateOf("") }
     val topFr = remember { androidx.compose.ui.focus.FocusRequester() }
     val vidFr = remember { androidx.compose.ui.focus.FocusRequester() }
     LaunchedEffect(panel, vidPanel) { if (panel || vidPanel) { delay(80); runCatching { (if (panel) topFr else vidFr).requestFocus() } } } // a side panel takes focus when it opens, else Down would steer the page cursor
     fun closePanel() { web?.requestFocus(); panel = false; vidPanel = false } // hand focus to the page first: a focused button that vanishes drops focus to the tab bar, which opens Home
-    fun saveMarks(m: List<Pair<String, String>>) { marks = m; prefs.edit().putString("marks", m.joinToString("\n") { "${it.first.replace('\t', ' ').replace('\n', ' ')}\t${it.second}" }).apply() }
-    LaunchedEffect(Unit) { Ads.load(ctx.filesDir); Ads.doh = runCatching { Api.dns() }.getOrDefault("").let { if (Regex("[0-9a-f]{6}").matches(it)) "https://dns.nextdns.io/$it" else it } }
-    BackHandler(enabled = panel || vidPanel) { closePanel() }
+    val browserScope = rememberCoroutineScope()
+    LaunchedEffect(panel) { if (panel) bookmarks.refresh() }
+    LaunchedEffect(browserOwner, web, bookmarks.synchronized) {
+        val current = web ?: return@LaunchedEffect
+        while (bookmarks.synchronized) {
+            val link = try { Api.suppliedUrl(browserOwner) }
+            catch (error: CancellationException) { throw error }
+            catch (_: Exception) { null }
+            link?.let { browserAddress(it)?.let(current::loadUrl) }
+            delay(2500)
+        }
+    }
+    fun saveMarks(updated: List<TvBookmark>) {
+        browserScope.launch { bookmarks.replace(updated) }
+    }
+    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { AdHosts.load(ctx.filesDir) }; Ads.doh = runCatching { Api.dns() }.getOrDefault("").let { if (Regex("[0-9a-f]{6}").matches(it)) "https://dns.nextdns.io/$it" else it } }
     BackHandler(enabled = canBack && !cursor) { web?.goBack() }
+    BackHandler(enabled = panel || vidPanel) { closePanel() }
     LaunchedEffect(web) { while (true) { delay(2000); web?.evaluateJavascript(VIDEO_COUNT_JS) { videos = it?.trim('"')?.toIntOrNull() ?: 0 } } }
     BackHandler(enabled = pageFs) { web?.evaluateJavascript(VIDEO_RESTORE_JS, null); pageFs = false; ifr = false }
     BackHandler(enabled = custom != null) { customCb?.onCustomViewHidden(); custom = null; customCb = null }
     fun applyZoom(w: WebView?) { w?.evaluateJavascript("document.documentElement.style.zoom=" + zoomPct / 100f, null) }
     val focusMgr = LocalFocusManager.current
     /** Drives the page's biggest (or last stretched) <video> itself, so any site's player works without reaching its own buttons. */
-    fun vid(body: String, cb: (String?) -> Unit = {}) { web?.evaluateJavascript("(function(){var v=window.__hmpV;if(!v||!v.isConnected||!v.play)v=[].slice.call(document.querySelectorAll('video')).sort(function(a,b){return b.clientWidth*b.clientHeight-a.clientWidth*a.clientHeight})[0];if(!v)return 0;$body;return 1})()", cb) }
+    fun vid(body: String, cb: (String?) -> Unit = {}) { web?.evaluateJavascript("(function(){var active=window.__hmpFullscreen,v=active&&active.video;if(!v||!v.isConnected||!v.play)v=[].slice.call(document.querySelectorAll('video')).sort(function(a,b){return b.clientWidth*b.clientHeight-a.clientWidth*a.clientHeight})[0];if(!v)return 0;$body;return 1})()", cb) }
     fun tap(x: Float, y: Float) { web?.let { w -> val t = SystemClock.uptimeMillis()
         for (a in intArrayOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) MotionEvent.obtain(t, t + 40, a, x, y, 0).also { w.dispatchTouchEvent(it); it.recycle() } } }
     fun toggle() = vid("if(v.paused)v.play();else v.pause()") { if (it != "1") tap(box.width / 2f, box.height / 2f) } // a video in a foreign iframe cannot be scripted: press its middle instead
     fun seek(d: Int) = vid("v.currentTime=Math.max(0,v.currentTime+($d))") { if (it != "1") { val c = if (d < 0) android.view.KeyEvent.KEYCODE_DPAD_LEFT else android.view.KeyEvent.KEYCODE_DPAD_RIGHT; web?.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, c)); web?.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, c)) } } // foreign iframe player: its own arrow-key seek
     fun speed(d: Int) = vid("var r=[0.5,0.75,1,1.25,1.5,2],i=r.indexOf(v.playbackRate);if(i<0)i=2;v.playbackRate=r[Math.max(0,Math.min(5,i+($d)))]")
-    fun goFull() { web?.requestFocus(); web?.evaluateJavascript(VIDEO_FULL_JS) { if (it == "1") { pageFs = true; vid("if(v.paused)v.play()") } else if (it == "2") { pageFs = true; ifr = true; cursor = true } else tap(box.width / 2f, box.height / 2f) } } // no video found: click the page's own play button
+    fun goFull() { web?.requestFocus(); web?.evaluateJavascript(VIDEO_FULL_JS) { if (it == "1") { pageFs = true } else if (it == "2") { pageFs = true; ifr = true; cursor = true } else tap(box.width / 2f, box.height / 2f) } } // no video found: click the page's own play button
     var st by remember { mutableStateOf(listOf(0.0, 0.0, 1.0, 1.0)) } // the stretched video's time, length, paused, speed
     var ctl by remember { mutableIntStateOf(0) }; var showCtl by remember { mutableStateOf(false) } // control bar shows for a few seconds after any key
     LaunchedEffect(ctl) { if (ctl > 0) { showCtl = true; delay(4000); showCtl = false } }
-    LaunchedEffect(showCtl) { while (showCtl) { web?.evaluateJavascript("(function(){var v=window.__hmpV;return v&&v.play?[v.currentTime,v.duration||0,v.paused?1:0,v.playbackRate].join():''})()") { r -> r?.trim('"')?.split(',')?.mapNotNull { it.toDoubleOrNull() }?.takeIf { it.size == 4 }?.let { st = it } }; delay(500) } }
+    LaunchedEffect(showCtl) { while (showCtl) { web?.evaluateJavascript("(function(){var active=window.__hmpFullscreen,v=active&&active.video;return v&&v.play?[v.currentTime,Number.isFinite(v.duration)?v.duration:0,v.paused?1:0,v.playbackRate].join():''})()") { r -> r?.trim('"')?.split(',')?.mapNotNull { it.toDoubleOrNull() }?.takeIf { it.size == 4 }?.let { st = it } }; delay(500) } }
     fun zoom(f: Float) { zoomPct = if (f == 0f) 100 else (zoomPct * f).toInt().coerceIn(30, 300); applyZoom(web) }
     Column(Modifier.fillMaxSize()) {
         if (!fs) Row(Modifier.padding(horizontal = 48.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = { web?.goBack() }, enabled = canBack) { Text("◀") }
             Button(onClick = { web?.goForward() }, enabled = canFwd) { Text("▶") }
             Button(onClick = { web?.reload() }) { Text("⟳") }
-            BasicTextField(addr, { addr = it }, Modifier.weight(1f).background(Color(0xFF222222)).padding(12.dp), singleLine = true,
+            TvTextField(addr, { addr = it }, Modifier.weight(1f).background(Color(0xFF222222)).padding(12.dp), singleLine = true,
                 textStyle = TextStyle(color = Color.White, fontSize = 16.sp), cursorBrush = SolidColor(Color.White),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
-                keyboardActions = KeyboardActions(onGo = { web?.loadUrl(toUrl(addr)) }))
+                keyboardActions = KeyboardActions(onGo = { browserAddress(toUrl(addr))?.let { web?.loadUrl(it) } }))
             Button(onClick = { cursor = !cursor; if (cursor) web?.requestFocus() }) { Text(if (cursor) "◎ ●" else "◎") }
             if (found.isNotEmpty()) Button(onClick = { vidPanel = !vidPanel; panel = false }) { Text("▶ ${found.size}") }
             Button(onClick = { panel = !panel; vidPanel = false }) { Text(if (panel) "★ ●" else "★") }
-            Button(onClick = { ads = !ads }) { Text(if (ads) "Hide ads ✓" else "Hide ads") }
+            Button(onClick = {
+                ads = !ads
+                (ctx as? android.app.Activity)?.let { saveBrowserShield(it, web?.url, ads) }
+                web?.reload()
+            }) { Text(if (ads) "Hide ads ✓" else "Hide ads") }
+            Button(onClick = {
+                scripts = !scripts
+                (ctx as? android.app.Activity)?.let { saveBrowserScripts(it, web?.url, scripts) }
+                web?.settings?.javaScriptEnabled = scripts
+                web?.reload()
+            }) { Text(if (scripts) "No JS" else "No JS ✓") }
             Button(onClick = { zoom(1f / 1.15f) }) { Text("－") }
             Button(onClick = { zoom(1.15f) }) { Text("＋") }
             Button(onClick = { goFull() }) { Text(if (videos > 0) "⛶ ●" else "⛶") }
@@ -207,6 +283,14 @@ fun BrowserTab(onPlayUrl: (url: String, referer: String, title: String) -> Unit 
             }
         }) {
         AndroidView(factory = { c -> WebView(c).apply {
+            (ctx as? android.app.Activity)?.let { configureExternalBrowser(this, it) }
+            setDownloadListener { url, agent, disposition, mime, length ->
+                if (download == null) {
+                    panel = false
+                    vidPanel = false
+                    download = BrowserDownload(this, url.orEmpty(), agent, disposition, mime, length)
+                }
+            }
             settings.javaScriptEnabled = true; settings.domStorageEnabled = true; settings.mediaPlaybackRequiresUserGesture = false
             settings.setSupportZoom(true); settings.builtInZoomControls = true; settings.displayZoomControls = false
             settings.loadWithOverviewMode = true; settings.useWideViewPort = true
@@ -217,35 +301,70 @@ fun BrowserTab(onPlayUrl: (url: String, referer: String, title: String) -> Unit 
                 override fun onShowCustomView(v: View, cb: CustomViewCallback) { custom = v; customCb = cb }
                 override fun onHideCustomView() { custom = null; customCb = null }
                 override fun onReceivedTitle(v: WebView, t: String?) { pageTitle = t ?: "" }
+                override fun onPermissionRequest(request: android.webkit.PermissionRequest?) {
+                    val activity = ctx as? android.app.Activity
+                    if (activity == null) request?.deny()
+                    else activity.runOnUiThread { protectedPlayback(activity, request) }
+                }
             }
             webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+                    request.isForMainFrame && browserAddress(request.url.toString(), view.url, ads, request.isRedirect) == null
                 override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): WebResourceResponse? {
                     val u = r.url.toString()
                     if (MEDIA.containsMatchIn(u) && found.none { it.url == u }) found.add(SeenVideo(u, r.requestHeaders["Referer"] ?: lastUrl)) // the player iframe's own address is what the stream host expects as Referer
-                    val blk = ads && (Ads.blocked(r.url.host) || Ads.dnsBlocked(r.url.host))
-                    android.util.Log.d("hmpBrowser", (if (blk) "BLOCK " else "ok ") + u.take(160))
+                    val blk = ads && (browserResourceBlocked(u, r.isForMainFrame) || Ads.dnsBlocked(r.url.host))
                     return if (blk) WebResourceResponse("text/plain", "utf-8", java.io.ByteArrayInputStream(ByteArray(0))) else null
                 }
-                override fun onPageFinished(v: WebView, url: String?) { if (zoomPct != 100) applyZoom(v) }
-                override fun doUpdateVisitedHistory(v: WebView, url: String, isReload: Boolean) { if (url != lastUrl) found.clear(); lastUrl = url; addr = url; canBack = v.canGoBack(); canFwd = v.canGoForward() }
+                // JavaScript off is per site, and only counts if set before the document runs
+                override fun onPageStarted(v: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+                    scripts = (ctx as? android.app.Activity)?.let { browserScripts(it, url) } ?: true
+                    v.settings.javaScriptEnabled = scripts
+                }
+                override fun onPageFinished(v: WebView, url: String?) { if (zoomPct != 100) applyZoom(v); if (ads && scripts) hideAdBoxes(v) }
+                override fun doUpdateVisitedHistory(v: WebView, url: String, isReload: Boolean) { if (url != lastUrl) found.clear()
+                    lastUrl = url; addr = url; canBack = v.canGoBack(); canFwd = v.canGoForward()
+                    ads = (ctx as? android.app.Activity)?.let { browserShield(it, url) } ?: true }
             }
             loadUrl(lastUrl); web = this
         } }, modifier = Modifier.fillMaxSize(), onRelease = { it.destroy() })
         custom?.let { v -> AndroidView(factory = { (v.parent as? ViewGroup)?.removeView(v); v }, modifier = Modifier.fillMaxSize()) }
         if (panel && !fs) Column(Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(340.dp).background(Color(0xEE111111)).padding(12.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Bookmarks", fontSize = 20.sp)
-            val here = web?.url ?: addr
-            if (marks.any { it.second == here }) Button(onClick = { saveMarks(marks.filter { it.second != here }); runCatching { topFr.requestFocus() } }, modifier = Modifier.fillMaxWidth().focusRequester(topFr)) { Text("★ Remove this page") }
-            else Button(onClick = { saveMarks(marks + ((web?.title?.takeIf { it.isNotBlank() } ?: here) to here)); runCatching { topFr.requestFocus() } }, modifier = Modifier.fillMaxWidth().focusRequester(topFr)) { Text("＋ Bookmark this page") }
+            val here = web?.url?.let { browserAddress(it) }
+            val savedHere = marks.any { it.u == here }
+            if (here != null && bookmarks.editable) {
+                Button(onClick = {
+                    val title = web?.title?.takeIf { it.isNotBlank() } ?: here
+                    saveMarks(if (savedHere) marks.filter { it.u != here } else marks + TvBookmark(title.take(200), here))
+                }, modifier = Modifier.fillMaxWidth().focusRequester(topFr)) {
+                    Text(if (savedHere) "★ Remove this page" else "＋ Bookmark this page")
+                }
+            } else {
+                Button(onClick = { browserScope.launch { bookmarks.refresh() } },
+                    modifier = Modifier.fillMaxWidth().focusRequester(topFr)) { Text("Reload bookmarks") }
+            }
+            if (bookmarks.message.isNotEmpty()) Text(bookmarks.message)
             if (marks.isEmpty()) Text("No bookmarks yet", color = Color.Gray)
-            for ((t, u) in marks) Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Button(onClick = { web?.loadUrl(u); closePanel() }, modifier = Modifier.weight(1f)) { Text(t, maxLines = 1) }
-                Button(onClick = { saveMarks(marks - (t to u)); runCatching { topFr.requestFocus() } }) { Text("✕") }
+            for (mark in marks) Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Button(onClick = { browserAddress(mark.u)?.let { web?.loadUrl(it) }; closePanel() }, modifier = Modifier.weight(1f)) {
+                    Text(mark.t.ifBlank { mark.u }, maxLines = 1)
+                }
+                if (bookmarks.editable) Button(onClick = { runCatching { topFr.requestFocus() }; saveMarks(marks - mark) },
+                    enabled = !bookmarks.busy) { Text("✕") }
             }
         }
         if (vidPanel && !fs) Column(Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(420.dp).background(Color(0xEE111111)).padding(12.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Detected videos", fontSize = 20.sp)
             for ((n, f) in found.withIndex()) Button(onClick = { closePanel(); goFull() }, modifier = Modifier.fillMaxWidth().then(if (n == 0) Modifier.focusRequester(vidFr) else Modifier)) { Text(pageTitle.ifBlank { "Video" } + "  ·  " + (MEDIA.find(f.url)?.groupValues?.get(1)?.uppercase() ?: ""), maxLines = 1) }
+        }
+        download?.let { request ->
+            key(request) {
+                BrowserDownloadDialog(request) {
+                    download = null
+                    web?.post { web?.requestFocus() }
+                }
+            }
         }
         if (videos > 0 && !fs && !panel && !vidPanel) Button(onClick = { goFull() }, modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp)) { Text("FULLSCREEN ⛶") } // as BrowseHere: a pill over the video, reached with Down from the toolbar
         if (fs && showCtl && custom == null && st[1] > 0) Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0xCC000000)).padding(horizontal = 40.dp, vertical = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

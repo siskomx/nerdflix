@@ -65,13 +65,18 @@ export function videoArgs(encoder: string, plan: HlsPlan, soft = false): string[
 /** `soft`: skip GPU decode (the retry after a source the GPU could not decode). */
 export function buildHlsArgs(file: string, plan: HlsPlan, startAt: number, encoder: string, outDir: string, soft = false): string[] {
   const audioMap = plan.audioIndex != null ? `0:${plan.audioIndex}` : "0:a:0?";
+  // Bitmap cues may start before the nearest video keyframe. Read just that subtitle stream
+  // from the beginning, leaving the original timestamps and the audio/video seek intact.
+  const subtitlePreroll = plan.burnSub != null && plan.video !== "none" && startAt > 0;
+  const subtitleInput = subtitlePreroll ? 1 : 0;
   return [
     "-hide_banner", "-loglevel", "error", "-nostdin", ...hwInit(encoder),
     ...(startAt > 0 ? ["-ss", String(startAt)] : []),
     ...(!soft && gpuPipeline(encoder, plan) ? GPU_DECODE : []),
     ...demuxer(file), "-i", file,
+    ...(subtitlePreroll ? ["-discard", "all", `-discard:${plan.burnSub}`, "none", ...demuxer(file), "-i", file] : []),
     ...(plan.video === "none" ? [] : plan.burnSub != null
-      ? ["-filter_complex", `[0:v:0]${[...(plan.tonemap ? [TONEMAP] : []), "null"].join(",")}[b];[b][0:${plan.burnSub}]overlay${plan.height ? `,scale=-2:${plan.height}` : ""}${encoder === "h264_vaapi" ? `,${VAAPI_UPLOAD}` : ""}[v]`, "-map", "[v]"]
+      ? ["-filter_complex", `[0:v:0]${[...(plan.tonemap ? [TONEMAP] : []), "null"].join(",")}[b];[b][${subtitleInput}:${plan.burnSub}]overlay${plan.height ? `,scale=-2:${plan.height}` : ""}${encoder === "h264_vaapi" ? `,${VAAPI_UPLOAD}` : ""}[v]`, "-map", "[v]"]
       : ["-map", "0:v:0"]),
     "-map", audioMap,
     "-sn", "-dn",
@@ -117,7 +122,7 @@ export interface LiveTrack { index: number; lang: string | null; codec: string }
 export interface HlsSession { sid: string; dir: string; proc: ChildProcess; lastAccess: number; startAt: number; done: boolean; failed?: string; tag?: string; audio?: LiveTrack[]; subs?: LiveTrack[] }
 
 /** Subtitle codecs that are pictures (can be burned in with overlay); text ones (teletext, subrip...) cannot. */
-const BITMAP_SUBS = new Set(["dvb_subtitle", "dvdsub", "hdmv_pgs_subtitle", "xsub"]);
+const BITMAP_SUBS = new Set(["dvb_subtitle", "dvd_subtitle", "dvdsub", "hdmv_pgs_subtitle", "xsub"]);
 /** The audio and picture-subtitle streams ffmpeg lists for an input ("Stream #0:1[0x1100](spa): Audio: ac3 ..."), read from its log. */
 export function parseStreams(log: string): { audio: LiveTrack[]; subs: LiveTrack[] } {
   const audio: LiveTrack[] = [], subs: LiveTrack[] = [];
@@ -193,9 +198,9 @@ export class HlsManager {
     return s;
   }
 
-  get(sid: string): HlsSession | undefined {
+  get(sid: string, refresh = true): HlsSession | undefined {
     const s = this.sessions.get(sid);
-    if (s) s.lastAccess = this.o.now();
+    if (s && refresh) s.lastAccess = this.o.now();
     return s;
   }
 
@@ -223,7 +228,7 @@ export class HlsManager {
   async waitFor(s: HlsSession, name: string, timeoutMs = 20_000): Promise<string | undefined> {
     const path = join(s.dir, name);
     const t0 = Date.now();
-    while (Date.now() - t0 < timeoutMs) {
+    while (this.sessions.get(s.sid) === s && Date.now() - t0 < timeoutMs) {
       if (existsSync(path)) {
         if (name !== "index.m3u8" || readFileSync(path, "utf8").includes("#EXTINF")) return path;
       }

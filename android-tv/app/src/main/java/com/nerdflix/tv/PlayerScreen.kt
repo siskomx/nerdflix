@@ -3,6 +3,7 @@ package com.nerdflix.tv
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.ContentScale
@@ -17,9 +18,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.nativeKeyCode
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -29,19 +32,49 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.ui.PlayerView
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Text
+import androidx.tv.material3.MaterialTheme
+import com.google.android.gms.cast.framework.CastSession
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** The viewer's last explicit picks, kept for the app session so the next episode starts the same way. */
 private object Picks { var subOff = false; var subLang: String? = null; var audioLang: String? = null }
+
+private class ReceiverPlayback(
+    val name: String,
+    val session: CastSession,
+    val sid: String?,
+    private val timeline: CastTimeline,
+) {
+    private var lastPosition = timeline.position(null)
+    fun position(): Double {
+        session.remoteMediaClient?.takeIf { it.hasMediaSession() }?.let {
+            lastPosition = timeline.position(it.approximateStreamPosition)
+        }
+        return lastPosition
+    }
+}
 
 /**
  * Asks the server how to play the file (direct or HLS), plays it, resumes from the saved position and saves progress every 10 s.
@@ -50,23 +83,35 @@ private object Picks { var subOff = false; var subLang: String? = null; var audi
  */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chans: List<LiveChannel> = emptyList(), onNumber: (String) -> Boolean = { false }, onPick: (LiveChannel) -> Unit = {}, pool: List<LiveChannel> = chans, favs: Set<String> = emptySet(), zapMode: String = "All", onFav: () -> Unit = {}, onZapMode: () -> Unit = {}, onNext: (Item) -> Unit = {}, queueNext: (Item) -> Item? = { null }, hidden: Boolean = false, onMini: () -> Unit = {}) {
+internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {},
+    chans: List<LiveChannel> = emptyList(), recent: List<Int> = emptyList(),
+    onNumber: suspend (String) -> Boolean = { false }, onPick: (LiveChannel) -> Unit = {},
+    navigation: LiveZap = LiveZap(), favs: Set<String> = emptySet(), zapMode: String = "All",
+    onFav: () -> Unit = {}, onZapMode: () -> Unit = {}, onNext: (Item) -> Unit = {},
+    queueNext: (Item) -> Item? = { null }, hidden: Boolean = false, onMini: () -> Unit = {},
+    onProgressSettled: () -> Unit = {}, profileAutoSkip: Boolean? = null, onProfileLook: (TvLook) -> Unit = {},
+) {
     val ctx = LocalContext.current
+    val accent = MaterialTheme.colorScheme.primary
     var error by remember { mutableStateOf("") }
+    val owner = remember { Api.playbackOwner(item) }
+    val channelsById = remember(chans) { chans.associateBy { it.id } }
+    val localRecent = if (item.type == "live" && item.overview != "radio") LiveHistory.ids(ctx, owner) else emptyList()
     val player = remember { ExoPlayer.Builder(ctx).setSeekBackIncrementMs(10_000).setSeekForwardIncrementMs(10_000).build() }
     var sid by remember { mutableStateOf<String?>(null) }
     var pb by remember { mutableStateOf<Playback?>(null) }
     var base by remember { mutableDoubleStateOf(0.0) } // seconds the current HLS session starts at
     var chose by remember { mutableStateOf(false) } // a subtitle choice exists (viewer's or applied); the server's suggestion is only used before that
     var subIdx by remember { mutableIntStateOf(-1) }
+    var bitmapSub by remember { mutableStateOf<Int?>(null) }
     var audioIdx by remember { mutableStateOf<Int?>(null) }
     var liveSub by remember { mutableStateOf<Int?>(null) } // live: picture subtitle stream burned into the transcode
     var menu by remember { mutableStateOf(false) }
     var fit by remember { mutableIntStateOf(androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT) }
     var zoom by remember { mutableFloatStateOf(1f) }
     var routes by remember { mutableStateOf<List<androidx.mediarouter.media.MediaRouter.RouteInfo>>(emptyList()) }
-    var castTo by remember { mutableStateOf<String?>(null) }
-    var castBase by remember { mutableDoubleStateOf(0.0) }
+    var cast by remember { mutableStateOf<ReceiverPlayback?>(null) }
+    var connectingCast by remember { mutableStateOf(false) }
     var speed by remember { mutableFloatStateOf(1f) }
     var chapters by remember { mutableStateOf<List<Chapter>>(emptyList()) }
     var sheet by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
@@ -76,21 +121,40 @@ fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chan
     var ctrl by remember { mutableStateOf(false) } // the on-screen controller is showing
     var scrub by remember { mutableStateOf<Long?>(null) } // seconds under the seek-bar handle while scrubbing
     val live = item.type == "live"
+    val webVideo = item.type == "web"
+    var mirror by remember(item.id) { mutableIntStateOf(item.webMirror) }
     val radio = live && item.overview == "radio"
     val vizPrefs = remember { ctx.getSharedPreferences("hmp", 0) }
     var vizStyle by remember { mutableStateOf(vizPrefs.getString("viz_style", "auto") ?: "auto") }
     val isAudio = radio || item.type == "audio" || item.type == "track"
     var heard by remember(item.id) { mutableStateOf<String?>(null) } // radio "now playing" from the stream's own metadata
-    LaunchedEffect(item.id) { while (radio) { heard = runCatching { Api.nowPlaying(-item.id) }.getOrNull(); delay(15_000) } }
+    LaunchedEffect(item.id) { while (radio) { heard = runCatching { Api.nowPlaying(-item.id, owner) }.getOrNull(); delay(15_000) } }
     val scope = rememberCoroutineScope()
     val firstOption = remember { androidx.compose.ui.focus.FocusRequester() }
-    LaunchedEffect(menu, pb) { if (menu && pb != null) { delay(100); runCatching { firstOption.requestFocus() } } } // the player view holds focus otherwise
+    LaunchedEffect(menu, pb, cast) { if (menu && pb != null) { delay(100); runCatching { firstOption.requestFocus() } } } // the player view holds focus otherwise
 
     // YouTube-style: paused for a moment -> a row of "More like this" on top; Up from the controls moves into it.
     var similar by remember { mutableStateOf<List<Item>>(emptyList()) }
     var paused by remember { mutableStateOf(false) }
     var recs by remember { mutableStateOf(false) }
-    LaunchedEffect(item.id) { similar = if (live || item.type !in listOf("movie", "episode")) emptyList() else runCatching { Api.movie(item.id).similar }.getOrDefault(emptyList()) }
+    LaunchedEffect(item.id) { similar = if (live || item.type !in listOf("movie", "episode")) emptyList() else runCatching { Api.movie(item.id, owner).similar.map(owner::item) }.getOrDefault(emptyList()) }
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onTracksChanged(tracks: Tracks) {
+                val playback = pb?.takeIf { it.mode == "direct" && it.audio.size > 1 } ?: return
+                val groups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+                if (groups.size != playback.audio.size) return
+                val selected = playback.audio.indexOfFirst { it.index == playback.audioIndex }
+                val group = groups.getOrNull(selected) ?: return
+                if (group.isSelected || !group.isTrackSupported(0)) return
+                player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                    .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, 0))
+                    .build()
+            }
+        }
+        player.addListener(listener)
+        onDispose { player.removeListener(listener) }
+    }
     DisposableEffect(item.id) {
         val l = object : Player.Listener { override fun onPlayWhenReadyChanged(w: Boolean, r: Int) { paused = !w } }
         player.addListener(l); onDispose { player.removeListener(l) }
@@ -99,83 +163,164 @@ fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chan
     if (recs && !menu) BackHandler { recs = false }
 
     suspend fun load(pos: Double) {
+        if (cast != null) return
         try {
-            var p = if (live) Api.livePlayback(-item.id, sid, audioIdx, liveSub, direct = radio && !force) else // radio: the station's own address, played straight from the internet
-                 Api.playback(item.id, pos, audioIdx, force) // live: negative id = channel id
-            if (!live && audioIdx == null && !chose) { // same audio language as the viewer last picked, if this file has it
+            var offlineDirect = false
+            var p = when {
+                live -> try {
+                    Api.livePlayback(-item.id, sid, audioIdx, liveSub, direct = radio && !force, owner = owner)
+                } catch (error: java.io.IOException) {
+                    if (force || !offlineLiveFailure(error)) throw error
+                    val url = Api.offlineStream(owner, radio, -item.id) ?: throw error
+                    offlineDirect = true
+                    Playback("direct", url)
+                }
+                webVideo -> Api.webPlayback(owner, item.id, mirror, pos, sid, audioIdx).also {
+                    mirror = it.server ?: mirror
+                    audioIdx = it.audioIndex
+                }
+                else -> Api.playback(item.id, pos, audioIdx, force, bitmapSub, owner)
+            }
+            if (!live && !webVideo && audioIdx == null && !chose) { // same audio language as the viewer last picked, if this file has it
                 val want = Picks.audioLang?.let { l -> p.audio.firstOrNull { it.lang == l } }
-                if (want != null && want.index != p.audioIndex) { audioIdx = want.index; p = Api.playback(item.id, pos, audioIdx, force) }
+                if (want != null && want.index != p.audioIndex) { audioIdx = want.index; p = Api.playback(item.id, pos, audioIdx, force, bitmapSub, owner) }
             }
             if (!live && !chose) { // otherwise the server's language policy suggestion, unless the viewer turned subtitles off earlier
                 subIdx = if (Picks.subOff) -1 else Picks.subLang?.let { l -> p.subtitles.firstOrNull { it.lang == l }?.index } ?: p.subtitleIndex ?: -1
                 chose = true
             }
-            sid?.let { old -> runCatching { Api.stopSession(old) } }
-            sid = p.sid; pb = p
-            base = if (p.sid != null) pos else 0.0
-            val mi = MediaItem.Builder().setUri(Api.absolute(p.url))
-            p.subtitles.firstOrNull { it.index == subIdx }?.url?.let { u ->
-                mi.setSubtitleConfigurations(listOf(MediaItem.SubtitleConfiguration.Builder(android.net.Uri.parse(Api.absolute(u))).setMimeType(MimeTypes.TEXT_VTT).setSelectionFlags(androidx.media3.common.C.SELECTION_FLAG_DEFAULT).build()))
+            sid?.let { old -> runCatching { Api.stopSession(owner, old) } }
+            sid = p.sid
+            pb = null
+            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                .clearOverridesOfType(C.TRACK_TYPE_AUDIO).build()
+            base = if (p.sid != null) p.start ?: pos else 0.0
+            val mediaUrl = if (live && p.mode == "direct" && p.sid == null) {
+                val stream = java.net.URI(p.url)
+                if (stream.isAbsolute) {
+                    require(stream.scheme in setOf("http", "https") && stream.host != null && stream.userInfo == null)
+                    p.url // Media3 opens the station stream without server credentials.
+                } else owner.absolute(p.url)
+            } else owner.absolute(p.url)
+            val mi = MediaItem.Builder().setUri(mediaUrl)
+            val subtitle = p.subtitles.firstOrNull { it.index == subIdx }?.url
+            if (subtitle != null) {
+                val track = MediaItem.SubtitleConfiguration.Builder(android.net.Uri.parse(owner.absolute(subtitle)))
+                    .setId(EXTERNAL_WEBVTT_ID)
+                    .setMimeType(MimeTypes.TEXT_VTT)
+                    .setSelectionFlags(androidx.media3.common.C.SELECTION_FLAG_DEFAULT)
+                    .build()
+                mi.setSubtitleConfigurations(listOf(track))
             }
-            player.setMediaItem(mi.build())
+            val mediaItem = mi.build()
+            val shiftText = subtitle != null && p.mode == "hls" && base > 0.0
+            val burnPictures = !live && p.mode == "hls" && bitmapSub != null
+            if (shiftText || burnPictures || offlineDirect) {
+                val factory = DefaultMediaSourceFactory(ctx)
+                if (offlineDirect) factory.setDataSourceFactory(OkHttpDataSource.Factory(offlineLiveClient))
+                if (shiftText) factory.setSubtitleParserFactory(HlsSubtitleParserFactory((base * 1_000_000).toLong()))
+                if (burnPictures) {
+                    val http = DefaultHttpDataSource.Factory().setReadTimeoutMs(24_000)
+                    factory.setDataSourceFactory(DefaultDataSource.Factory(ctx, http))
+                    factory.setLoadErrorHandlingPolicy(PictureSubtitleLoadPolicy())
+                }
+                player.setMediaSource(factory.createMediaSource(mediaItem))
+            } else {
+                player.setMediaItem(mediaItem)
+            }
+            pb = p
             player.prepare()
             if (p.mode == "direct" && pos > 1) player.seekTo((pos * 1000).toLong()) // an HLS session already starts at `pos`
             player.setPlaybackSpeed(speed)
             player.playWhenReady = true
-        } catch (e: Exception) { error = "Can't play this right now (${e.message})." }
+            if (live && !radio) LiveHistory.push(ctx, owner, -item.id)
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { error = friendlyError(e.message) }
     }
-    fun absolutePos() = base + player.currentPosition / 1000.0
+    fun absolutePos() = cast?.position() ?: (base + player.currentPosition / 1000.0)
+
+    fun resumeLocal(remote: ReceiverPlayback) {
+        if (cast !== remote) return
+        val at = remote.position()
+        cast = null
+        menu = false
+        Cast.stop(ctx, remote.session)
+        scope.launch {
+            withContext(NonCancellable) {
+                remote.sid?.let { runCatching { Api.stopSession(owner, it) } }
+            }
+            load(at)
+        }
+    }
+
+    DisposableEffect(cast) {
+        val remote = cast
+        val stopWatching = remote?.let { Cast.watchEnd(ctx, it.session) { resumeLocal(it) } }
+        onDispose { stopWatching?.invoke() }
+    }
     var markers by remember { mutableStateOf<List<Marker>>(emptyList()) }
-    var auto by remember { mutableStateOf(ctx.getSharedPreferences("hmp", 0).getBoolean("autoskip", false)) }
+    var localAuto by remember { mutableStateOf(ctx.getSharedPreferences("hmp", 0).getBoolean("autoskip", false)) }
+    val auto = profileAutoSkip ?: localAuto
     var now by remember { mutableDoubleStateOf(0.0) }
-    LaunchedEffect(item.id) { chapters = if (live) emptyList() else runCatching { Api.chapters(item.id) }.getOrDefault(emptyList()) }
+    LaunchedEffect(item.id) { chapters = if (live || webVideo) emptyList() else runCatching { Api.chapters(item.id, owner) }.getOrDefault(emptyList()) }
     LaunchedEffect(item.id) { // seek previews: the server builds the sprite sheet on first request, so poll until ready
-        if (live || item.type == "audio" || item.type == "track") return@LaunchedEffect
+        if (live || webVideo || item.type == "audio" || item.type == "track") return@LaunchedEffect
         repeat(20) {
-            val t = runCatching { Api.trickplay(item.id) }.getOrNull()
+            val t = runCatching { Api.trickplay(item.id, owner) }.getOrNull()
             if (t?.status == "ready" && t.url != null) {
                 tp = t
-                sheet = withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { java.net.URL(Api.absolute(t.url)).openStream().use { android.graphics.BitmapFactory.decodeStream(it) } }.getOrNull() }
+                sheet = withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { java.net.URL(owner.absolute(t.url)).openStream().use { android.graphics.BitmapFactory.decodeStream(it) } }.getOrNull() }
                 return@LaunchedEffect
             }
             if (t == null || t.status == "none") return@LaunchedEffect
             delay(5000)
         }
     }
-    LaunchedEffect(item.id) { markers = if (live) emptyList() else runCatching { Api.markers(item.id) }.getOrDefault(emptyList()) }
+    LaunchedEffect(item.id) { markers = if (live || webVideo) emptyList() else runCatching { Api.markers(item.id, owner) }.getOrDefault(emptyList()) }
     LaunchedEffect(item.id) { while (!live) { now = absolutePos(); delay(500) } }
     var upNext by remember(item.id) { mutableStateOf<Item?>(null) }
-    LaunchedEffect(item.id) { if (!live && item.type != "audio" && item.type != "track") upNext = queueNext(item) ?: runCatching { Api.next(item.id) }.getOrNull() }
+    LaunchedEffect(item.id) { if (!live && !webVideo && item.type != "audio" && item.type != "track") upNext = queueNext(item) ?: runCatching { Api.next(item.id, owner) }.getOrNull() }
     // Up next: when an episode (or track) ends, start the one the server says follows it.
     DisposableEffect(item.id) {
         val l = object : Player.Listener { override fun onPlaybackStateChanged(st: Int) {
-            if (st == Player.STATE_ENDED && !live) scope.launch { val n = queueNext(item) ?: runCatching { Api.next(item.id) }.getOrNull(); if (n != null) onNext(n) else if (item.isAudioTrack) onExit() } // last track: the mini player goes away
+            if (st == Player.STATE_ENDED && !live && !webVideo) scope.launch { val n = queueNext(item) ?: runCatching { Api.next(item.id, owner) }.getOrNull(); if (n != null) onNext(n) else if (item.isAudioTrack) onExit() } // last track: the mini player goes away
         } }
         player.addListener(l); onDispose { player.removeListener(l) }
     }
 
     DisposableEffect(item.id) { // a file the TV cannot decode: retry once through the server's transcoder, else say what failed
         val l = object : Player.Listener { override fun onPlayerError(e: androidx.media3.common.PlaybackException) {
-            if ((!live || radio) && !force) { force = true; scope.launch { load(absolutePos()) } } else error // radio: a station the TV cannot open itself is retried through the server = "Playback failed (${e.errorCodeName})."
+            if ((!live || radio) && !force) { force = true; scope.launch { load(absolutePos()) } } else error = friendlyError(null, e.errorCodeName) // a station the TV cannot open itself was retried through the server first
         } }
         player.addListener(l); onDispose { player.removeListener(l) }
     }
     LaunchedEffect(item.id) { load(item.progress?.takeIf { it.resumable }?.pos ?: 0.0) }
     LaunchedEffect(item.id) {
-        while (!live) {
+        while (!live && !webVideo) {
             delay(10_000)
-            if (player.playbackState == Player.STATE_READY && player.duration > 0) {
-                runCatching { Api.saveProgress(item.id, absolutePos(), item.duration ?: (player.duration / 1000.0)) }
+            val total = item.duration ?: (player.duration / 1000.0)
+            if (total > 0 && (cast != null || player.playbackState == Player.STATE_READY)) {
+                runCatching { Api.saveProgress(owner, item.id, absolutePos(), total) }
             }
         }
     }
     DisposableEffect(Unit) {
         onDispose {
-            if (!live && player.playbackState != Player.STATE_IDLE && player.duration > 0) { // last position, so up to 10 s of progress is not lost on exit
-                val at = base + player.currentPosition / 1000.0; val total = item.duration ?: (player.duration / 1000.0)
-                if (at > 1) Thread { runCatching { kotlinx.coroutines.runBlocking { Api.saveProgress(item.id, at, total) } } }.start()
-            }
-            player.release(); sid?.let { s -> Thread { runCatching { kotlinx.coroutines.runBlocking { Api.stopSession(s) } } }.start() } }
+            val remote = cast
+            val total = item.duration ?: (player.duration / 1000.0)
+            val at = if (!live && !webVideo && total > 0 && (remote != null || player.playbackState != Player.STATE_IDLE)) absolutePos() else 0.0
+            val sessions = listOfNotNull(sid, remote?.sid).distinct()
+            cast = null
+            remote?.let { Cast.stop(ctx, it.session) }
+            player.release()
+            if (at > 1 || sessions.isNotEmpty()) Thread {
+                kotlinx.coroutines.runBlocking {
+                    if (at > 1) runCatching { Api.saveProgress(owner, item.id, at, total) }
+                    onProgressSettled()
+                    for (session in sessions) runCatching { Api.stopSession(owner, session) }
+                }
+            }.start() else onProgressSettled()
+        }
     }
     DisposableEffect(menu) { // discover Cast devices only while the menu is open
         val stop = if (menu && !live) Cast.watchRoutes(ctx) { routes = it } else ({})
@@ -197,19 +342,32 @@ fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chan
     LaunchedEffect(zapMode) { if (zapMode != zapSeen) { zapSeen = zapMode; flash = "CH+/CH-: $zapMode" } }
     var noChan by remember { mutableStateOf("") }
     var typed by remember { mutableStateOf("") }
-    LaunchedEffect(typed) { if (typed.isNotEmpty()) { delay(1500); val t = typed; typed = ""; if (!onNumber(t)) noChan = t } }
+    LaunchedEffect(typed) {
+        val number = typed
+        if (number.isNotEmpty()) {
+            delay(1500)
+            val tuned = onNumber(number)
+            typed = ""
+            if (!tuned) noChan = number
+        }
+    }
     LaunchedEffect(noChan) { if (noChan.isNotEmpty()) { delay(1200); noChan = "" } } // its own effect: clearing `typed` above cancels the one that set it
     val upDur = item.duration ?: if (player.duration > 0) player.duration / 1000.0 else 0.0
     val upLeft = (upDur - now).toInt() + 1
-    val upShown = !live && upNext != null && upDur > 60 && upLeft in 1..15 // the "Up next" card is on screen
+    val upShown = cast == null && !live && upNext != null && upDur > 60 && upLeft in 1..15 // the "Up next" card is on screen
     val pillFocus = remember { androidx.compose.ui.focus.FocusRequester() }
     var pillsHasFocus by remember { mutableStateOf(false) } // the bottom pill row has focus (the controller may time out meanwhile; the row stays)
-    Box((if (hidden) Modifier.size(1.dp).clipToBounds() else Modifier.fillMaxSize()).onPreviewKeyEvent { e ->
+    PlayerCanvas((if (hidden) Modifier.size(1.dp).clipToBounds() else Modifier.fillMaxSize()).onPreviewKeyEvent { e ->
         val digit = if (live && !menu && e.type == KeyEventType.KeyUp) (e.key.nativeKeyCode - android.view.KeyEvent.KEYCODE_0).takeIf { it in 0..9 } else null
-        if (pillsHasFocus && !menu) { if (e.type == KeyEventType.KeyDown && e.key == Key.DirectionDown) { view?.requestFocus(); true } else false } // Left/Right/OK move within the pills
+        if (error.isNotEmpty()) false // the error card's buttons take the keys
+        else if (live && !menu && !guideOn && e.type == KeyEventType.KeyUp && (e.key == Key.ProgramRed || e.key.nativeKeyCode == android.view.KeyEvent.KEYCODE_LAST_CHANNEL)) {
+            scope.launch { onNumber("0") }
+            true
+        }
+        else if (pillsHasFocus && !menu) { if (e.type == KeyEventType.KeyDown && e.key == Key.DirectionDown) { view?.requestFocus(); true } else false } // Left/Right/OK move within the pills
         else if (!live && !hidden && !menu && ctrl && e.type == KeyEventType.KeyDown && e.key == Key.DirectionUp && view?.isControllerFullyVisible == true && !recs) { runCatching { pillFocus.requestFocus() }.isSuccess } // Up from the controls enters the pill row
         else if (guideOn) false
-        else if (live && !menu && !ctrl && e.type == KeyEventType.KeyUp && (e.key == Key.Guide || e.key == Key.DirectionLeft)) { guideOn = true; true }
+        else if (live && !menu && e.key == Key.DirectionLeft) { if (e.type == KeyEventType.KeyUp) { view?.hideController(); guideOn = true }; true } // live has nothing to seek: Left is the channel list, controls showing or not
         else if (live && !menu && e.type == KeyEventType.KeyUp && e.key == Key.Guide) { guideOn = true; true }
         else if (digit != null) { typed = (typed + digit).takeLast(4); true }
         else if (live && !menu && e.type == KeyEventType.KeyUp && e.key == Key.ProgramGreen) { flash = if ("l${-item.id}" in favs) "Removed from favourites" else "★ Added to favourites"; onFav(); true }
@@ -223,15 +381,14 @@ fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chan
         else if (live && !menu && e.key in listOf(Key.DirectionUp, Key.DirectionDown)) true // swallow the key-down halves
         else if (!menu && e.type == KeyEventType.KeyDown && e.key in listOf(Key.DirectionCenter, Key.Enter, Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight) && view?.isControllerFullyVisible == false) { view?.showController(); true }
         else if (upShown && !menu && (e.key == Key.DirectionCenter || e.key == Key.Enter) && view?.isControllerFullyVisible == false) { if (e.type == KeyEventType.KeyUp) upNext?.let(onNext); true } // OK on the card plays it; with the controls showing OK stays pause/play
-        else if (!live && !menu && upNext != null && e.type == KeyEventType.KeyUp && e.key == Key.MediaNext) { upNext?.let(onNext); true } // Next key on the remote skips to the queued/next episode
+        else if (cast == null && !live && !menu && upNext != null && e.type == KeyEventType.KeyUp && e.key == Key.MediaNext) { upNext?.let(onNext); true } // Next key on the remote skips to the queued/next episode
         else if (e.type == KeyEventType.KeyUp && e.key == Key.Menu) { menu = !menu; true } else false
     }) {
         AndroidView(factory = { c -> PlayerView(c).apply {
             this.player = player; useController = true; controllerShowTimeoutMs = 5000
-            // Netflix-like: -10 / play / +10 and a red bar only; no prev/next/shuffle/CC clutter (server-side tracks live in the Menu panel).
+            setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
             setShowRewindButton(true); setShowFastForwardButton(true); setShowPreviousButton(false); setShowNextButton(false); setShowShuffleButton(false); setShowSubtitleButton(false)
             setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { v -> ctrl = v == android.view.View.VISIBLE })
-            (findViewById<android.view.View>(androidx.media3.ui.R.id.exo_progress) as? androidx.media3.ui.DefaultTimeBar)?.apply { setPlayedColor(0xFFE50914.toInt()); setScrubberColor(0xFFE50914.toInt()); setBufferedColor(0x66FFFFFF) }
             findViewById<android.view.View>(androidx.media3.ui.R.id.exo_settings)?.setOnClickListener { menu = true } // the gear opens our panel (server-side audio/subtitles), not Media3's
             subtitleView?.setFractionalTextSize(0.055f); subtitleView?.setBottomPaddingFraction(0.12f); isFocusable = true; isFocusableInTouchMode = true; view = this
             (findViewById<android.view.View>(androidx.media3.ui.R.id.exo_progress) as? androidx.media3.ui.TimeBar)?.addListener(object : androidx.media3.ui.TimeBar.OnScrubListener {
@@ -240,7 +397,13 @@ fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chan
                 override fun onScrubStop(t: androidx.media3.ui.TimeBar, position: Long, canceled: Boolean) { scrub = null }
             })
         } }, modifier = Modifier.fillMaxSize(), update = {
-            it.useController = !menu && !guideOn && !hidden; it.isFocusable = !hidden; it.isFocusableInTouchMode = !hidden; it.resizeMode = fit
+            (it.findViewById<android.view.View>(androidx.media3.ui.R.id.exo_progress) as? androidx.media3.ui.DefaultTimeBar)?.apply {
+                setPlayedColor(accent.toArgb())
+                setScrubberColor(Color.White.toArgb())
+                setBufferedColor(0x66FFFFFF)
+                setAdMarkerColor(0xFFFFC107.toInt())
+            }
+            it.useController = cast == null && !menu && !guideOn && !hidden; it.isFocusable = !hidden; it.isFocusableInTouchMode = !hidden; it.resizeMode = fit
             // Audio: the visualiser lives in the player's overlay layer, between the picture and the controls, so the controls stay visible on top of it.
             it.overlayFrameLayout?.let { ov -> if (isAudio && ov.childCount == 0) ov.addView(androidx.compose.ui.platform.ComposeView(ov.context).apply { setContent { Spectrum(player, vizStyle, Modifier.fillMaxSize()) } }) else if (!isAudio && ov.childCount > 0) ov.removeAllViews() }
              it.videoSurfaceView?.let { sv -> sv.scaleX = zoom; sv.scaleY = zoom } }) // controller off while the panel is open so it cannot steal D-pad focus
@@ -274,25 +437,40 @@ fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chan
         if (radio && !item.art.isNullOrBlank()) AsyncImage(item.art, item.title, Modifier.align(Alignment.BottomEnd).padding(48.dp).size(120.dp), contentScale = ContentScale.Fit) // station logo in the corner, out of the visualiser's way
         if (typed.isNotEmpty() || noChan.isNotEmpty()) Text(if (typed.isNotEmpty()) typed else "No channel $noChan", fontSize = 44.sp, modifier = Modifier.align(Alignment.TopEnd).padding(48.dp).background(Color(0xAA000000), androidx.compose.foundation.shape.RoundedCornerShape(8.dp)).padding(horizontal = 18.dp, vertical = 8.dp))
         if (flash.isNotEmpty()) Text(flash, fontSize = 22.sp, modifier = Modifier.align(Alignment.TopCenter).padding(top = 40.dp).background(Color(0xCC000000), androidx.compose.foundation.shape.RoundedCornerShape(8.dp)).padding(horizontal = 18.dp, vertical = 8.dp))
-        if (live && infoOn && !menu) chans.firstOrNull { it.id == -item.id }?.let { InfoBanner(it, Modifier.align(Alignment.BottomStart).padding(start = 48.dp, bottom = 215.dp)) }
-        if (live && guideOn && chans.isNotEmpty()) ChannelList(chans, -item.id, Modifier.align(Alignment.CenterStart)) { guideOn = false; if (it.id != -item.id) onPick(it) }
+        if (live && infoOn && !menu) channelsById[-item.id]?.let { InfoBanner(it, Modifier.align(Alignment.BottomStart).padding(start = 48.dp, bottom = 215.dp)) }
+        if (live && guideOn && chans.isNotEmpty()) {
+            val history = remember(recent, localRecent) { LiveHistory.candidates(localRecent, recent) }
+            ChannelList(chans, -item.id, favs, history, Modifier.align(Alignment.CenterStart)) {
+                guideOn = false
+                if (it.id != -item.id) onPick(it)
+            }
+        }
         // Previous / next channel (Down / Up on the remote) with logo, number and what is on, above the controls; same strip as the web player.
-        val ci = pool.indexOfFirst { it.id == -item.id }
-        if (live && ctrl && !menu && pool.size > 1 && ci >= 0) Row(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(start = 48.dp, end = 48.dp, bottom = 130.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-            ChannelChip(pool[(ci - 1 + pool.size) % pool.size], "▼")
-            ChannelChip(pool[(ci + 1) % pool.size], "▲")
+        val previousChannel = navigation.previous?.let(channelsById::get)
+        val nextChannel = navigation.next?.let(channelsById::get)
+        if (live && ctrl && !menu && previousChannel != null && nextChannel != null) Row(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(start = 48.dp, end = 48.dp, bottom = 130.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            ChannelChip(previousChannel, "▼")
+            ChannelChip(nextChannel, "▲")
         }
         if (recs && !menu) Column(Modifier.align(Alignment.TopStart).fillMaxWidth().background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color(0xE6000000), Color.Transparent))).padding(start = 48.dp, top = 24.dp, bottom = 32.dp)) {
             Text("More like this", fontSize = 20.sp)
             androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 8.dp)) {
                 items(similar.take(12)) { s -> Button(onClick = { onNext(s) }, modifier = Modifier.width(110.dp).height(165.dp), contentPadding = PaddingValues(0.dp)) {
-                    AsyncImage(Api.image(s.poster), s.title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    AsyncImage(owner.image(s.poster), s.title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 } }
             }
         }
-        castTo?.let { Text("Casting to $it  (Menu: stop)", Modifier.align(Alignment.TopCenter).padding(24.dp).background(Color(0xCC000000)).padding(8.dp)) }
-        if (error.isNotEmpty()) Text(error, Modifier.padding(48.dp))
-        val cur = markers.firstOrNull { now >= it.start && now < it.end - 1 }
+        cast?.let { Text("Casting to ${it.name}  (Menu: stop)", Modifier.align(Alignment.TopCenter).padding(24.dp).background(Color(0xCC000000)).padding(8.dp)) }
+        if (error.isNotEmpty()) Column(Modifier.align(Alignment.Center).background(Color(0xE6101010), androidx.compose.foundation.shape.RoundedCornerShape(12.dp)).padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            val retryFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+            LaunchedEffect(error) { delay(150); runCatching { retryFocus.requestFocus() } }
+            Text(error, color = Color.White, fontSize = 20.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Button(onClick = { error = ""; force = false; scope.launch { load(absolutePos()) } }, modifier = Modifier.focusRequester(retryFocus)) { Text("Retry") }
+                if (live && nextChannel != null) Button(onClick = { error = ""; onZap(1) }) { Text("Next channel") }
+            }
+        }
+        val cur = if (cast != null) null else markers.firstOrNull { now >= it.start && now < it.end - 1 }
         LaunchedEffect(cur) { if (auto && cur != null) { if (pb?.mode == "direct") player.seekTo((cur.end * 1000).toLong()) else load(cur.end) } }
         cur?.let { m ->
             Button(onClick = { if (pb?.mode == "direct") player.seekTo((m.end * 1000).toLong()) else scope.launch { load(m.end) } }, modifier = Modifier.align(Alignment.BottomEnd).padding(48.dp)) {
@@ -310,41 +488,104 @@ fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chan
             val abs = if (pb?.mode == "direct") sc.toDouble() else base + sc
             val i = (abs / t.interval).toInt().coerceIn(0, (t.count - 1).coerceAtLeast(0))
             val x = (i % t.cols) * t.w; val y = (i / t.cols) * t.h
-            if (x + t.w <= sh.width && y + t.h <= sh.height) Image(android.graphics.Bitmap.createBitmap(sh, x, y, t.w, t.h).asImageBitmap(), null, Modifier.align(Alignment.BottomCenter).padding(bottom = 120.dp).width((t.w * 2).dp).height((t.h * 2).dp))
+            if (x + t.w <= sh.width && y + t.h <= sh.height) Image(android.graphics.Bitmap.createBitmap(sh, x, y, t.w, t.h).asImageBitmap(), null, Modifier.align(Alignment.BottomCenter).padding(bottom = 120.dp)
+                .width((t.w * 2.6f).dp).height((t.h * 2.6f).dp).clip(RoundedCornerShape(10.dp)))
         }
         val p = pb
-        if (menu && p != null) Column(Modifier.align(Alignment.CenterEnd).padding(32.dp).width(360.dp).heightIn(max = 600.dp).verticalScroll(rememberScrollState()).background(Color(0xE6101010)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (isAudio) Button(onClick = { vizStyle = nextVizStyle(vizStyle); vizPrefs.edit().putString("viz_style", vizStyle).apply() }, modifier = Modifier.fillMaxWidth()) { Text("Visualiser: ${vizStyle.replaceFirstChar { it.uppercase() }}") }
-            if (!live && (routes.isNotEmpty() || castTo != null)) {
+        if (menu && p != null) Column(Modifier.align(Alignment.CenterEnd).padding(32.dp).width(432.dp).heightIn(max = 600.dp).verticalScroll(rememberScrollState()).background(Color(0xE6101010)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (cast == null && isAudio) Button(onClick = { vizStyle = nextVizStyle(vizStyle); vizPrefs.edit().putString("viz_style", vizStyle).apply() }, modifier = Modifier.fillMaxWidth()) { Text("Visualiser: ${vizStyle.replaceFirstChar { it.uppercase() }}") }
+            if (!live && !webVideo && (routes.isNotEmpty() || cast != null)) {
                 Text("Cast", fontSize = 16.sp, color = Color(0xFFAAAAAA))
-                if (castTo != null) Button(onClick = {
-                    val back = castBase + Cast.position(ctx); Cast.stop(ctx); castTo = null; menu = false; scope.launch { load(back) }
-                }, modifier = Modifier.fillMaxWidth()) { Text("Stop casting to $castTo", maxLines = 1) }
-                else routes.forEach { r -> Button(onClick = {
+                val remote = cast
+                if (remote != null) Button(onClick = { resumeLocal(remote) }, modifier = Modifier.fillMaxWidth().focusRequester(firstOption)) {
+                    Text("Stop casting to ${remote.name}", maxLines = 1)
+                } else routes.forEach { route -> Button(onClick = {
+                    connectingCast = true
                     menu = false
-                    Cast.connect(ctx, r) { sess ->
-                        scope.launch {
+                    scope.launch {
+                        var receiver: CastSession? = null
+                        var pendingSid: String? = null
+                        var handedOff = false
+                        try {
+                            val connected = Cast.connect(ctx, route)
+                            receiver = connected
                             val at = absolutePos()
-                            runCatching { Api.castPlayback(item.id, at) }.onSuccess { c ->
-                                castBase = if (c.mode == "hls") at else 0.0
-                                Cast.load(sess, Api.absolute(c.url), c.mode == "hls", item.title, if (c.mode == "hls") 0.0 else at)
-                                player.pause(); castTo = r.name
-                            }.onFailure { error = "Can't cast this (${it.message})." }
+                            val offer = withContext(NonCancellable) {
+                                Api.castPlayback(owner, item.id, at).also { pendingSid = it.sid }
+                            }
+                            ensureActive()
+                            val timeline = CastTimeline(offer, at)
+                            Cast.load(connected, owner.absolute(offer.url), offer.mode == "hls", item.title, timeline.receiverStartMs)
+                            cast = ReceiverPlayback(route.name, connected, pendingSid, timeline)
+                            handedOff = true
+                            player.pause()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            error = "Can't cast this (${e.message})."
+                        } finally {
+                            connectingCast = false
+                            if (!handedOff) {
+                                receiver?.let { Cast.stop(ctx, it) }
+                                withContext(NonCancellable) {
+                                    pendingSid?.let { runCatching { Api.stopSession(owner, it) } }
+                                }
+                            }
                         }
                     }
-                }, modifier = Modifier.fillMaxWidth()) { Text(r.name, maxLines = 1) } }
+                }, enabled = !connectingCast, modifier = Modifier.fillMaxWidth()) { Text(route.name, maxLines = 1) } }
             }
+            if (cast != null) return@Column
             Text("Picture", fontSize = 16.sp, color = Color(0xFFAAAAAA))
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) { listOf("Fit" to androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT, "Crop" to androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM, "Stretch" to androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FILL, "Width" to androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH, "Height" to androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIXED_HEIGHT).forEach { (l, m) -> Button(onClick = { fit = m }) { Text((if (fit == m) "✓" else "") + l, fontSize = 12.sp, maxLines = 1) } } }
+            PlayerOptions(listOf(
+                "Fit" to androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT,
+                "Crop" to androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM,
+                "Stretch" to androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FILL,
+                "Width" to androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH,
+                "Height" to androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIXED_HEIGHT,
+            ), fit) { fit = it }
             Text("Zoom", fontSize = 16.sp, color = Color(0xFFAAAAAA))
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) { listOf(1f, 1.15f, 1.3f, 1.5f, 2f).forEach { v -> Button(onClick = { zoom = v }) { Text((if (zoom == v) "✓" else "") + "${(v * 100).toInt()}%", fontSize = 12.sp, maxLines = 1) } } }
+            PlayerOptions(listOf(1f, 1.15f, 1.3f, 1.5f, 2f).map { "${(it * 100).toInt()}%" to it }, zoom) { zoom = it }
             Text("Speed", fontSize = 16.sp, color = Color(0xFFAAAAAA))
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) { listOf(0.75f, 1f, 1.25f, 1.5f, 2f).forEach { v -> Button(onClick = { speed = v; player.setPlaybackSpeed(v) }) { Text((if (speed == v) "✓" else "") + "${v}x", fontSize = 12.sp, maxLines = 1) } } }
-            Button(onClick = { auto = !auto; ctx.getSharedPreferences("hmp", 0).edit().putBoolean("autoskip", auto).apply() }, modifier = Modifier.fillMaxWidth()) { Text((if (auto) "✓ " else "") + "Auto-skip intros and credits", maxLines = 1) }
+            PlayerOptions(listOf(0.75f, 1f, 1.25f, 1.5f, 2f).map { "${it}x" to it }, speed) {
+                speed = it
+                player.setPlaybackSpeed(it)
+            }
+            Button(onClick = {
+                if (profileAutoSkip == null) {
+                    localAuto = !auto
+                    ctx.getSharedPreferences("hmp", 0).edit().putBoolean("autoskip", localAuto).apply()
+                } else scope.launch {
+                    try { onProfileLook(Api.saveLook(owner, "autoskip", kotlinx.serialization.json.JsonPrimitive(!auto))) }
+                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (_: Exception) { flash = "Couldn't save playback preference" }
+                }
+            }, modifier = Modifier.fillMaxWidth()) { Text((if (auto) "✓ " else "") + "Auto-skip intros and credits", maxLines = 1) }
             Text("Subtitles", fontSize = 16.sp, color = Color(0xFFAAAAAA))
-            Button(onClick = { subIdx = -1; liveSub = null; Picks.subOff = true; chose = true; menu = false; scope.launch { load(absolutePos()) } }, modifier = Modifier.fillMaxWidth().focusRequester(firstOption)) { Text((if (subIdx < 0 && liveSub == null) "✓ " else "") + "Off", maxLines = 1) }
+            Button(onClick = {
+                subIdx = -1
+                bitmapSub = null
+                liveSub = null
+                Picks.subOff = true
+                chose = true
+                menu = false
+                scope.launch { load(absolutePos()) }
+            }, modifier = Modifier.fillMaxWidth().focusRequester(firstOption)) {
+                Text((if (subIdx < 0 && bitmapSub == null && liveSub == null) "✓ " else "") + "Off", maxLines = 1)
+            }
             p.subTracks.forEachIndexed { n, lt -> val t = lt.asTrack(n, "Subtitle"); Button(onClick = { liveSub = t.index; menu = false; scope.launch { load(0.0) } }, modifier = Modifier.fillMaxWidth()) { Text((if (liveSub == t.index) "✓ " else "") + tname(t) + " (burned in)", maxLines = 1) } }
-            p.subtitles.forEach { t -> Button(onClick = { subIdx = t.index; Picks.subOff = false; Picks.subLang = t.lang; chose = true; menu = false; scope.launch { load(absolutePos()) } }, modifier = Modifier.fillMaxWidth()) { Text((if (subIdx == t.index) "✓ " else "") + tname(t), maxLines = 1) } }
+            p.subtitles.forEach { t -> Button(onClick = { subIdx = t.index; bitmapSub = null; Picks.subOff = false; Picks.subLang = t.lang; chose = true; menu = false; scope.launch { load(absolutePos()) } }, modifier = Modifier.fillMaxWidth()) { Text((if (subIdx == t.index) "✓ " else "") + tname(t), maxLines = 1) } }
+            p.bitmapSubtitles.forEach { track ->
+                Button(onClick = {
+                    subIdx = -1
+                    bitmapSub = track.index
+                    chose = true
+                    menu = false
+                    scope.launch { load(absolutePos()) }
+                }, modifier = Modifier.fillMaxWidth()) {
+                    Text((if (bitmapSub == track.index) "✓ " else "") + tname(track) + " (burned in)", maxLines = 1)
+                }
+            }
             if (chapters.isNotEmpty()) {
                 Text("Chapters", fontSize = 16.sp, color = Color(0xFFAAAAAA), modifier = Modifier.padding(top = 8.dp))
                 chapters.forEach { c -> Button(onClick = { menu = false; if (p.mode == "direct") player.seekTo((c.start * 1000).toLong()) else scope.launch { load(c.start) } }, modifier = Modifier.fillMaxWidth()) { Text(c.title.ifEmpty { "Chapter" } + "  ·  " + "%d:%02d".format((c.start / 60).toInt(), (c.start % 60).toInt()), maxLines = 1) } }
@@ -357,6 +598,30 @@ fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chan
                 Text("Audio", fontSize = 16.sp, color = Color(0xFFAAAAAA), modifier = Modifier.padding(top = 8.dp))
                 p.audio.forEach { t -> Button(onClick = { audioIdx = t.index; Picks.audioLang = t.lang; menu = false; scope.launch { load(absolutePos()) } }, modifier = Modifier.fillMaxWidth()) { Text((if (audioIdx == t.index || (audioIdx == null && p.audioIndex == t.index)) "✓ " else "") + tname(t), maxLines = 1) } }
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun <T> PlayerOptions(options: List<Pair<String, T>>, selected: T, choose: (T) -> Unit) {
+    Row(
+        Modifier.horizontalScroll(rememberScrollState()).padding(5.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        options.forEach { (label, value) ->
+            Pill(label, selected == value) { choose(value) }
+        }
+    }
+}
+
+// Video and the translucent player controls always sit on a dark canvas.
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun PlayerCanvas(modifier: Modifier, content: @Composable BoxScope.() -> Unit) {
+    MaterialTheme(colorScheme = androidx.tv.material3.darkColorScheme(primary = MaterialTheme.colorScheme.primary)) {
+        CompositionLocalProvider(androidx.tv.material3.LocalContentColor provides Color.White) {
+            Box(modifier.background(Color.Black), content = content)
         }
     }
 }
@@ -406,22 +671,57 @@ private fun InfoBanner(c: LiveChannel, modifier: Modifier) {
 /** Channel list over the video: D-pad scrolls, OK tunes, Back closes. Opens on the channel being watched. */
 @OptIn(androidx.tv.material3.ExperimentalTvMaterial3Api::class)
 @Composable
-private fun ChannelList(chans: List<LiveChannel>, currentId: Int, modifier: Modifier, onPick: (LiveChannel) -> Unit) {
-    val ci = chans.indexOfFirst { it.id == currentId }.coerceAtLeast(0)
-    val state = androidx.compose.foundation.lazy.rememberLazyListState(ci)
+private fun ChannelList(all: List<LiveChannel>, currentId: Int, favs: Set<String>, recent: List<Int>, modifier: Modifier, onPick: (LiveChannel) -> Unit) {
+    var cat by remember { mutableStateOf("All") }
+    val byId = remember(all) { all.associateBy { it.id } }
+    val choices = remember(all) { all.map(LiveChannel::choice) }
+    val groups = remember(choices) { LiveSelection.categories(choices) }
+    val cats = remember(groups, byId, favs, recent) {
+        buildList {
+            add("All")
+            if (recent.count { it in byId } > 1) add("Recent")
+            if (all.any { "l${it.id}" in favs }) add("Favourites")
+            addAll(groups)
+        }.distinct()
+    }
+    val category = cat.takeIf { it in cats } ?: "All"
+    val view = remember(choices, category, favs, recent, currentId) {
+        LiveSelection.view(choices, category, favs, recent, currentId)
+    }
+    val chans = remember(byId, view) { view.visible.mapNotNull(byId::get) }
+    val ci = chans.indexOfFirst { it.id == view.selected }.coerceAtLeast(0)
+    val state = remember(category) { androidx.compose.foundation.lazy.LazyListState(ci) }
     val fr = remember { androidx.compose.ui.focus.FocusRequester() }
     LaunchedEffect(Unit) { androidx.compose.runtime.withFrameNanos { }; runCatching { fr.requestFocus() } }
     val t = System.currentTimeMillis()
-    androidx.compose.foundation.lazy.LazyColumn(modifier.fillMaxHeight().width(400.dp).background(androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color(0xEE000000), Color(0xEE000000), Color.Transparent))).padding(start = 48.dp, end = 24.dp, top = 24.dp, bottom = 24.dp), state, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        items(chans.size, key = { chans[it].id }) { i ->
-            val c = chans[i]
-            Button(onClick = { onPick(c) }, modifier = if (i == ci) Modifier.fillMaxWidth().focusRequester(fr) else Modifier.fillMaxWidth()) {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (c.logo != null) AsyncImage(c.logo, null, Modifier.size(32.dp), contentScale = ContentScale.Fit)
-                    Text(c.label.ifEmpty { c.number.toString() }, fontSize = 13.sp, color = Color(0xFFBBBBBB), modifier = Modifier.width(36.dp))
-                    Column { Text(c.name, fontSize = 14.sp, maxLines = 1); Text(c.slots.firstOrNull { it.start <= t && t < it.stop }?.title ?: c.group.orEmpty(), fontSize = 11.sp, maxLines = 1, color = Color(0xFFBBBBBB)) }
+    Column(modifier.fillMaxHeight().width(440.dp).background(androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color(0xEE000000), Color(0xEE000000), Color.Transparent))).padding(start = 48.dp, end = 24.dp, top = 24.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) { items(cats.size) { i -> Pill(cats[i], category == cats[i]) { cat = cats[i] } } }
+        androidx.compose.foundation.lazy.LazyColumn(Modifier.weight(1f), state, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            items(chans.size, key = { chans[it].id }) { i ->
+                val c = chans[i]
+                Button(onClick = { onPick(c) }, modifier = if (i == ci) Modifier.fillMaxWidth().focusRequester(fr) else Modifier.fillMaxWidth()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (c.logo != null) AsyncImage(c.logo, null, Modifier.size(32.dp), contentScale = ContentScale.Fit)
+                        Text(c.label.ifEmpty { c.number.toString() }, fontSize = 13.sp, color = Color(0xFFBBBBBB), modifier = Modifier.width(36.dp))
+                        Column { Text(c.name, fontSize = 14.sp, maxLines = 1); Text(c.slots.firstOrNull { it.start <= t && t < it.stop }?.title ?: c.group.orEmpty(), fontSize = 11.sp, maxLines = 1, color = Color(0xFFBBBBBB)) }
+                    }
                 }
             }
         }
+    }
+}
+
+/** Give the pending playlist time to finish in the same server session. */
+private class PictureSubtitleLoadPolicy : DefaultLoadErrorHandlingPolicy() {
+    override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+        val response = info.exception as? HttpDataSource.InvalidResponseCodeException
+        if (response?.responseCode == 503 && response.headerFields.entries.any { header ->
+                // HttpURLConnection uses a null key for the HTTP status line.
+                val name: String? = header.key
+                name.equals("Retry-After", ignoreCase = true) && "1" in header.value
+            }) {
+            return if (info.errorCount < 3) 1_000 else C.TIME_UNSET
+        }
+        return super.getRetryDelayMsFor(info)
     }
 }

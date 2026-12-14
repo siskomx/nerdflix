@@ -1,10 +1,20 @@
 package com.nerdflix.tv
 
 import android.content.Context
+import com.nerdflix.host.HostEntry
+import com.nerdflix.host.MediaOwner
+import com.nerdflix.host.RegisteredProfile
+import com.nerdflix.host.RegisteredServer
+import com.nerdflix.host.ServerRegistry
+import com.nerdflix.host.SourceConnection
+import com.nerdflix.host.checkedOrigin
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -12,7 +22,11 @@ import java.net.URL
 @Serializable data class Item(
     val id: Int, val type: String, val title: String, val year: Int? = null, val season: Int? = null, val episode: Int? = null,
     val poster: String? = null, val backdrop: String? = null, val overview: String? = null, val duration: Double? = null, val progress: Progress? = null, val art: String? = null,
-    val rating: Double? = null, val certification: String? = null,
+    val rating: Double? = null, val certification: String? = null, val nextUp: Boolean = false,
+    @kotlinx.serialization.Transient val source: SourceConnection? = null,
+    val tmdbId: Long? = null, val resolution: String? = null, val language: String? = null,
+    val watchlist: Boolean = false,
+    val webMirror: Int = 0,
 ) {
     val label get() = if (season != null) "$title  S$season·E$episode" else title
 }
@@ -27,22 +41,62 @@ import java.net.URL
 @Serializable data class ShowDetail(val title: String, val overview: String? = null, val seasons: List<Season> = emptyList(), val meta: Meta? = null)
 @Serializable data class MovieDetail(val id: Int, val title: String, val year: Int? = null, val overview: String? = null, val backdrop: String? = null, val meta: Meta? = null, val similar: List<Item> = emptyList())
 @Serializable data class Because(val because: String, val items: List<Item> = emptyList())
-@Serializable data class Home(val continueWatching: List<Item> = emptyList(), val because: List<Because> = emptyList(), val recentlyAdded: List<Item> = emptyList(), val movies: List<Item> = emptyList(), val shows: List<Show> = emptyList())
 @Serializable data class Slot(val start: Long, val end: Long = 0, val stop: Long = 0, val title: String = "", val desc: String = "", val item: Item? = null)
 @Serializable data class LibNow(val start: Long, val end: Long, val item: Item, val offset: Double = 0.0)
 @Serializable data class LibChannel(val id: Int, val number: Int, val name: String, val now: LibNow, val slots: List<Slot> = emptyList())
-@Serializable data class LiveChannel(val id: Int, val number: Int, val label: String = "", val name: String, val logo: String? = null, val group: String? = null, val slots: List<Slot> = emptyList())
+@Serializable data class LiveChannel(val id: Int, val number: Int, val label: String = "", val name: String, val logo: String? = null, val group: String? = null, val slots: List<Slot> = emptyList(), val country: String? = null,
+    val lang: String? = null, val publicUrl: String? = null, val available: Int = 1)
 @Serializable data class NowPlaying(val title: String? = null)
-/** A live channel as a playable Item (negative id = channel id). Radio channels (group "Radio...") carry their logo in `art` and "radio" in `overview`. */
-fun LiveChannel.asItem() = Item(id = -id, type = "live", title = name, art = logo, overview = if (group?.startsWith("Radio", true) == true) "radio" else null)
-@Serializable data class LiveGuide(val channels: List<LiveChannel> = emptyList())
+/** A live channel as a playable Item (negative id = channel id). The lineup supplies whether it is radio. */
+fun LiveChannel.asItem(radio: Boolean = false) = Item(id = -id, type = "live", title = name, art = logo, overview = if (radio) "radio" else null)
+@Serializable data class MovieFacets(val genres: List<String> = emptyList(), val decades: List<Int> = emptyList())
+@Serializable data class LiveGuide(val channels: List<LiveChannel> = emptyList(),
+    val countries: List<String> = emptyList(), val langs: List<String> = emptyList(), val recent: List<Int> = emptyList(),
+    val total: Int? = null, val groups: List<String> = emptyList(),
+    @kotlinx.serialization.Transient val complete: Boolean = true)
+
+private const val livePageSize = 300
+
+internal data class LivePages(val channels: List<LiveChannel> = emptyList(), val nextOffset: Int? = 0) {
+    fun append(page: LiveGuide): LivePages {
+        val offset = nextOffset ?: return this
+        val merged = (channels + page.channels).distinctBy { it.id }
+        val next = offset + page.channels.size
+        val more = page.channels.isNotEmpty() && if (page.total != null) next < page.total
+            else page.channels.size >= livePageSize && merged.size > channels.size
+        return LivePages(merged, next.takeIf { more })
+    }
+}
 @Serializable data class Found(val items: List<Item> = emptyList(), val shows: List<Show> = emptyList())
-@Serializable data class Me(val profileName: String = "Profile", val locked: Boolean = false)
+@Serializable data class Me(
+    val profileName: String = "Profile",
+    val locked: Boolean = false,
+    val profile: Int = 0,
+    val kind: String? = null,
+    val profileKids: Boolean? = null,
+)
+// ponytail: HomeMedia's /api/me has no profileKids. Its profile 1 cannot be restricted; other profiles
+// stay read-only until the server says whether they are for kids.
+internal fun Me.withKnownKids() = if (profileKids == null && profile == 1) copy(profileKids = false) else this
 @Serializable data class Account(val name: String, val token: String)
 @Serializable data class Pairing(val code: String, val pollSecret: String)
 @Serializable data class Poll(val status: String, val token: String? = null)
 @Serializable data class Track(val index: Int, val label: String = "", val lang: String? = null, val url: String? = null)
-@Serializable data class Playback(val mode: String, val url: String, val sid: String? = null, val subtitles: List<Track> = emptyList(), val audio: List<Track> = emptyList(), val subtitleIndex: Int? = null, val audioIndex: Int? = null, val audioTracks: List<LiveTrack> = emptyList(), val subTracks: List<LiveTrack> = emptyList())
+@Serializable data class Playback(
+    val mode: String,
+    val url: String,
+    val sid: String? = null,
+    val subtitles: List<Track> = emptyList(),
+    val audio: List<Track> = emptyList(),
+    val subtitleIndex: Int? = null,
+    val audioIndex: Int? = null,
+    val audioTracks: List<LiveTrack> = emptyList(),
+    val subTracks: List<LiveTrack> = emptyList(),
+    val bitmapSubtitles: List<Track> = emptyList(),
+    val start: Double? = null,
+    val server: Int? = null,
+    val audioSel: Int? = null,
+)
 /** A live stream's own audio (SAP etc.) or picture-subtitle track, as listed by the transcoder. */
 @Serializable data class LiveTrack(val index: Int, val lang: String? = null, val codec: String = "") { fun asTrack(n: Int, what: String) = Track(index, (lang?.uppercase() ?: "$what ${n + 1}") + " · $codec", lang) }
 
@@ -57,7 +111,7 @@ fun LiveChannel.asItem() = Item(id = -id, type = "live", title = name, art = log
 @Serializable data class ListDetail(val id: Int, val name: String, val items: List<Item> = emptyList())
 
 @Serializable data class BookItem(val id: Int, val title: String, val author: String? = null, val format: String = "", val cover: String? = null)
-@Serializable data class BookDetail(val id: Int, val title: String, val format: String, val base: String = "", val spine: List<String> = emptyList(), val file: String? = null)
+@Serializable data class BookDetail(val id: Int, val title: String, val format: String, val base: String = "", val spine: List<String> = emptyList(), val file: String? = null, val loc: String? = null)
 @Serializable data class ComicItem(val id: Int, val title: String, val pages: Int = 0, val cover: String? = null)
 @Serializable data class ComicDetail(val id: Int, val title: String, val pages: Int, val page: Int = 0, val base: String)
 @Serializable data class PhotoAlbum(val album: String, val count: Int = 0, val cover: String)
@@ -72,7 +126,7 @@ fun LiveChannel.asItem() = Item(id = -id, type = "live", title = name, art = log
 /** Server address + device token live in SharedPreferences; the token is the only credential the TV ever holds. */
 object Api {
     private val json = Json { ignoreUnknownKeys = true }
-    private const val CAPS = """{"containers":["mp4","mkv","webm"],"video":["h264","hevc","vp9","av1"],"audio":["aac","mp3","ac3","eac3","opus","flac"]}"""
+    private const val CAPS = """{"containers":["mp4","mkv","webm","ts"],"video":["h264","hevc","vp9","av1"],"audio":["aac","mp3","ac3","eac3","opus","flac"]}"""
     var base = ""
     var token = ""
     /** Other addresses of the same server (LAN, public name), tried in order when [base] stops answering. */
@@ -85,20 +139,120 @@ object Api {
     /** One saved device token per profile, so switching is local. A profile with a PIN asks for it before switching to it (a lock for a shared TV, not isolation: the tokens are on the TV). */
     var accounts = listOf<Account>()
 
+    private var registry: ServerRegistry? = null
+
     fun load(c: Context) {
         appCtx = c.applicationContext
-        val p = c.getSharedPreferences("hmp", 0); base = p.getString("base", "") ?: ""; token = p.getString("token", "") ?: ""
-        alt = (p.getString("alt", "") ?: "").split(' ').filter { it.isNotBlank() }
-        accounts = runCatching { json.decodeFromString<List<Account>>(p.getString("accounts", "[]") ?: "[]") }.getOrDefault(emptyList())
+        val prefs = c.getSharedPreferences("hmp", 0)
+        base = prefs.getString("base", "").orEmpty()
+        token = prefs.getString("token", "").orEmpty()
+        alt = prefs.getString("alt", "").orEmpty().split(' ').filter { it.isNotBlank() }
+        accounts = runCatching { json.decodeFromString<List<Account>>(prefs.getString("accounts", "[]") ?: "[]") }.getOrDefault(emptyList())
+        if (!HostEntry.available(c)) return
+        val sources = ServerRegistry(c)
+        registry = sources
+        val profiles = (accounts + listOfNotNull(token.takeIf(String::isNotBlank)?.let { Account("Profile", it) }))
+            .distinctBy { it.token }.map { RegisteredProfile(it.name, UUID.randomUUID().toString(), it.token) }
+        sources.migrate(base, profiles, profiles.firstOrNull { it.credential == token }?.id,
+            org.json.JSONObject().put("base", base).put("token", token).put("alt", prefs.getString("alt", ""))
+                .put("accounts", prefs.getString("accounts", "[]")).toString())
+        val selected = if (HostEntry.loopbackOrigin == null && sources.list().any { it.local }) sources.returnToClient()
+            else sources.selected()
+        if (selected != null) select(selected)
+        else { base = ""; token = ""; alt = emptyList(); accounts = emptyList() }
     }
-    fun save(c: Context) { c.getSharedPreferences("hmp", 0).edit().putString("base", base).putString("token", token).putString("alt", alt.joinToString(" ")).putString("accounts", json.encodeToString(accounts)).apply() }
-    /** Removes the current profile from this TV; falls back to another saved one if any. */
-    fun signOut(c: Context) { accounts = accounts.filter { it.token != token }; token = accounts.firstOrNull()?.token ?: ""; save(c) }
+
+    private fun select(server: RegisteredServer) {
+        base = server.origin
+        alt = emptyList()
+        accounts = server.profiles.map { Account(it.label, it.credential) }
+        token = server.profiles.firstOrNull { it.id == server.selectedProfile }?.credential.orEmpty()
+    }
+
+    internal fun servers() = registry?.available().orEmpty()
+    internal fun selectServer(id: String): Boolean {
+        val server = registry?.choose(id) ?: return false
+        select(server)
+        return true
+    }
+
+    internal fun selectedServer() = registry?.selected()
+    internal fun renameServer(id: String, label: String) = registry?.rename(id, label) == true
+    internal fun forgetServer(id: String) {
+        val sources = registry ?: return
+        val current = sources.current == id
+        sources.forget(id)
+        appCtx?.let { OfflineLiveChannels.forget(it, id) }
+        if (current) {
+            val replacement = sources.selected()
+            if (replacement != null) select(replacement)
+            else { base = ""; token = ""; alt = emptyList(); accounts = emptyList() }
+        }
+    }
+
+    internal fun hasLocalServer() = registry?.list()?.any { it.local } == true
+
+    internal fun returnToClient() {
+        registry?.list()?.filter { it.local }?.forEach { server ->
+            appCtx?.let { OfflineLiveChannels.forget(it, server.id) }
+        }
+        val replacement = registry?.returnToClient()
+        if (replacement != null) select(replacement)
+        else { base = ""; token = ""; alt = emptyList(); accounts = emptyList() }
+    }
+
+    internal fun confirmCombinedProfile(session: SourceConnection, profileId: String?): Boolean {
+        if (profileId == null || (profileId.toLongOrNull() ?: 0) <= 0) return false
+        return registry?.confirmProfile(session, profileId) ?: (session.owner.profileId == profileId)
+    }
+
+    fun enterLocal(address: String, device: String, hostId: String): Boolean {
+        val local = registry?.enterLocal(address, hostId, device) ?: return false
+        select(local)
+        return true
+    }
+
+    internal fun adoptPairing(address: String, device: String) {
+        val sources = registry
+        if (sources != null) {
+            val selected = sources.ensureRemote(address) ?: throw IllegalArgumentException("Invalid server address")
+            select(selected)
+        } else if (base != address) {
+            base = address
+            alt = emptyList()
+            accounts = emptyList()
+        }
+        token = device
+    }
+
+    fun save(c: Context) {
+        val sources = registry
+        if (sources != null) {
+            val selected = sources.selected() ?: return
+            val profiles = accounts.map { account ->
+                selected.profiles.firstOrNull { it.credential == account.token }
+                    ?.copy(label = account.name)
+                    ?: RegisteredProfile(account.name, UUID.randomUUID().toString(), account.token)
+            }
+            sources.update(selected.copy(profiles = profiles,
+                selectedProfile = profiles.firstOrNull { it.credential == token }?.id))
+            return
+        }
+        c.getSharedPreferences("hmp", 0).edit().putString("base", base).putString("token", token)
+            .putString("alt", alt.joinToString(" ")).putString("accounts", json.encodeToString(accounts)).apply()
+    }
+
+    fun signOut(c: Context) {
+        OfflineLiveChannels.clear(c, playbackOwner())
+        accounts = accounts.filter { it.token != token }
+        token = accounts.firstOrNull()?.token ?: ""
+        save(c)
+    }
     fun switchTo(c: Context, a: Account) { token = a.token; save(c) }
-    /** Names the new token after its profile and remembers it. */
     suspend fun remember(c: Context) {
         val name = runCatching { me().profileName }.getOrDefault("Profile")
-        accounts = accounts.filter { it.token != token && it.name != name } + Account(name, token); save(c)
+        accounts = accounts.filter { it.token != token && (registry != null || it.name != name) } + Account(name, token)
+        save(c)
         refreshEndpoints()
     }
 
@@ -108,6 +262,8 @@ object Api {
     }
 
     fun image(path: String?, size: String = "w342") = path?.let { "$base/api/img/$size/${it.trimStart('/')}" }
+    internal fun image(item: Item): String? =
+        if (item.source == null) image(item.poster) else playbackOwner(item).image(item.poster)
     fun absolute(url: String) = if (url.startsWith("/")) base + url else url
 
     /** The first fallback address whose /api/health answers becomes [base]; false when none does. */
@@ -124,6 +280,7 @@ object Api {
 
     /** Learns the server's other addresses (needs a token). Quietly does nothing when offline or the server predates /api/endpoints. */
     suspend fun refreshEndpoints() {
+        if (registry != null) return
         runCatching {
             val j = json.parseToJsonElement(call("GET", "/api/endpoints")).jsonObject
             val known = listOf("lan", "direct").mapNotNull { (j[it] as? JsonPrimitive)?.contentOrNull }
@@ -131,13 +288,18 @@ object Api {
         }
     }
 
-    private suspend fun call(method: String, path: String, body: String? = null, tok: String = token): String =
-        try { callOnce(method, path, body, tok) } catch (e: java.io.IOException) { if (failover()) callOnce(method, path, body, tok) else throw e }
+    private suspend fun call(method: String, path: String, body: String? = null, tok: String = token): String {
+        val origin = base
+        return try { callOnce(method, path, body, tok, origin) } catch (error: java.io.IOException) {
+            if (registry == null && base == origin && failover()) callOnce(method, path, body, tok) else throw error
+        }
+    }
 
-    private suspend fun callOnce(method: String, path: String, body: String? = null, tok: String = token): String = withContext(Dispatchers.IO) {
-        val c = URL(base + path).openConnection() as HttpURLConnection
+    private suspend fun callOnce(method: String, path: String, body: String? = null, tok: String = token, origin: String = base, readTimeout: Int = 20_000): String = withContext(Dispatchers.IO) {
+        val c = URL(origin + path).openConnection() as HttpURLConnection
         try {
-            c.requestMethod = method; c.connectTimeout = 8000; c.readTimeout = 20000
+            if (registry != null) c.instanceFollowRedirects = false
+            c.requestMethod = method; c.connectTimeout = 8000; c.readTimeout = readTimeout
             if (tok.isNotEmpty()) c.setRequestProperty("Authorization", "Bearer $tok")
             if (body != null) { c.doOutput = true; c.setRequestProperty("Content-Type", "application/json"); c.outputStream.use { it.write(body.toByteArray()) } }
             if (c.responseCode == 401) throw Unauthorized()
@@ -148,43 +310,321 @@ object Api {
 
     class Unauthorized : Exception("unauthorized")
 
-    suspend fun startPairing(name: String) = json.decodeFromString<Pairing>(call("POST", "/api/pair/start", """{"name":"$name"}"""))
-    suspend fun poll(p: Pairing) = json.decodeFromString<Poll>(call("POST", "/api/pair/poll", """{"code":"${p.code}","pollSecret":"${p.pollSecret}"}"""))
+    // A newly selected server is unpaired. Don't send a saved bearer or fail over to another server.
+    suspend fun startPairing(origin: String, name: String) = json.decodeFromString<Pairing>(
+        callOnce("POST", "/api/pair/start", buildJsonObject { put("name", name) }.toString(), tok = "", origin = origin))
+    suspend fun poll(origin: String, p: Pairing) = json.decodeFromString<Poll>(
+        callOnce("POST", "/api/pair/poll", json.encodeToString(p), tok = "", origin = origin))
     /** Per-profile PIN (set in the web app): asked before switching to a saved profile that has one. Checked with that profile's own token. */
     suspend fun lockedFor(a: Account) = runCatching { json.decodeFromString<Me>(call("GET", "/api/me", tok = a.token)).locked }.getOrDefault(false)
     suspend fun verifyPin(a: Account, pin: String) = runCatching { call("POST", "/api/profile/pin/verify", """{"pin":"$pin"}""", a.token) }.isSuccess
     suspend fun me() = json.decodeFromString<Me>(call("GET", "/api/me"))
-    suspend fun home() = json.decodeFromString<Home>(call("GET", "/api/home"))
+    private val legacyLayout by lazy {
+        val resource = checkNotNull(Api::class.java.getResourceAsStream("/home.json"))
+        json.decodeFromString<List<HomeSection>>(resource.bufferedReader().use { it.readText() })
+    }
+
+    internal suspend fun home(owner: PlaybackOwner): Home {
+        val data = json.parseToJsonElement(browse(owner, "/api/home")).jsonObject
+        val layout = homeLayout(json, data, legacyLayout)
+        val collections = if (layout.none { it.source == "collections" }) emptyList() else try {
+            json.decodeFromString<List<ListDetail>>(browse(owner, "/api/collections"))
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+          catch (e: Unauthorized) { throw e }
+          catch (_: Exception) { emptyList() }
+        val home = decodeHome(json, data, layout, collections)
+        return Home(home.rows.map { row -> row.copy(items = row.items.map(owner::item)) }, home.lead.map(owner::item))
+    }
     private fun enc(s: String) = java.net.URLEncoder.encode(s, "UTF-8").replace("+", "%20")
-    suspend fun movies() = json.decodeFromString<ItemList>(call("GET", "/api/movies?sort=az")).items
-    suspend fun items(path: String) = json.decodeFromString<List<Item>>(call("GET", path))
+    internal suspend fun dismissHistory(owner: PlaybackOwner, id: Int) {
+        playbackCall(owner, "DELETE", "/api/history/$id")
+    }
+    internal suspend fun dismissContinue(owner: PlaybackOwner, extra: ContinueExtra) {
+        playbackCall(owner, "DELETE", "/api/continue/" + extra.key)
+    }
+    /** [query] is the extra filter part, e.g. "&genre=Drama&sort=newest". */
+    suspend fun movies(query: String = "&sort=az"): List<Item> {
+        val owner = mediaOwner("movies", "")
+        return json.decodeFromString<ItemList>(browse(owner, "/api/movies?" + query.removePrefix("&"))).items.map(owner::item)
+    }
+    internal suspend fun movieFacets() = json.decodeFromString<MovieFacets>(browse(mediaOwner("movies", ""), "/api/movies/facets"))
+    /** Music videos ("music") or home videos ("home"). */
+    suspend fun sideVideos(kind: String) = items("/api/videos/$kind")
+    internal suspend fun inWatchlist(owner: PlaybackOwner, id: Int) =
+        json.decodeFromString<List<Item>>(playbackCall(owner, "GET", "/api/watchlist")).any { it.id == id }
+    internal suspend fun setWatchlist(owner: PlaybackOwner, id: Int, on: Boolean) {
+        playbackCall(owner, if (on) "PUT" else "DELETE", "/api/watchlist/$id")
+    }
+    suspend fun items(path: String): List<Item> {
+        val owner = mediaOwner("library", "")
+        return json.decodeFromString<List<Item>>(browse(owner, path)).map(owner::item)
+    }
     suspend fun shows() = json.decodeFromString<List<Show>>(call("GET", "/api/shows"))
     suspend fun albums() = json.decodeFromString<List<Album>>(call("GET", "/api/music/albums"))
     suspend fun albumTracks(key: String) = items("/api/music/albums/" + enc(key))
     suspend fun person(name: String, id: Int?) = json.decodeFromString<PersonInfo>(call("GET", "/api/people?name=" + enc(name) + (id?.let { "&id=$it" } ?: "")))
-    suspend fun movie(id: Int) = json.decodeFromString<MovieDetail>(call("GET", "/api/media/$id"))
+    internal suspend fun movie(id: Int, owner: PlaybackOwner? = null) =
+        json.decodeFromString<MovieDetail>(mediaCall(owner, "GET", "/api/media/$id"))
     suspend fun show(key: String) = json.decodeFromString<ShowDetail>(call("GET", "/api/shows/" + java.net.URLEncoder.encode(key, "UTF-8").replace("+", "%20")))
     private fun atQ(at: Long?) = at?.let { "&at=$it" } ?: ""
-    suspend fun libraryGuide(at: Long? = null) = json.decodeFromString<List<LibChannel>>(call("GET", "/api/tv/guide?hours=3" + atQ(at)))
-    suspend fun liveGuide(at: Long? = null, radio: String = "no") = json.decodeFromString<LiveGuide>(call("GET", "/api/live/guide?hours=3&limit=300&radio=$radio" + atQ(at))).channels
+    internal suspend fun libraryGuide(at: Long?, owner: PlaybackOwner) =
+        json.decodeFromString<List<LibChannel>>(mediaCall(owner, "GET", "/api/tv/guide?hours=3" + atQ(at)))
+    internal suspend fun liveGuide(at: Long? = null, radio: String = "no", owner: PlaybackOwner? = null): List<LiveChannel> =
+        liveNavigation(at, radio, owner).channels
+
+    internal suspend fun liveNavigation(at: Long? = null, radio: String = "no", owner: PlaybackOwner? = null,
+        onFirstPage: (LiveGuide) -> Unit = {}): LiveGuide {
+        val session = owner ?: playbackOwner()
+        val guideTime = at ?: System.currentTimeMillis()
+        val initial = try {
+            liveLineup(guideTime, radio, session, guideFirst = false)
+        } catch (error: java.io.IOException) {
+            if (!offlineLiveFailure(error)) throw error
+            return offlineLineup(session, radio) ?: throw error
+        }
+        var pages = LivePages().append(initial)
+        val order = compareBy<LiveChannel>({ it.number }, { it.id })
+        onFirstPage(initial.copy(channels = pages.channels.sortedWith(order)))
+        while (true) {
+            val offset = pages.nextOffset ?: break
+            try {
+                pages = pages.append(liveLineup(guideTime, radio, session, offset = offset, guideFirst = false))
+            } catch (error: java.io.IOException) {
+                if (!offlineLiveFailure(error)) throw error
+                break
+            }
+        }
+        return initial.copy(channels = pages.channels.sortedWith(order), complete = pages.nextOffset == null)
+    }
+
+    private fun ownsOfflineLineup(owner: PlaybackOwner): Boolean {
+        if (owner.credential.isBlank()) return false
+        val route = owner.connection ?: return owner.credential == token && base in owner.origins
+        return registry?.list()?.any { server ->
+            server.id == route.owner.serverId && server.origin == route.origin &&
+                server.profiles.any { it.id == route.owner.profileId && route.matchesCredential(it.credential) }
+        } == true
+    }
+
+    internal fun offlineLineup(owner: PlaybackOwner, radio: String = "no", language: String = "", country: String = "") =
+        appCtx?.takeIf { ownsOfflineLineup(owner) }?.let { OfflineLiveChannels.load(it, owner, radio, language, country) }
+
+    internal fun offlineStream(owner: PlaybackOwner, radio: Boolean, channelId: Int) =
+        appCtx?.takeIf { ownsOfflineLineup(owner) }?.let { OfflineLiveChannels.stream(it, owner, if (radio) "only" else "no", channelId) }
+
+    private fun invalidateOfflineLineup(owner: PlaybackOwner, error: Exception) {
+        if (error is Unauthorized || error.message in setOf("HTTP 401", "HTTP 403", "HTTP 404", "HTTP 410")) {
+            appCtx?.let { OfflineLiveChannels.clear(it, owner) }
+        }
+    }
+
+    internal suspend fun liveLineup(at: Long? = null, radio: String = "no", owner: PlaybackOwner? = null,
+        language: String = "", country: String = "", offset: Int = 0, group: String = "", ids: List<Int> = emptyList(),
+        guideFirst: Boolean = true): LiveGuide {
+        val extra = (if (language.isNotEmpty()) "&lang=" + enc(language) else "") +
+            (if (country.isNotEmpty()) "&country=" + enc(country) else "") +
+            (if (group.isNotEmpty()) "&group=" + enc(group) else "") +
+            (if (ids.isNotEmpty()) "&ids=" + enc(ids.joinToString(",")) else "")
+        val session = owner ?: playbackOwner()
+        val guide = try {
+            json.decodeFromString<LiveGuide>(
+                mediaCall(session, "GET", "/api/live/guide?hours=3&limit=$livePageSize&offset=$offset&radio=$radio" + (if (radio == "no" && guideFirst) "&guide=first" else "") + atQ(at) + extra)
+            )
+        } catch (error: Exception) {
+            invalidateOfflineLineup(session, error)
+            throw error
+        }
+        val context = appCtx
+        if (offset == 0 && ids.isEmpty() && group.isEmpty() && context != null && ownsOfflineLineup(session)) {
+            if (guide.channels.none { it.publicUrl != null }) {
+                OfflineLiveChannels.save(context, session, radio, language, country, guide)
+            } else {
+                val viewer = try {
+                    json.parseToJsonElement(playbackCall(session, "GET", "/api/me")).jsonObject
+                } catch (error: kotlinx.coroutines.CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    invalidateOfflineLineup(session, error)
+                    null
+                }
+                if (viewer != null && viewer["locked"]?.jsonPrimitive?.booleanOrNull == false &&
+                    json.decodeFromJsonElement<Me>(viewer).withKnownKids().profileKids == false && ownsOfflineLineup(session)) {
+                    OfflineLiveChannels.save(context, session, radio, language, country, guide)
+                } else if (viewer != null) {
+                    OfflineLiveChannels.clear(context, session)
+                }
+            }
+        }
+        return guide
+    }
     /** Favourite channel keys for the current profile, stored on the server (t<id> live, l<id> library; same keys as the web app). */
-    suspend fun favs() = json.decodeFromString<List<String>>(call("GET", "/api/tv/favs"))
-    suspend fun saveFavs(keys: Collection<String>) { call("PUT", "/api/tv/favs", json.encodeToString(keys.toList())) }
-    suspend fun nowPlaying(channel: Int) = json.decodeFromString<NowPlaying>(call("GET", "/api/live/channels/$channel/nowplaying")).title
-    suspend fun livePlayback(channel: Int, replace: String? = null, audio: Int? = null, sub: Int? = null, direct: Boolean = false) = json.decodeFromString<Playback>(call("POST", "/api/live/channels/$channel/playback", listOfNotNull(replace?.let { "\"replace\":\"$it\"" }, audio?.let { "\"audio\":$it" }, sub?.let { "\"sub\":$it" }, "\"direct\":true".takeIf { direct }).joinToString(",", "{", "}")))
-    suspend fun search(q: String) = json.decodeFromString<Found>(call("GET", "/api/search?q=" + enc(q)))
-    suspend fun playback(id: Int, start: Double, audioIndex: Int? = null, force: Boolean = false) = json.decodeFromString<Playback>(call("POST", "/api/media/$id/playback", """{"caps":$CAPS,"start":$start${audioIndex?.let { ""","audioIndex":$it""" } ?: ""}${if (force) ""","forceTranscode":true""" else ""}}"""))
-    suspend fun castPlayback(id: Int, start: Double) = json.decodeFromString<Playback>(call("POST", "/api/media/$id/playback", """{"cast":true,"start":$start}"""))
-    suspend fun saveProgress(id: Int, pos: Double, duration: Double) { call("PUT", "/api/media/$id/progress", """{"pos":$pos,"duration":$duration}""") }
-    suspend fun stopSession(sid: String) { call("DELETE", "/api/hls/$sid") }
+    internal suspend fun favs(owner: PlaybackOwner? = null) =
+        json.decodeFromString<List<String>>(mediaCall(owner, "GET", "/api/tv/favs"))
+    internal suspend fun saveFavs(keys: Collection<String>, owner: PlaybackOwner? = null) {
+        mediaCall(owner, "PUT", "/api/tv/favs", json.encodeToString(keys.toList()))
+    }
+    internal suspend fun nowPlaying(channel: Int, owner: PlaybackOwner? = null) =
+        json.decodeFromString<NowPlaying>(mediaCall(owner, "GET", "/api/live/channels/$channel/nowplaying")).title
+    internal suspend fun livePlayback(channel: Int, replace: String? = null, audio: Int? = null, sub: Int? = null, direct: Boolean = false, owner: PlaybackOwner? = null, preview: Boolean = false): Playback {
+        val body = buildJsonObject {
+            put("transport", "mpegts")
+            replace?.let { put("replace", it) }
+            audio?.let { put("audio", it) }
+            sub?.let { put("sub", it) }
+            if (direct) put("direct", true)
+            if (preview) put("preview", true)
+        }
+        val session = owner ?: playbackOwner()
+        return try {
+            json.decodeFromString(mediaCall(session, "POST", "/api/live/channels/$channel/playback", body.toString()))
+        } catch (error: Exception) {
+            invalidateOfflineLineup(session, error)
+            throw error
+        }
+    }
+    internal suspend fun profileLook(owner: PlaybackOwner): TvLook =
+        json.decodeFromString(mediaCall(owner, "GET", "/api/profile/look"))
+
+    internal suspend fun saveLook(owner: PlaybackOwner, field: String, value: JsonPrimitive): TvLook =
+        json.decodeFromString(mediaCall(owner, "PUT", "/api/profile/look", buildJsonObject { put(field, value) }.toString()))
+
+    internal suspend fun profileViewer(owner: PlaybackOwner): Me =
+        json.decodeFromString<Me>(mediaCall(owner, "GET", "/api/me")).withKnownKids()
+
+    internal suspend fun saveAvatar(owner: PlaybackOwner, profile: Int, avatar: String) =
+        mediaCall(owner, "PUT", "/api/profiles/$profile", buildJsonObject { put("avatar", avatar) }.toString())
+
+    internal suspend fun contentLanguages(owner: PlaybackOwner): TvLanguages =
+        json.decodeFromString(mediaCall(owner, "GET", "/api/profile/langs"))
+
+    internal suspend fun saveContentLanguages(owner: PlaybackOwner, codes: List<String>): TvLanguages =
+        json.decodeFromString<TvLanguages>(mediaCall(owner, "PUT", "/api/profile/langs", json.encodeToString(TvLanguages(codes))))
+            .also { appCtx?.let { context -> OfflineLiveChannels.clear(context, owner) } }
+
+    internal suspend fun bookmarks(owner: PlaybackOwner): List<TvBookmark> =
+        json.decodeFromString(mediaCall(owner, "GET", "/api/profile/bookmarks"))
+
+    internal suspend fun saveBookmarks(owner: PlaybackOwner, marks: List<TvBookmark>) =
+        mediaCall(owner, "PUT", "/api/profile/bookmarks", json.encodeToString(marks))
+
+    internal suspend fun suppliedUrl(owner: PlaybackOwner): String? =
+        json.decodeFromString<TvOpen>(mediaCall(owner, "GET", "/api/profile/tv-open")).url
+
+    internal suspend fun webSources(owner: PlaybackOwner): List<WebSource> =
+        json.decodeFromString(browse(owner, "/api/web/sources"))
+
+    internal suspend fun webKinds(owner: PlaybackOwner, source: Int): List<String> =
+        json.decodeFromString(browse(owner, "/api/web/sources/$source/kinds"))
+
+    internal suspend fun webItems(owner: PlaybackOwner, source: Int, category: String, page: Int): List<WebCard> =
+        json.decodeFromString(browse(owner, "/api/web/sources/$source/items?page=$page&cat=" + enc(category)))
+
+    internal suspend fun webSearch(owner: PlaybackOwner, term: String): List<WebCard> =
+        json.decodeFromString(browse(owner, "/api/web/search?q=" + enc(term)))
+
+    internal suspend fun webDoc(owner: PlaybackOwner, id: String): WebDoc =
+        json.decodeFromString(browse(owner, "/api/web/" + enc(id)))
+
+    internal suspend fun webPlayback(owner: PlaybackOwner, id: Int, mirror: Int, start: Double, old: String?, audio: Int?): Playback {
+        val request = buildJsonObject {
+            put("server", mirror)
+            put("start", start)
+            old?.let { put("replace", it) }
+            audio?.let { put("audio", it) }
+        }
+        val result = json.decodeFromString<Playback>(playbackCall(owner, "POST", "/api/web/w$id/playback", request.toString(), 160_000))
+        return result.copy(audio = result.audioTracks.mapIndexed { index, track -> track.asTrack(index, "Audio") }, audioIndex = result.audioSel)
+    }
+
+    suspend fun search(q: String): Found {
+        val owner = mediaOwner("search", "")
+        val found = json.decodeFromString<Found>(browse(owner, "/api/search?q=" + enc(q)))
+        return found.copy(items = found.items.map(owner::item))
+    }
+    internal suspend fun playback(id: Int, start: Double, audioIndex: Int? = null, force: Boolean = false, burnSub: Int? = null, owner: PlaybackOwner? = null): Playback {
+        val request = buildJsonObject {
+            put("caps", json.parseToJsonElement(CAPS))
+            put("start", start)
+            audioIndex?.let { put("audioIndex", it) }
+            if (force) put("forceTranscode", true)
+            burnSub?.let { put("burnSub", it) }
+        }
+        return json.decodeFromString(if (owner == null) call("POST", "/api/media/$id/playback", request.toString())
+            else playbackCall(owner, "POST", "/api/media/$id/playback", request.toString(), timeoutMs = 40_000))
+    }
+    internal suspend fun castPlayback(owner: PlaybackOwner, id: Int, start: Double) =
+        json.decodeFromString<Playback>(playbackCall(owner, "POST", "/api/media/$id/playback", """{"cast":true,"start":$start}"""))
+    internal class PlaybackOwner(val credential: String, val origins: List<String>, val connection: SourceConnection?) {
+        fun absolute(url: String): String =
+            connection?.url(url)?.toString() ?: if (url.startsWith("/")) origins.firstOrNull().orEmpty() + url else url
+
+        fun image(path: String?, size: String = "w342"): String? = path?.let { absolute("/api/img/$size/" + it.trimStart('/')) }
+        fun forMedia(kind: String, id: String): PlaybackOwner =
+            connection?.let { PlaybackOwner(credential, origins, it.forMedia(kind, id)) } ?: this
+        fun item(item: Item): Item = connection?.let { item.copy(source = it.forMedia(item.type, item.id.toString())) } ?: item
+    }
+
+    internal fun pin(item: Item): Item = if (item.source == null) playbackOwner(item).item(item) else item
+
+    private suspend fun browse(owner: PlaybackOwner, path: String): String {
+        val connection = owner.connection
+        if (connection != null) return callOnce("GET", path, tok = owner.credential, origin = connection.origin)
+        return if (owner.credential == token && base in owner.origins) call("GET", path)
+            else playbackCall(owner, "GET", path)
+    }
+
+    private suspend fun mediaCall(owner: PlaybackOwner?, method: String, path: String, body: String? = null) =
+        if (owner == null) call(method, path, body) else playbackCall(owner, method, path, body)
+
+    internal fun playbackOwner(item: Item? = null): PlaybackOwner =
+        mediaOwner(item?.type ?: "media", item?.id?.toString().orEmpty(), item?.source)
+
+    internal fun mediaOwner(kind: String, mediaId: String, source: SourceConnection? = null): PlaybackOwner {
+        val selected = registry?.selected()
+        val id = selected?.selectedProfile
+        val route = source ?: if (selected != null && id != null)
+            SourceConnection(MediaOwner(selected.id, id, kind, mediaId), base, token)
+            else null
+        return if (route == null) PlaybackOwner(token, (listOf(base) + alt).filter { it.isNotBlank() }.distinct(), null)
+            else PlaybackOwner(route.credential, listOf(route.origin), route)
+    }
+
+    private suspend fun playbackCall(owner: PlaybackOwner, method: String, path: String, body: String? = null, timeoutMs: Int = 8000): String {
+        if (owner.connection != null) return withContext(Dispatchers.IO) { owner.connection.request(method, path, body, timeoutMs) }
+        // Progress and teardown can outlive a profile switch. Use only the session's own connection.
+        val preferred = base.takeIf { token == owner.credential && it in owner.origins }
+        val origins = listOfNotNull(preferred) + owner.origins.filterNot { it == preferred }
+        var failure: java.io.IOException? = null
+        for (origin in origins) {
+            try {
+                return callOnce(method, path, body, owner.credential, origin, maxOf(20_000, timeoutMs))
+            } catch (e: java.io.IOException) {
+                failure = e
+            }
+        }
+        throw failure ?: java.io.IOException("No playback server")
+    }
+
+    internal suspend fun saveProgress(owner: PlaybackOwner, id: Int, pos: Double, duration: Double) {
+        playbackCall(owner, "PUT", "/api/media/$id/progress", """{"pos":$pos,"duration":$duration}""")
+    }
+    internal suspend fun stopSession(owner: PlaybackOwner, sid: String) {
+        playbackCall(owner, "DELETE", "/api/hls/$sid")
+    }
     suspend fun podcasts() = json.decodeFromString<List<Podcast>>(call("GET", "/api/podcasts"))
-    suspend fun podcast(id: Int) = json.decodeFromString<PodcastDetail>(call("GET", "/api/podcasts/$id"))
+    internal suspend fun podcast(id: Int, owner: PlaybackOwner) =
+        json.decodeFromString<PodcastDetail>(playbackCall(owner, "GET", "/api/podcasts/$id"))
     suspend fun subscribe(feed: String) = json.decodeFromString<Id>(call("POST", "/api/podcasts", """{"url":"$feed"}""")).id
     suspend fun librivox(q: String) = json.decodeFromString<List<LibriBook>>(call("GET", "/api/librivox?q=" + enc(q)))
-    suspend fun saveEpisodeProgress(id: Int, pos: Double, duration: Double) { call("PUT", "/api/podcasts/episodes/$id/progress", """{"pos":$pos,"duration":$duration}""") }
-    suspend fun markers(id: Int) = json.decodeFromString<List<Marker>>(call("GET", "/api/media/$id/markers"))
-    suspend fun chapters(id: Int) = json.decodeFromString<List<Chapter>>(call("GET", "/api/media/$id/chapters"))
-    suspend fun trickplay(id: Int) = json.decodeFromString<Trickplay>(call("GET", "/api/media/$id/trickplay"))
+    internal suspend fun saveEpisodeProgress(owner: PlaybackOwner, id: Int, pos: Double, duration: Double) {
+        playbackCall(owner, "PUT", "/api/podcasts/episodes/$id/progress", """{"pos":$pos,"duration":$duration}""")
+    }
+    internal suspend fun markers(id: Int, owner: PlaybackOwner? = null) =
+        json.decodeFromString<List<Marker>>(mediaCall(owner, "GET", "/api/media/$id/markers"))
+    internal suspend fun chapters(id: Int, owner: PlaybackOwner? = null) =
+        json.decodeFromString<List<Chapter>>(mediaCall(owner, "GET", "/api/media/$id/chapters"))
+    internal suspend fun trickplay(id: Int, owner: PlaybackOwner? = null) =
+        json.decodeFromString<Trickplay>(mediaCall(owner, "GET", "/api/media/$id/trickplay"))
     /** Something another device sent to this one ("Continue on TV"): the item to play and where to resume, or null. */
     /** NextDNS profile id (or DoH url) the server holds for the browser's filtering; "" = none. */
     suspend fun dns(): String = json.parseToJsonElement(call("GET", "/api/dns")).jsonObject["id"]?.jsonPrimitive?.content ?: ""
@@ -194,19 +634,75 @@ object Api {
         val pos = o["pos"]?.jsonPrimitive?.double ?: 0.0
         return Item(id, "movie", movie(id).title, progress = Progress(pos = pos, resumable = pos > 1))
     }
-    suspend fun next(id: Int) = json.decodeFromString<Item>(call("GET", "/api/media/$id/next"))
-    suspend fun recordings() = json.decodeFromString<RecList>(call("GET", "/api/recordings")).recordings
-    suspend fun record(channel: Int, title: String, start: Long, stop: Long) { call("POST", "/api/recordings", """{"channelId":$channel,"title":${json.encodeToString(title)},"start":$start,"stop":$stop}""") }
-    suspend fun deleteRecording(id: Int) { call("DELETE", "/api/recordings/$id") }
+    internal suspend fun next(id: Int, owner: PlaybackOwner? = null): Item {
+        val next = json.decodeFromString<Item>(mediaCall(owner, "GET", "/api/media/$id/next"))
+        return owner?.item(next) ?: next
+    }
+    internal suspend fun recordings(owner: PlaybackOwner) =
+        json.decodeFromString<RecList>(mediaCall(owner, "GET", "/api/recordings")).recordings
+
+    internal suspend fun record(owner: PlaybackOwner, channel: Int, title: String, start: Long, stop: Long) {
+        mediaCall(owner, "POST", "/api/recordings", """{"channelId":$channel,"title":${json.encodeToString(title)},"start":$start,"stop":$stop}""")
+    }
+
+    internal suspend fun deleteRecording(owner: PlaybackOwner, id: Int) {
+        mediaCall(owner, "DELETE", "/api/recordings/$id")
+    }
     /** Playlists (per profile) or collections (shared): `kind` is the API path segment. */
     suspend fun lists(kind: String) = json.decodeFromString<List<ListRef>>(call("GET", "/api/$kind"))
-    suspend fun listItems(kind: String, id: Int) = json.decodeFromString<ListDetail>(call("GET", "/api/$kind/$id"))
+    suspend fun listItems(kind: String, id: Int): ListDetail {
+        val owner = mediaOwner(kind, id.toString())
+        val list = json.decodeFromString<ListDetail>(browse(owner, "/api/$kind/$id"))
+        return list.copy(items = list.items.map(owner::item))
+    }
     suspend fun games() = json.decodeFromString<List<Game>>(call("GET", "/api/games"))
     suspend fun books() = json.decodeFromString<List<BookItem>>(call("GET", "/api/books"))
-    suspend fun book(id: Int) = json.decodeFromString<BookDetail>(call("GET", "/api/books/$id"))
+    internal suspend fun book(id: Int, owner: PlaybackOwner) =
+        json.decodeFromString<BookDetail>(playbackCall(owner, "GET", "/api/books/$id"))
+    internal suspend fun downloadPdf(book: BookDetail, destination: File, owner: PlaybackOwner = mediaOwner("book", book.id.toString())) = withContext(Dispatchers.IO) {
+        fun download(path: String?): Boolean {
+            ensureActive()
+            check(!path.isNullOrEmpty()) { "This PDF has no file" }
+            val connection = URL(owner.absolute(path)).openConnection() as HttpURLConnection
+            try {
+                if (owner.connection != null) connection.instanceFollowRedirects = false
+                connection.connectTimeout = 8000
+                connection.readTimeout = 20000
+                val status = connection.responseCode
+                if (status == 401) return false
+                check(status == 200) { "HTTP $status" }
+                connection.inputStream.use { input ->
+                    destination.outputStream().use { output ->
+                        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                        while (true) {
+                            ensureActive()
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            output.write(buffer, 0, count)
+                        }
+                    }
+                }
+                return true
+            } finally { connection.disconnect() }
+        }
+        if (!download(book.file)) {
+            val fresh = book(book.id, owner)
+            check(fresh.format == "pdf" && download(fresh.file)) { "The PDF link could not be renewed" }
+        }
+    }
+    internal suspend fun saveBookProgress(owner: PlaybackOwner, id: Int, loc: String, pct: Double) {
+        playbackCall(owner, "PUT", "/api/books/$id/progress", buildJsonObject {
+            put("loc", loc)
+            put("pct", pct)
+        }.toString())
+    }
     suspend fun comics() = json.decodeFromString<List<ComicItem>>(call("GET", "/api/comics"))
-    suspend fun comic(id: Int) = json.decodeFromString<ComicDetail>(call("GET", "/api/comics/$id"))
-    suspend fun saveComicPage(id: Int, page: Int) { call("PUT", "/api/comics/$id/progress", """{"page":$page}""") }
+    internal suspend fun comic(id: Int, owner: PlaybackOwner) =
+        json.decodeFromString<ComicDetail>(playbackCall(owner, "GET", "/api/comics/$id"))
+    internal suspend fun saveComicPage(owner: PlaybackOwner, id: Int, page: Int) {
+        playbackCall(owner, "PUT", "/api/comics/$id/progress", """{"page":$page}""")
+    }
     suspend fun photoAlbums() = json.decodeFromString<List<PhotoAlbum>>(call("GET", "/api/photos/albums"))
-    suspend fun photos(album: String) = json.decodeFromString<List<Photo>>(call("GET", "/api/photos?album=" + enc(album)))
+    internal suspend fun photos(album: String, owner: PlaybackOwner) =
+        json.decodeFromString<List<Photo>>(playbackCall(owner, "GET", "/api/photos?album=" + enc(album)))
 }

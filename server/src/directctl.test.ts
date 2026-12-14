@@ -1,8 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import { createDirectController } from "./directctl.js";
 import { getSetting, openDb } from "./library.js";
 
@@ -16,15 +14,18 @@ const f = (async (url: string) => {
 }) as unknown as typeof fetch;
 
 describe("direct access controller", () => {
-  const make = (env: object = {}) => {
+  const make = (t: TestContext, env: object = {}) => {
     const db = openDb(":memory:");
-    // portmap off and a fake app: this test is about settings and state, not about opening sockets
-    const c = createDirectController({ db, dataDir: mkdtempSync(join(tmpdir(), "hmp-dc-")), f, port: 0, publicPort: 443, getApp: () => ({ routing() {} }) as never, env: { portmap: false, ...env } });
+    // Keep certificate issuance pending locally until this settings fixture stops the controller.
+    const c = createDirectController({ db, dataDir: tmpdir(), f, port: 0, publicPort: 443,
+      getApp: () => ({ routing() {} }) as never, env: { portmap: false, ...env }, issueCertificate: () => new Promise(() => {}),
+    });
+    t.after(() => { c.stop(); db.close(); });
     return { db, c };
   };
 
-  it("is off until set, then saves the settings and reports the address; clear turns it off", async () => {
-    const { db, c } = make();
+  it("is off until set, then saves the settings and reports the address; clear turns it off", async (t) => {
+    const { db, c } = make(t);
     assert.equal(c.config(), null);
     await c.set("media.example.com", T);
     assert.deepEqual(c.config(), { hostname: "media.example.com", port: 443 });
@@ -35,15 +36,15 @@ describe("direct access controller", () => {
     assert.equal(getSetting(db, "direct_cf_token"), "");
   });
 
-  it("rejects a bad hostname and a token that cannot see the domain, saving nothing", async () => {
-    const { db, c } = make();
+  it("rejects a bad hostname and a token that cannot see the domain, saving nothing", async (t) => {
+    const { db, c } = make(t);
     await assert.rejects(c.set("nope", "tok"), /full hostname/);
     await assert.rejects(c.set("media.other.org", T), /no zone/);
     assert.ok(!getSetting(db, "direct_hostname"));
   });
 
-  it("environment settings win and cannot be changed from Settings", async () => {
-    const { c } = make({ hostname: "env.example.com", token: "t" });
+  it("environment settings win and cannot be changed from Settings", async (t) => {
+    const { c } = make(t, { hostname: "env.example.com", token: "t" });
     assert.equal(c.config()?.hostname, "env.example.com");
     await assert.rejects(c.set("media.example.com", T), /environment/);
     assert.throws(() => c.clear(), /environment/);

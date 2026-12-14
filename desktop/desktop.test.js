@@ -149,5 +149,16 @@ const { discover, prefixes } = require("./discover");
 test("discover finds only addresses that answer {ok:true} on /api/health; prefixes keeps private LAN ranges", async () => {
   assert.deepEqual(prefixes({ eth: [{ family: "IPv4", address: "192.168.1.5", internal: false }, { family: "IPv4", address: "127.0.0.1", internal: true }, { family: "IPv4", address: "8.8.8.8", internal: false }] }), ["192.168.1"]);
   const f = async (u) => { if (u === "http://192.168.1.20:8090/api/health") return { ok: true, json: async () => ({ ok: true }) }; if (u === "http://192.168.1.9:8080/api/health") return { ok: true, json: async () => ({ other: 1 }) }; throw new Error("no"); };
-  assert.deepEqual(await discover({ f, pre: ["192.168.1"] }), ["http://192.168.1.20:8090"]);
+  assert.deepEqual(await discover({ f, pre: ["192.168.1"], browse: async () => [] }), ["http://192.168.1.20:8090"]);
+});
+
+test("DNS-SD verifies private endpoints and respects advertised ports", async () => {
+  const browse = async () => [
+    { addresses: ["192.168.1.7", "192.168.1.7", "8.8.8.8", "127.0.0.1"], port: 8173 },
+    { addresses: ["192.168.1.8"], port: 70000 },
+  ];
+  const calls = [];
+  const f = async (url) => { calls.push(url); return { ok: true, json: async () => ({ ok: true }) }; };
+  assert.deepEqual(await discover({ browse, f, pre: ["192.168.1"] }), ["http://192.168.1.7:8173"]);
+  assert.deepEqual(calls, ["http://192.168.1.7:8173/api/health"]);
 });

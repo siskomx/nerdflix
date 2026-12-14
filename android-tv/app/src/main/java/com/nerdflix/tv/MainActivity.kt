@@ -1,153 +1,725 @@
 package com.nerdflix.tv
 
 import android.os.Bundle
+import android.content.Intent
+import com.nerdflix.host.DeviceLibraryActivity
+import com.nerdflix.host.HostEntry
+import com.nerdflix.host.CombinedSource
+import com.nerdflix.host.LibraryMode
+import com.nerdflix.host.SourceConnection
+import com.nerdflix.host.selectLibrarySources
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.SurfaceDefaults
 import androidx.tv.material3.darkColorScheme
+import androidx.tv.material3.lightColorScheme
 
 class MainActivity : ComponentActivity() {
+    private var hostSelection by mutableStateOf<HostEntry.Selection?>(null)
+
+    @Deprecated("Activity compatibility bridge")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == HostEntry.REQUEST && resultCode == RESULT_OK) {
+            hostSelection = HostEntry.selection(data)
+        }
+    }
+
     @OptIn(ExperimentalTvMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        HostEntry.track(this)
         Api.load(this)
         if (Api.token.isNotEmpty()) lifecycleScope.launch { Api.refreshEndpoints() }
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFFD32F42))) {
-                Surface(Modifier.fillMaxSize(), shape = RectangleShape, colors = SurfaceDefaults.colors(containerColor = Color(0xFF101010), contentColor = Color.White)) { Root() }
+            var look by remember { mutableStateOf(TvLook()) }
+            val accent = look.accent.removePrefix("#").toLongOrNull(16)?.let { Color(0xff000000L or it) } ?: Color(0xFFD32F42)
+            val light = look.theme == "light"
+            val onAccent = if (accent.luminance() > 0.179f) Color.Black else Color.White
+            val scheme = if (light) lightColorScheme(primary = accent, onPrimary = onAccent)
+                else darkColorScheme(primary = accent, onPrimary = onAccent)
+            MaterialTheme(colorScheme = scheme) {
+                val background = if (light) Color(0xFFF4F4F4) else if (look.theme == "oled") Color.Black else Color(0xFF101010)
+                Surface(Modifier.fillMaxSize(), shape = RectangleShape, colors = SurfaceDefaults.colors(containerColor = background,
+                    contentColor = if (light) Color.Black else Color.White)) {
+                    Root(hostSelection, look, { look = it }) { hostSelection = null }
+                }
             }
         }
     }
 }
 
+private class ReaderSelection(val kind: String, val id: String, val owner: Api.PlaybackOwner)
+private class PodcastSelection(val id: Int, val episode: Int?, val owner: Api.PlaybackOwner)
+private class CombinedSelection(val sources: List<CombinedSource>, primaryGrant: CombinedPinGrant?) {
+    val state = CombinedBrowseState(primaryGrant)
+}
+private class CombinedEntryPin(val label: String, val session: SourceConnection, val onVerified: (CombinedPinGrant) -> Unit)
+
 @Composable
-private fun Root() {
+private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: (TvLook) -> Unit, selectionHandled: () -> Unit) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
+    val activity = ctx as? MainActivity
+    val hostSettings: (() -> Unit)? = activity?.takeIf(HostEntry::available)?.let { a -> { HostEntry.open(a, HostEntry.REQUEST) } }
+    val openDevice: () -> Unit = { ctx.startActivity(Intent(ctx, DeviceLibraryActivity::class.java)) }
     var paired by remember { mutableStateOf(Api.token.isNotEmpty()) }
     var playing by remember { mutableStateOf<Item?>(null) }
     var mini by remember { mutableStateOf(false) } // an audio track keeps playing while you browse (the player stays composed, 1 dp, out of focus)
     var browserFs by remember { mutableStateOf(false) } // the browser has a video full screen: hide the tab bar
+    var webTitle by remember { mutableStateOf<WebCard?>(null) }
     var webv by remember { mutableStateOf<Triple<String, String, String>?>(null) } // a video the browser found: url, referer, title
     var person by remember { mutableStateOf<Person?>(null) }
     var movie by remember { mutableStateOf<Item?>(null) }
     var show by remember { mutableStateOf<String?>(null) }
-    var pod by remember { mutableStateOf<Int?>(null) }
-    var read by remember { mutableStateOf<Pair<String, String>?>(null) } // kind to id: book, comic, photos
+    var pod by remember { mutableStateOf<PodcastSelection?>(null) }
+    var read by remember { mutableStateOf<ReaderSelection?>(null) }
+    fun openReader(kind: String, id: String) {
+        read = ReaderSelection(kind, id, Api.mediaOwner(kind, id))
+    }
     var album by remember { mutableStateOf<Album?>(null) }
-    var queue by remember { mutableStateOf(listOf<Item>()) } // playlist tracks after the one playing
+    var queue by remember { mutableStateOf(emptyList<Item>()) }
+    fun startPlayback(item: Item, sequence: List<Item> = emptyList()) {
+        queue = sequence.map(Api::pin)
+        mini = false
+        playing = Api.pin(item)
+    }
+    val playSingle: (Item) -> Unit = { startPlayback(it) }
+    fun playCombined(next: Item) {
+        val active = playing
+        val currentSource = active?.source?.owner?.serverId
+        val nextSource = next.source?.owner?.serverId
+        if (active == null || currentSource == nextSource) {
+            startPlayback(next)
+            return
+        }
+        val dialog = activity ?: return
+        android.app.AlertDialog.Builder(dialog)
+            .setTitle("Switch playback source?")
+            .setMessage("Playing " + next.label + " will end the current playback.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Switch source") { _, _ ->
+                if (playing === active) startPlayback(next)
+            }.show()
+    }
     var game by remember { mutableStateOf<Int?>(null) }
     var lst by remember { mutableStateOf<Pair<String, Int>?>(null) } // playlists / collections: kind to id
+    var listItemFocus by remember(lst) { mutableStateOf<Int?>(null) }
+    var listFocus by remember { mutableStateOf<Pair<String, Int>?>(null) }
     var tab by remember { mutableStateOf("Home") }
     var picking by remember { mutableStateOf(Api.token.isNotEmpty() && Api.accounts.size > 1) } // several profiles: ask who is watching first
     var yt by remember { mutableStateOf<Pair<String, String>?>(null) }
     var adding by remember { mutableStateOf(false) }
+    var combined by remember { mutableStateOf<CombinedSelection?>(null) }
+    var combinedPin by remember { mutableStateOf<CombinedEntryPin?>(null) }
     var pinFor by remember { mutableStateOf<Account?>(null) }
     var pinWrong by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     var rev by remember { mutableIntStateOf(0) } // bumps on profile change so every tab reloads for the new profile
-    val signOut: () -> Unit = { Api.signOut(ctx); paired = Api.token.isNotEmpty(); picking = false; rev++ }
+    var readingSection by remember(rev) { mutableStateOf("Books") }
+    var returnToReading by remember(rev) { mutableStateOf(false) }
+    val guideState = androidx.compose.runtime.key(rev) { rememberSaveableStateHolder() }
     LaunchedEffect(paired) { if (paired && Api.accounts.none { it.token == Api.token }) { Api.remember(ctx); rev++ } }
-    Api.onSignedOut = signOut
-    Api.onChangeServer = { adding = true }
-    LaunchedEffect(paired, rev) { while (paired) { runCatching { Api.handoff() }.getOrNull()?.let { mini = false; playing = it }; delay(5000) } }
-    var chans by remember { mutableStateOf<List<LiveChannel>>(emptyList()) }
-    // Channel up/down while watching live TV: the next/previous channel by number, wrapping around.
-    var chansRadio by remember { mutableStateOf(false) }
-    suspend fun loadChans(radio: Boolean) {
-        if (chans.isEmpty() || chansRadio != radio) { chans = runCatching { Api.liveGuide(radio = if (radio) "only" else "no").sortedBy { it.number } }.getOrDefault(emptyList()); chansRadio = radio }
+    LaunchedEffect(paired, rev) { while (paired) { runCatching { Api.handoff() }.getOrNull()?.let(playSingle); delay(5000) } }
+    var lineup by remember { mutableStateOf(LiveGuide()) }
+    fun lineupKey(item: Item) = Api.playbackOwner(item).liveProfile() to (item.overview == "radio")
+    var chansKey by remember { mutableStateOf<Pair<LiveProfile?, Boolean>?>(null) }
+    var lineupLoaded by remember { mutableStateOf(false) }
+    val lineupReads = remember { Mutex() }
+    fun lineupFor(item: Item) = lineup.takeIf { chansKey == lineupKey(item) }
+
+    suspend fun loadChans(item: Item, refresh: Boolean = false) = lineupReads.withLock {
+        val key = lineupKey(item)
+        if (playing?.let(::lineupKey) != key || (!refresh && chansKey == key && lineupLoaded)) return@withLock
+        try {
+            val result = Api.liveNavigation(radio = if (key.second) "only" else "no", owner = Api.playbackOwner(item)) { first ->
+                if (chansKey != key && playing?.let(::lineupKey) == key) {
+                    lineup = first
+                    chansKey = key
+                    lineupLoaded = false
+                }
+            }
+            if (playing?.let(::lineupKey) == key) {
+                lineup = result
+                chansKey = key
+                lineupLoaded = result.complete
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            if (chansKey == key && (error is Api.Unauthorized || error.message in setOf("HTTP 401", "HTTP 403", "HTTP 404", "HTTP 410"))) {
+                lineup = LiveGuide()
+                chansKey = null
+                lineupLoaded = false
+            }
+        }
+    }
+
+    fun continueLive(item: Item, channel: LiveChannel) {
+        val next = channel.asItem(radio = item.overview == "radio")
+        playing = Api.playbackOwner(item).item(next)
     }
     // Favourites (shared with the guide and the web app: "l<id>" = live channel) and the zap filter: CH+/CH- walk All, Favourites, or one group.
     val favs = remember { androidx.compose.runtime.mutableStateListOf<String>() }
-    LaunchedEffect(paired, rev) { if (paired) runCatching { Api.favs() }.getOrNull()?.let { favs.clear(); favs.addAll(it) } }
-    var zapMode by remember { mutableStateOf("All") }
-    fun zapPool(cur: Item): List<LiveChannel> = zapPool(chans, zapMode, favs, -cur.id)
-    fun cycleZap() { val modes = listOf("All") + (if (favs.isNotEmpty()) listOf("Favourites") else emptyList()) + chans.mapNotNull { it.group?.ifBlank { null } }.distinct(); zapMode = modes[(modes.indexOf(zapMode) + 1) % modes.size] }
-    fun toggleFav(cur: Item) { val k = "l${-cur.id}"; if (k in favs) favs.remove(k) else favs.add(k); scope.launch { runCatching { Api.saveFavs(favs.toList()) } } }
-    fun zap(cur: Item, d: Int) = scope.launch {
-        loadChans(cur.overview == "radio")
-        val pool = zapPool(cur)
-        val i = pool.indexOfFirst { it.id == -cur.id }
-        if (pool.size > 1 && i >= 0) { val c = pool[(i + d + pool.size) % pool.size]; playing = c.asItem() }
+    val favWrites = remember { Mutex() }
+    var favsReady by remember(rev) { mutableStateOf(false) }
+    var favVersion by remember { mutableIntStateOf(0) }
+    LaunchedEffect(paired, rev, tab == "TV") {
+        if (paired) favWrites.withLock {
+            val version = favVersion
+            runCatching { Api.favs() }.getOrNull()?.takeIf { favVersion == version }?.let {
+                favs.clear()
+                favs.addAll(it)
+            }
+            favsReady = true
+        }
     }
-    // Number keys: the channel numbered 241 (or labelled 2.1) among the channels in the player.
-    var curLive by remember { mutableStateOf<Int?>(null) }
-    var lastLive by remember { mutableStateOf<Int?>(null) } // for "0 = last channel", like a satellite box
-    fun tuneNumber(cur: Item, t: String): Boolean {
-        val c = tuneTarget(chans, t, lastLive) ?: return false
-        if (c.id != -cur.id) playing = c.asItem()
+    fun toggleFav(key: String) {
+        if (!favs.remove(key)) favs.add(key)
+        favVersion++
+        val profileRev = rev
+        val owner = Api.playbackOwner()
+        val keys = favs.toList()
+        scope.launch {
+            favWrites.withLock {
+                if (profileRev == rev) runCatching { Api.saveFavs(keys, owner) }
+            }
+        }
+    }
+    fun sameSelectedProfile(item: Item): Boolean {
+        val owner = item.source?.owner ?: return true
+        val selected = Api.selectedServer() ?: return false
+        return selected.id == owner.serverId && selected.selectedProfile == owner.profileId
+    }
+    val playerFavourites = remember { mutableStateMapOf<Pair<String, String>, Set<String>>() }
+    fun favouriteKey(item: Item) = item.source?.owner?.let { it.serverId to it.profileId }
+    fun favouritesFor(item: Item): Set<String> =
+        if (sameSelectedProfile(item)) favs.toSet() else favouriteKey(item)?.let { playerFavourites[it] }.orEmpty()
+
+    fun togglePlayerFavourite(item: Item) {
+        val channel = "l${-item.id}"
+        if (sameSelectedProfile(item)) {
+            toggleFav(channel)
+            return
+        }
+        val key = favouriteKey(item) ?: return
+        val owner = Api.playbackOwner(item)
+        scope.launch {
+            favWrites.withLock {
+                runCatching {
+                    val current = Api.favs(owner).toMutableSet()
+                    if (!current.remove(channel)) current.add(channel)
+                    Api.saveFavs(current, owner)
+                    playerFavourites[key] = current
+                    if (sameSelectedProfile(item)) {
+                        favs.clear()
+                        favs.addAll(current)
+                        favVersion++
+                    }
+                }
+            }
+        }
+    }
+
+    var zapMode by remember { mutableStateOf("All") }
+    fun zap(cur: Item, direction: Int, state: LiveZap) = scope.launch {
+        var channels = lineupFor(cur)?.channels.orEmpty()
+        var target = if (direction < 0) state.previous else state.next
+        val wraps = if (direction < 0) target == channels.lastOrNull()?.id else target == channels.firstOrNull()?.id
+        if (chansKey != lineupKey(cur) || !lineupLoaded && (target == null || wraps)) {
+            loadChans(cur)
+            channels = lineupFor(cur)?.channels.orEmpty()
+            val updated = LiveSelection.zap(channels.map(LiveChannel::choice), zapMode, favouritesFor(cur), -cur.id)
+            target = if (direction < 0) updated.previous else updated.next
+        }
+        if (playing === cur) channels.firstOrNull { it.id == target }?.let { continueLive(cur, it) }
+    }
+    fun stopPlayback() {
+        playing = null
+        mini = false
+        queue = emptyList()
+    }
+    fun resetProfileView(keepPlayback: Boolean = false) {
+        if (!keepPlayback) {
+            stopPlayback()
+            playerFavourites.clear()
+        }
+        combined = null
+        combinedPin = null
+        person = null
+        movie = null
+        webTitle = null
+        show = null
+        pod = null
+        read = null
+        album = null
+        game = null
+        lst = null
+        listFocus = null
+        webv = null
+        yt = null
+        browserFs = false
+        tab = "Home"
+        if (!keepPlayback) {
+            lineup = LiveGuide()
+            chansKey = null
+            lineupLoaded = false
+        }
+        favs.clear()
+        favVersion++
+        zapMode = "All"
+        picking = false
+        pinFor = null
+        pinWrong = false
+    }
+    fun switchProfile(account: Account) {
+        resetProfileView()
+        Api.switchTo(ctx, account)
+        rev++
+    }
+    fun enterCombined(mesh: Boolean = false) {
+        val a = activity ?: return
+        val initial = Api.selectedServer() ?: return
+        val current = initial.session() ?: return
+        val mode = if (mesh || initial.local || HostEntry.mode == HostEntry.MESH) LibraryMode.MESH else LibraryMode.CLIENT
+        fun stillSelected() = Api.selectedServer()?.session()?.let {
+            it.owner == current.owner && it.origin == current.origin && it.matchesCredential(current.credential)
+        } == true
+        fun chooseLibraries(primaryGrant: CombinedPinGrant?) {
+            if (!stillSelected()) return
+            val servers = Api.servers()
+            val candidates = selectLibrarySources(mode, servers, listOf(initial.id) + servers.map { it.id }) {
+                it.profiles.any { profile -> profile.credential.isNotBlank() }
+            } ?: return
+            val choices = candidates.mapNotNull { id ->
+                servers.firstOrNull { it.id == id && !it.local && (mode == LibraryMode.MESH || it.id != initial.id) }
+            }
+            if (mode == LibraryMode.CLIENT && choices.isEmpty()) {
+                android.widget.Toast.makeText(a, "Pair another library to use the combined view.", android.widget.Toast.LENGTH_LONG).show()
+                return
+            }
+            val picked = mutableMapOf<String, String>()
+            fun chooseProfiles() {
+                if (!stillSelected()) return
+                val dialog = android.app.AlertDialog.Builder(a)
+                    .setTitle(if (mode == LibraryMode.MESH) "Add paired profiles to This device" else "Choose a paired profile for each library")
+                    .setItems(choices.map { server ->
+                        val profile = server.profiles.firstOrNull { it.id == picked[server.id] }
+                        "${server.label} · ${profile?.label ?: "Excluded"}"
+                    }.toTypedArray()) { _, serverIndex ->
+                        val server = choices[serverIndex]
+                        android.app.AlertDialog.Builder(a).setTitle(server.label)
+                            .setItems((listOf("Exclude") + server.profiles.map { it.label }).toTypedArray()) { _, profileIndex ->
+                                if (profileIndex == 0) picked.remove(server.id)
+                                else picked[server.id] = server.profiles[profileIndex - 1].id
+                                chooseProfiles()
+                            }.setNegativeButton("Back") { _, _ -> chooseProfiles() }
+                            .setOnCancelListener { chooseProfiles() }.show()
+                    }
+                    .setNegativeButton("Cancel", null).setPositiveButton("Open") { _, _ ->
+                        if (!stillSelected()) return@setPositiveButton
+                        val records = Api.servers()
+                        val profiles = records.mapNotNull { server ->
+                            val session = when {
+                                server.id == initial.id && (server.local || mode == LibraryMode.CLIENT ||
+                                    picked[server.id] == current.owner.profileId) -> current
+                                server.local -> server.session()
+                                else -> picked[server.id]?.let { server.session(it) }
+                            }
+                            session?.takeIf { it.credential.isNotBlank() }?.let {
+                                server.id to CombinedSource(server.label, it)
+                            }
+                        }.toMap()
+                        val pickedIds = records.map { it.id }.filter(picked::containsKey)
+                        val requested = if (mode == LibraryMode.CLIENT) listOf(initial.id) + pickedIds else pickedIds
+                        val selected = selectLibrarySources(mode, records, requested) { it.id in profiles }
+                            ?.mapNotNull(profiles::get) ?: return@setPositiveButton
+                        if (mode == LibraryMode.MESH || selected.size > 1) {
+                            if (mode == LibraryMode.MESH) HostEntry.mode = HostEntry.MESH
+                            combined = CombinedSelection(selected, primaryGrant)
+                        }
+                    }.show()
+                dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).isEnabled = mode == LibraryMode.MESH || picked.isNotEmpty()
+            }
+            chooseProfiles()
+        }
+        scope.launch {
+            val access = combinedAccess(current)
+            if (!stillSelected()) return@launch
+            when (access) {
+                CombinedAccess.Open -> chooseLibraries(null)
+                CombinedAccess.PinRequired -> {
+                    val profile = initial.profiles.first { it.id == current.owner.profileId }
+                    combinedPin = CombinedEntryPin(profile.label, current, ::chooseLibraries)
+                }
+                CombinedAccess.Unavailable -> android.app.AlertDialog.Builder(a)
+                    .setMessage("All libraries requires a verified adult profile.").setPositiveButton("OK", null).show()
+            }
+        }
+    }
+    fun returnToClient() {
+        if (!Api.hasLocalServer()) return
+        val localPlayback = playing?.source?.owner?.serverId?.startsWith("local:") == true
+        Api.returnToClient()
+        resetProfileView(keepPlayback = !localPlayback)
+        adding = false
+        paired = Api.token.isNotEmpty()
+        rev++
+    }
+    LaunchedEffect(Unit) {
+        HostEntry.runningHost.collect { if (Api.hasLocalServer() && Api.servers().none { it.local }) returnToClient() }
+    }
+    LaunchedEffect(hostSelection) {
+        when (val selection = hostSelection ?: return@LaunchedEffect) {
+            HostEntry.Selection.Client -> returnToClient()
+            is HostEntry.Selection.Local -> {
+                if (Api.enterLocal(selection.address, selection.device, selection.hostId)) {
+                    resetProfileView(keepPlayback = true)
+                    adding = false
+                    paired = Api.token.isNotEmpty()
+                    rev++
+                    if (selection.mesh) enterCombined(mesh = true)
+                } else {
+                    android.widget.Toast.makeText(ctx, "Could not open the local library. Check the running host and app build.", android.widget.Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+        selectionHandled()
+    }
+
+    fun chooseServer() {
+        val a = activity ?: return
+        val sources = Api.servers()
+        val choices = buildList<Pair<String, () -> Unit>> {
+            for (server in sources) {
+                if (server.local) {
+                    hostSettings?.let { add(server.label to it) }
+                } else add(server.label to {
+                    if (Api.selectServer(server.id)) {
+                        resetProfileView(keepPlayback = true)
+                        paired = Api.token.isNotEmpty()
+                        rev++
+                    }
+                })
+            }
+            add("Add server" to {
+                resetProfileView(keepPlayback = true)
+                adding = true
+            })
+            hostSettings?.let { add("Server settings" to it) }
+            add("All libraries" to { enterCombined() })
+        }
+        val dialog = android.app.AlertDialog.Builder(a).setTitle("Libraries")
+            .setItems(choices.map { it.first }.toTypedArray()) { _, index -> choices[index].second() }
+        val remotes = sources.filterNot { it.local }
+        if (remotes.isNotEmpty()) dialog.setNeutralButton("Manage server") { _, _ ->
+            android.app.AlertDialog.Builder(a).setTitle("Manage a saved server")
+                .setItems(remotes.map { it.label }.toTypedArray()) { _, index ->
+                    val server = remotes[index]
+                    val name = android.widget.EditText(a).apply {
+                        setText(server.label)
+                        filters = arrayOf(android.text.InputFilter.LengthFilter(80))
+                        setSingleLine()
+                    }
+                    android.app.AlertDialog.Builder(a).setTitle("Manage ${server.label}").setView(name)
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton("Rename") { _, _ -> Api.renameServer(server.id, name.text.toString()) }
+                        .setNeutralButton("Forget") { _, _ ->
+                            android.app.AlertDialog.Builder(a).setTitle("Forget ${server.label}?")
+                                .setMessage("This TV will need to pair again to open this library.")
+                                .setNegativeButton("Cancel", null).setPositiveButton("Forget") { _, _ ->
+                                    val preserve = playing?.source?.owner?.serverId != server.id
+                                    Api.forgetServer(server.id)
+                                    resetProfileView(keepPlayback = preserve)
+                                    paired = Api.token.isNotEmpty()
+                                    rev++
+                                }.show()
+                        }.show()
+                }.show()
+        }
+        dialog.show()
+    }
+
+    val signOut: () -> Unit = {
+        resetProfileView()
+        Api.signOut(ctx)
+        paired = Api.token.isNotEmpty()
+        rev++
+    }
+    val addProfile: () -> Unit = {
+        val returnToPicker = picking
+        resetProfileView()
+        picking = returnToPicker
+        adding = true
+    }
+    Api.onSignedOut = signOut
+    Api.onChangeServer = addProfile
+    suspend fun tuneNumber(cur: Item, typed: String): Boolean {
+        val owner = Api.playbackOwner(cur)
+        fun target(): LiveChannel? {
+            val guide = lineupFor(cur) ?: return null
+            val previous = if (typed == "0") {
+                LiveHistory.candidates(LiveHistory.ids(ctx, owner), guide.recent)
+            } else emptyList()
+            val id = LiveSelection.number(guide.channels.map(LiveChannel::choice), typed, -cur.id, previous)
+            return guide.channels.firstOrNull { it.id == id }
+        }
+        val channel = target() ?: run {
+            loadChans(cur)
+            target()
+        } ?: return false
+        if (playing !== cur) return false
+        if (channel.id != -cur.id) continueLive(cur, channel)
         return true
     }
     val item = playing
-    LaunchedEffect(item?.id) { val n = if (item?.type == "live") -item.id else null; if (n != null && n != curLive) { lastLive = curLive; curLive = n } }
-    LaunchedEffect(item?.id) { if (item?.type == "live") loadChans(item.overview == "radio") } // neighbours for the channel strip
-    // Left on for days, the "now / next" would go stale: reload the lineup every 10 minutes while a channel is playing (and retry an empty one).
-    LaunchedEffect(item?.type == "live", item?.overview) {
-        while (item?.type == "live") { delay(600_000); runCatching { Api.liveGuide(radio = if (item.overview == "radio") "only" else "no").sortedBy { it.number } }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { chans = it } }
+    LaunchedEffect(item?.takeIf { it.type == "live" }?.let(::lineupKey), rev) {
+        if (item?.type == "live") {
+            loadChans(item)
+            val key = favouriteKey(item)
+            if (key != null && !sameSelectedProfile(item)) {
+                favWrites.withLock {
+                    runCatching { Api.favs(Api.playbackOwner(item)) }.getOrNull()?.let { playerFavourites[key] = it.toSet() }
+                }
+            }
+            while (true) {
+                delay(600_000)
+                loadChans(item, refresh = true)
+            }
+        }
+    }
+    val featureOwner = remember(rev, paired) { Api.mediaOwner("features", "") }
+    var profileFeatures by remember(featureOwner) { mutableStateOf(false) }
+    LaunchedEffect(featureOwner) {
+        changeLook(TvLook())
+        if (paired) try {
+            changeLook(Api.profileLook(featureOwner))
+            profileFeatures = true
+        } catch (error: kotlinx.coroutines.CancellationException) { throw error }
+        catch (_: Exception) {}
     }
     val goTab: (String) -> Unit = { tab = it }
     val key = show
     val alb = album
+    val languagePrompt = rememberTvLanguagePrompt(featureOwner, paired && !adding && !picking &&
+        pinFor == null && combinedPin == null && combined == null && !browserFs && item == null &&
+        webv == null && yt == null && webTitle == null && person == null && movie == null &&
+        key == null && read == null && pod == null && game == null && lst == null && alb == null)
     Box(Modifier.fillMaxSize()) {
     when {
-        !paired || adding -> { if (adding) BackHandler { adding = false }; PairScreen(onPaired = { paired = true; adding = false; picking = false; rev++ }) }
+        !paired || adding -> {
+            BackHandler(enabled = adding) { adding = false }
+            PairScreen(
+                onPaired = { paired = true; adding = false; picking = false; rev++ },
+                onDevice = openDevice,
+                onHost = hostSettings,
+            )
+        }
         webv != null -> { BackHandler { webv = null }; WebPlayer(webv!!.first, webv!!.second, webv!!.third) }
         yt != null -> { BackHandler { yt = null }; YtPlayer(yt!!.first, yt!!.second) }
-        item != null && !mini -> { BackHandler { if (item.isAudioTrack) mini = true else playing = null } } // the player itself is drawn after this `when`, so Mini player does not restart it
+        item != null && !mini -> { BackHandler { if (item.isAudioTrack) mini = true else stopPlayback() } } // the player itself is drawn after this `when`, so Mini player does not restart it
+        webTitle != null -> {
+            BackHandler { webTitle = null }
+            WebTitle(checkNotNull(webTitle), featureOwner, playSingle)
+        }
         person != null -> { BackHandler { person = null }; FadeIn { PersonScreen(person!!, onMovie = { person = null; show = null; movie = it }, onShow = { person = null; movie = null; show = it }) } }
-        movie != null -> { BackHandler { movie = null }; FadeIn { MovieScreen(movie!!, onPlay = { mini = false; playing = it }, onMovie = { movie = it }, onPerson = { person = it }) } }
-        key != null -> { BackHandler { show = null }; FadeIn { ShowScreen(key, onPlay = { mini = false; playing = it }, onPerson = { person = it }) } }
-        read != null -> { val r = read!!; BackHandler { read = null }
-            when (r.first) { "book" -> BookScreen(r.second.toInt()); "comic" -> ComicScreen(r.second.toInt()); else -> PhotoScreen(r.second) } }
-        pod != null -> { BackHandler { pod = null }; PodcastScreen(pod!!) }
+        movie != null -> { BackHandler { movie = null }; FadeIn { MovieScreen(movie!!, onPlay = playSingle, onMovie = { movie = it }, onPerson = { person = it }) } }
+        key != null -> { BackHandler { show = null }; FadeIn { ShowScreen(key, onPlay = playSingle, onPerson = { person = it }) } }
+        read != null -> { val r = read!!; BackHandler { returnToReading = tab == "Reading"; read = null }
+            when (r.kind) {
+                "book" -> BookScreen(r.id.toInt(), r.owner)
+                "comic" -> ComicScreen(r.id.toInt(), r.owner)
+                else -> PhotoScreen(r.id, r.owner)
+            }
+        }
+        pod != null -> {
+            val selection = pod!!
+            BackHandler { pod = null }
+            PodcastScreen(selection.id, selection.episode, selection.owner)
+        }
         game != null -> { BackHandler { game = null }; GameScreen(game!!) }
-        lst != null -> { BackHandler { lst = null }; ListScreen(lst!!.first, lst!!.second, onPlay = { it, rest -> queue = rest; mini = false; playing = it }, onMovie = { movie = it }) }
-        alb != null -> { BackHandler { album = null }; FadeIn { AlbumScreen(alb, onPlay = { mini = false; playing = it }) } }
+        lst != null -> {
+            val (kind, id) = lst!!
+            BackHandler { listFocus = lst; lst = null }
+            ListScreen(kind, id, listItemFocus, onPlay = { item, items ->
+                listItemFocus = item.id
+                startPlayback(item, items)
+            }, onMovie = { item ->
+                listItemFocus = item.id
+                movie = item
+            })
+        }
+        alb != null -> { BackHandler { album = null }; FadeIn { AlbumScreen(alb, onPlay = ::startPlayback) } }
         pinFor != null -> { val a = pinFor!!; BackHandler { pinFor = null; pinWrong = false }
-            PinScreen(a.name, pinWrong, onSubmit = { pin -> scope.launch { if (Api.verifyPin(a, pin)) { Api.switchTo(ctx, a); pinFor = null; pinWrong = false; picking = false; rev++ } else pinWrong = true } }, onCancel = { pinFor = null; pinWrong = false }) }
+            PinScreen(a.name, pinWrong, onSubmit = { pin -> scope.launch { if (Api.verifyPin(a, pin)) switchProfile(a) else pinWrong = true } }, onCancel = { pinFor = null; pinWrong = false }) }
+        combined != null -> {
+            val selection = combined!!
+            BackHandler { combined = null }
+            CombinedLibrary(selection.sources, selection.state, ::playCombined)
+        }
         picking -> { BackHandler { picking = false }
-            ProfileScreen(onPick = { a -> if (a.token == Api.token) picking = false else scope.launch { if (Api.lockedFor(a)) pinFor = a else { Api.switchTo(ctx, a); picking = false; rev++ } } }, onAdd = { adding = true }, onSignOut = signOut) }
-        else -> androidx.compose.foundation.layout.Column {
-            if (!browserFs) { TopBar(tab, { tab = it }, { picking = true }, nowPlaying = item?.takeIf { mini && it.isAudioTrack }?.title, onNowPlaying = { mini = false })
-            UpdateBanner() }
+            ProfileScreen(
+                onPick = { account ->
+                    if (account.token == Api.token) {
+                        picking = false
+                    } else {
+                        scope.launch { if (Api.lockedFor(account)) pinFor = account else switchProfile(account) }
+                    }
+                },
+                onAdd = addProfile,
+                onSignOut = signOut,
+            )
+        }
+        languagePrompt != null -> TvLanguageOnboarding(languagePrompt)
+        else -> Column {
+            val topSelection = remember { FocusRequester() }
+            val subSelection = remember { FocusRequester() }
+            var navHasFocus by remember { mutableStateOf(false) }
+            var homeFocusRequest by remember { mutableIntStateOf(0) }
+            val hasSubmenu = SUBS.values.any { tab in it }
+            fun focusSelectedTab() = runCatching {
+                (if (hasSubmenu) subSelection else topSelection).requestFocus()
+            }.getOrDefault(false)
+            LaunchedEffect(homeFocusRequest, rev) {
+                if (!browserFs) focusSelectedTab()
+            }
+            BackHandler(enabled = !browserFs && !(navHasFocus && tab == "Home")) {
+                if (navHasFocus || !focusSelectedTab()) {
+                    tab = "Home"
+                    homeFocusRequest++
+                }
+            }
+            val bookmarks = remember(featureOwner) { TvBookmarks(ctx, featureOwner) }
+            val update = androidx.compose.runtime.key(featureOwner) {
+                val updateScope = rememberCoroutineScope()
+                remember { if (Updater.supported(ctx)) TvUpdate(ctx, featureOwner, updateScope) else null }
+            }
+            LaunchedEffect(bookmarks, tab) {
+                if (tab == "Browser" || tab == "Settings") bookmarks.refresh()
+            }
+            LaunchedEffect(update) { update?.check(manual = false) }
+            if (!browserFs) {
+                Column(Modifier.onFocusChanged { navHasFocus = it.hasFocus }.focusGroup()) {
+                    TopBar(
+                        tab, goTab, onProfile = { picking = true }, onLibraries = ::chooseServer,
+                        onDevice = openDevice, topSelection = topSelection, subSelection = subSelection,
+                        nowPlaying = item?.takeIf { mini && it.isAudioTrack }?.title,
+                        onNowPlaying = { mini = false },
+                    )
+                }
+                if (update != null && tab != "Settings") UpdateBanner(update)
+            }
+            Box(Modifier.fillMaxSize().focusProperties {
+                onExit = {
+                    if (!browserFs && requestedFocusDirection == FocusDirection.Up) focusSelectedTab()
+                }
+            }.focusGroup()) {
             androidx.compose.runtime.key(rev) { androidx.compose.animation.Crossfade(tab, animationSpec = androidx.compose.animation.core.tween(200), label = "tab") { tab -> when (tab) {
-                "Movies" -> MoviesTab({ movie = it }, { mini = false; playing = it })
+                "Movies" -> MoviesTab({ movie = it }, playSingle)
+                "Web" -> WebCatalogue(featureOwner) { webTitle = it }
+                "Settings" -> ProfileSettings(featureOwner, look, changeLook, ::chooseServer, bookmarks, update, hostSettings)
                 "Shows" -> ShowsTab { show = it }
-                "Music" -> MusicTab({ album = it }, { mini = false; playing = it }, { goTab(it) })
-                "Podcasts" -> PodcastsTab { pod = it }
-                "Playlists" -> ListsTab("playlists") { lst = "playlists" to it }
-                "Collections" -> ListsTab("collections") { lst = "collections" to it }
+                "Albums" -> MusicTab({ album = it }, ::startPlayback)
+                "Radio" -> RadioTab { startPlayback(it, emptyList()) }
+                "Music videos" -> SideVideosTab("music", playSingle)
+                "Home videos" -> SideVideosTab("home", playSingle)
+                "Podcasts" -> PodcastsTab { pod = PodcastSelection(it, null, Api.mediaOwner("podcast", it.toString())) }
+                "Playlists", "Collections" -> {
+                    val kind = if (tab == "Playlists") "playlists" else "collections"
+                    ListsTab(kind, listFocus?.takeIf { it.first == kind }?.second, { listFocus = null }) { lst = kind to it }
+                }
                 "Games" -> GamesTab { game = it }
-                "Reading" -> ReadingTab({ read = "book" to it.toString() }, { read = "comic" to it.toString() }, { read = "photos" to it })
-                "TV" -> TvTab { mini = false; playing = it }
-                "Search" -> SearchTab({ mini = false; playing = it }, { show = it })
-                "Watchlist" -> WatchlistTab { mini = false; playing = it }
-                "History" -> HistoryTab { mini = false; playing = it }
+                "Reading" -> ReadingTab(
+                    section = readingSection,
+                    onSection = { readingSection = it },
+                    restoreFocus = returnToReading,
+                    onFocusRestored = { returnToReading = false },
+                    onBook = { openReader("book", it.toString()) },
+                    onComic = { openReader("comic", it.toString()) },
+                    onAlbum = { openReader("photos", it) },
+                )
+                "TV" -> guideState.SaveableStateProvider("guide") {
+                    val guideRevision = remember { rev }
+                    TvTab(favs, favsReady, { if (rev == guideRevision) toggleFav(it) }, playSingle)
+                }
+                "Search" -> SearchTab(playSingle, { show = it })
+                "Watchlist" -> WatchlistTab(playSingle)
+                "History" -> HistoryTab(playSingle)
                 "YouTube" -> YouTubeTab { u, t -> yt = u to t }
-                "Browser" -> BrowserTab({ u, r, t -> webv = Triple(u, r, t) }, { browserFs = it })
-                else -> HomeScreen(onPlay = { mini = false; playing = it }, onShow = { show = it })
+                "Browser" -> BrowserTab(featureOwner, bookmarks, { u, r, t -> webv = Triple(u, r, t) }, { browserFs = it })
+                else -> HomeScreen(onPlay = playSingle, onShow = { show = it }, onExtra = { extra, owner ->
+                    extra.destination?.let { id ->
+                        val mediaOwner = owner.forMedia(extra.type, id.toString())
+                        if (extra.type == "book") read = ReaderSelection("book", id.toString(), mediaOwner)
+                        else pod = PodcastSelection(id, extra.id, mediaOwner)
+                    }
+                }, onSignedOut = signOut)
             } } }
+            }
         }
     }
-    if (item != null) androidx.compose.runtime.key(item.id) { PlayerScreen(item, onExit = { playing = null; mini = false }, onZap = { d -> zap(item, d) }, chans = chans, onNumber = { t -> tuneNumber(item, t) }, onPick = { playing = it.asItem() }, pool = zapPool(item), favs = favs.toSet(), zapMode = zapMode, onFav = { toggleFav(item) }, onZapMode = { cycleZap() }, onNext = { playing = it }, hidden = mini, onMini = { mini = true }, queueNext = { cur -> queue.indexOfFirst { it.id == cur.id }.let { if (it >= 0) queue.getOrNull(it + 1) else null } }) }
+    if (item != null) androidx.compose.runtime.key(item.source?.owner ?: item.id) {
+        val controller = combined
+        val owner = item.source?.owner
+        val refreshSource = controller?.sources?.firstOrNull {
+            owner != null && it.session.owner.serverId == owner.serverId && it.session.owner.profileId == owner.profileId
+        }
+        val guide = if (item.type == "live") lineupFor(item) else null
+        val channels = guide?.channels.orEmpty()
+        val playerFavs = favouritesFor(item)
+        val navigation = remember(channels, playerFavs, zapMode, item.id) {
+            if (channels.isEmpty()) LiveZap()
+            else LiveSelection.zap(channels.map(LiveChannel::choice), zapMode, playerFavs, -item.id)
+        }
+        PlayerScreen(item, onExit = ::stopPlayback, onZap = { direction -> zap(item, direction, navigation) },
+            chans = channels, recent = guide?.recent.orEmpty(), onNumber = { tuneNumber(item, it) },
+            onPick = { continueLive(item, it) }, navigation = navigation, favs = playerFavs, zapMode = zapMode,
+            onFav = { togglePlayerFavourite(item) }, onZapMode = { zapMode = navigation.nextMode },
+            onNext = { playing = it }, hidden = mini, onMini = { mini = true }, queueNext = { cur -> queue.indexOfFirst { it.id == cur.id && it.source?.owner == cur.source?.owner }.let { if (it >= 0) queue.getOrNull(it + 1) else null } }, profileAutoSkip = look.autoskip.takeIf { profileFeatures }, onProfileLook = changeLook, onProgressSettled = {
+            if (controller != null && refreshSource != null) scope.launch {
+                if (combined === controller) controller.state.reload.trySend(listOf(refreshSource))
+            }
+        })
+    }
+    combinedPin?.let { request ->
+        CombinedPinDialog(request.label, request.session, onCancel = { combinedPin = null }) { grant ->
+            if (combinedPin === request) {
+                combinedPin = null
+                request.onVerified(grant)
+            }
+        }
+    }
     }
 }

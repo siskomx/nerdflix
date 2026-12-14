@@ -1,0 +1,16 @@
+{
+  "data": {
+    "stats": { "items": 2 },
+    "continueWatching": null,
+    "recentlyAdded": {},
+    "movies": [
+      { "id": 1, "type": "movie", "title": "Same" },
+      null,
+      { "id": 2, "type": "movie", "title": "Same" }
+    ],
+    "shows": {},
+    "because": { "error": "offline" }
+  },
+  "titles": ["Movies"],
+  "featured": [1, 2]
+}

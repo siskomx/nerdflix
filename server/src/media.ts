@@ -31,10 +31,11 @@ export interface Item {
   progress?: { pos: number; duration: number; watched: boolean; resumable: boolean };
   watchlist: boolean;
   nextUp?: boolean;
+  tmdbId?: number;
 }
 
 const ITEM_SQL = `m.id, m.title, m.kind, m.year, m.season, m.episode, m.poster, m.backdrop, m.overview, m.duration,
-  m.rating, m.genres, m.certification, m.language, m.width, m.height, m.show_key, m.artist, m.album, m.track, m.added_at,
+  m.rating, m.genres, m.certification, m.tmdb_id, m.language, m.width, m.height, m.show_key, m.artist, m.album, m.track, m.added_at,
   p.pos AS pos, p.duration AS pdur, p.watched AS watched, p.updated AS pupdated, (w.media_id IS NOT NULL) AS wl`;
 /** Profile-scoped joins: resume positions and the watchlist belong to one profile. `pid` is always an integer, so it is safe to inline. */
 const from = (pid: number) => `FROM media m LEFT JOIN progress p ON p.media_id = m.id AND p.profile_id = ${pid | 0} LEFT JOIN watchlist w ON w.media_id = m.id AND w.profile_id = ${pid | 0}`;
@@ -73,6 +74,7 @@ export function itemOf(r: Row): Item {
     artist: (r.artist as string | null) ?? null,
     album: (r.album as string | null) ?? null,
     track: (r.track as number | null) ?? null,
+    ...(typeof r.tmdb_id === "number" && r.tmdb_id > 0 ? { tmdbId: r.tmdb_id } : {}),
     ...(hasProgress ? { progress: { pos: r.pos as number, duration: r.pdur as number, watched: !!r.watched, resumable: isResumable(r.pos as number, r.pdur as number) } } : {}),
     watchlist: !!r.wl,
   };
@@ -91,8 +93,11 @@ const all = (d: DatabaseSync, sql: string, ...p: (string | number)[]) => d.prepa
 
 // ---- progress & watchlist --------------------------------------------------------------------
 
+const mediaVisible = (d: DatabaseSync, id: number, pid: number) =>
+  Boolean(d.prepare("SELECT 1 FROM media m WHERE m.id = ?" + visibleSql(restrictionsOf(d, pid))).get(id));
+
 export function saveProgress(d: DatabaseSync, id: number, pos: number, duration: number, now = Date.now(), pid = 1): boolean {
-  if (!d.prepare("SELECT 1 FROM media WHERE id = ?").get(id)) return false;
+  if (!mediaVisible(d, id, pid)) return false;
   d.prepare(
     `INSERT INTO progress (profile_id, media_id, pos, duration, watched, updated) VALUES (?, ?, ?, ?, ?, ?)
      ON CONFLICT(profile_id, media_id) DO UPDATE SET pos = excluded.pos, duration = excluded.duration, watched = excluded.watched, updated = excluded.updated`,
@@ -102,7 +107,7 @@ export function saveProgress(d: DatabaseSync, id: number, pos: number, duration:
 
 /** Manual "mark watched / unwatched". Unwatched forgets the position entirely. */
 export function setWatched(d: DatabaseSync, id: number, watched: boolean, now = Date.now(), pid = 1): boolean {
-  const m = d.prepare("SELECT duration FROM media WHERE id = ?").get(id) as { duration: number | null } | undefined;
+  const m = d.prepare("SELECT m.duration FROM media m WHERE m.id = ?" + visibleSql(restrictionsOf(d, pid))).get(id) as { duration: number | null } | undefined;
   if (!m) return false;
   if (!watched) { d.prepare("DELETE FROM progress WHERE profile_id = ? AND media_id = ?").run(pid, id); return true; }
   const dur = m.duration ?? 1;
@@ -114,7 +119,7 @@ export function setWatched(d: DatabaseSync, id: number, watched: boolean, now = 
 }
 
 export function setWatchlist(d: DatabaseSync, id: number, on: boolean, now = Date.now(), pid = 1): boolean {
-  if (!d.prepare("SELECT 1 FROM media WHERE id = ?").get(id)) return false;
+  if (!mediaVisible(d, id, pid)) return false;
   if (on) d.prepare("INSERT OR IGNORE INTO watchlist (profile_id, media_id, added) VALUES (?, ?, ?)").run(pid, id, now);
   else d.prepare("DELETE FROM watchlist WHERE profile_id = ? AND media_id = ?").run(pid, id);
   return true;
@@ -378,7 +383,7 @@ export function listAlbums(d: DatabaseSync, pid = 1, cat?: number): Album[] {
 export function albumTracks(d: DatabaseSync, key: string, pid = 1): Item[] {
   const [artist, album] = key.split("\u0001");
   return all(d, `SELECT ${ITEM_SQL} ${from(pid)} WHERE m.missing = 0${vis(d, pid)} AND m.kind = 'audio' AND coalesce(m.artist, 'Unknown artist') = ? AND coalesce(m.album, 'Unknown album') = ?
-    ORDER BY m.track, m.title`, artist ?? "", album ?? "").map(itemOf);
+    ORDER BY m.track, m.title, m.id`, artist ?? "", album ?? "").map(itemOf);
 }
 
 /** Items for a list of ids, in the given order (missing/hidden ids dropped). */
@@ -387,6 +392,12 @@ export function itemsByIds(d: DatabaseSync, ids: number[], pid = 1): Item[] {
   const rows = all(d, `SELECT ${ITEM_SQL} ${from(pid)} WHERE m.missing = 0${vis(d, pid)} AND m.id IN (${ids.map(() => "?").join(",")})`, ...ids);
   const byId = new Map(rows.map((r) => [r.id as number, itemOf(r)]));
   return ids.flatMap((id) => byId.get(id) ?? []);
+}
+
+/** Path available to the profile, including titles in home-video or music-video libraries. */
+export function visibleMediaPath(d: DatabaseSync, id: number, pid: number) {
+  return (d.prepare("SELECT m.path FROM media m WHERE m.id = ? AND m.missing = 0" + visibleSql(restrictionsOf(d, pid)))
+    .get(id) as { path: string } | undefined)?.path;
 }
 
 /** Row needed to plan playback of one file. */

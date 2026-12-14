@@ -1,0 +1,20 @@
+# Unified Nerdflix 0.101 progress
+
+The write branch is `IQx/nerdflix-rust-server`, based on `2822e3f`. The read-only reference was Home Media Player `40d2594`. The existing ARMv7 server preparation edit remains outside these commits.
+
+| Slice | Commit | Shared owner and client entry points | Code-only result |
+| --- | --- | --- | --- |
+| 1 · Profile contract | `c487c38` | Portable `preferences.rs`, server `profile_preferences.rs`, movie catalog languages filter | Viewer-scoped appearance, languages, auto-skip, bookmarks and one-shot TV-open. |
+| 2 · Server media and networking | `c54552b` | `webvideo.rs`, `live.rs`, `playback.rs`, `vpn.rs`, `pangolin_connector.rs` | Web catalog, trusted adapters, bounded mirror failover, live checks and recent channels, scoped VPN and managed Newt. Locked server library compile passed. |
+| 3 · Shared UI | `1b5137c` | Portable `client_ops.rs`, `web/app.js`, `web/webvideo.js`, `web/profile-tools.js`, `web/device-library.js` | Versioned device, live and browser operations with the existing v1 contract. Shared web video, profiles, live filters and local device UI. Node syntax checks passed. |
+| 4 · Android TV and phone | `3c003b2` | `DeviceLibraryActivity.kt`, `BrowserRules.kt`, TV `WebCatalogue.kt`, `ProfileSettings.kt`, `Guide.kt`, `PlayerScreen.kt`, phone bridge | Persisted SAF folder grants, scoped Range, Web catalogue with Media3 and audio selection, settings, bookmarks, TV-open and safe live fallback. Narrow Kotlin compilation passed for both apps. |
+| 5 · Windows and Electron | `eaccb7c` | `desktop-native/src/device.rs`, Tauri `device.rs` and `browser.rs`, Electron `device.js` and `stage-device.js` | Shared Rust index and scoped Range service, isolated browser storage and permissions, shared browser decisions. Tauri preview and agent compilation and Electron syntax checks passed. |
+| 6 · Packaging and integration | Commit containing this row | Wasm and JNI preparation, Android release workflow, desktop asset staging, Rust container and Compose | Regenerated Wasm and generated client JNI for ARM64, ARMv7 and x86-64. Added release staging, guarded network dependencies, playback defaults and startup fallback, per-site Android browser settings and shared on-demand TMDB posters. |
+
+Android host preparation stages the native server library. The shared Gradle task packages the current web tree and its version hash for both host APKs. The Rust container packages Python for explicitly trusted adapters, Newt for managed Pangolin, and wireproxy for Live TV sources marked for VPN routing. Set `NERDFLIX_WEB_ADAPTERS=1` to enable trusted executable adapters, `NERDFLIX_WIREPROXY=/usr/local/bin/wireproxy` to make proxy configuration available, and `NERDFLIX_PANGOLIN_CONNECTOR=managed` when Nerdflix should own the connector. Compose defaults to an external connector. [Newt 1.20.1 container recipe](https://raw.githubusercontent.com/fosrl/newt/1.20.1/Dockerfile), [wireproxy 1.1.3 assets](https://github.com/windtf/wireproxy/releases/expanded_assets/v1.1.3).
+
+The shared device library supports a single poster lookup or opt-in batch lookups after scans. Lookups send movie or show titles to TMDB. The read token stays in memory for the open window. [TMDB search](https://developer.themoviedb.org/docs/search-and-query-for-details), [TMDB image URLs](https://developer.themoviedb.org/docs/image-basics).
+
+For client, server and mesh modes, see [Combined libraries](../combined-libraries.md). The shared Rust selector in `library-core/src/library_selection.rs` determines which libraries to include. Android and Windows provide the running host identity and verify each peer session. Mesh combines views while each server retains its own media and profile state.
+
+Runtime verification remains open for Android devices, packaged desktop shells, containers, real adapter sources, connector startup, hardware encoding and protected playback. Protected playback depends on the installed WebView/CDM. Separate Android browser storage requires a WebView with multi-profile support. Packaging checks were limited to code and asset generation. Production and existing previews were left alone.

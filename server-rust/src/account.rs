@@ -1,0 +1,727 @@
+use std::net::IpAddr;
+
+use axum::{
+    Extension, Json,
+    extract::{Path, State},
+    http::Method,
+    routing::{delete, get, post, put},
+};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde_json::{Value, json};
+use subtle::ConstantTimeEq;
+
+use crate::{
+    auth::{Principal, Role, now_ms, sha, token},
+    db::{rows, set_setting, setting},
+    http::{Access, Api, ApiError, ApiResult, Limit, Shared, ok, rate_hit, with_db},
+};
+
+pub const RATING_LADDER: &[&[&str]] = &[
+    &["TV-Y", "G", "TV-G"],
+    &["TV-Y7"],
+    &["PG", "TV-PG"],
+    &["PG-13", "TV-14"],
+    &["R", "TV-MA"],
+    &["NC-17"],
+];
+const AVATARS: &[&str] = &[
+    "sol",
+    "jaguar",
+    "aguila",
+    "serpiente",
+    "calavera",
+    "maiz",
+    "nopal",
+    "colibri",
+    "piramide",
+    "greca",
+];
+const LIB_TYPES: &[&str] = &["movies", "shows", "music"];
+
+pub fn routes(api: &mut Api) {
+    use Access::{Adults, Profile, Public};
+    api.route("/me", Method::GET, Profile, get(me));
+    api.route("/pair/start", Method::POST, Public, post(pair_start));
+    api.route("/pair/poll", Method::POST, Public, post(pair_poll));
+    api.route("/pair/approve", Method::POST, Adults, post(pair_approve));
+    api.route("/devices", Method::GET, Adults, get(devices));
+    api.route("/devices/{id}", Method::PUT, Adults, put(update_device));
+    api.route(
+        "/devices/{id}",
+        Method::DELETE,
+        Adults,
+        delete(revoke_device),
+    );
+    api.route("/profiles", Method::GET, Profile, get(profiles));
+    api.route("/profiles", Method::POST, Adults, post(create_profile));
+    api.route("/profiles/{id}", Method::PUT, Adults, put(update_profile));
+    api.route(
+        "/profiles/{id}",
+        Method::DELETE,
+        Adults,
+        delete(delete_profile),
+    );
+    api.route(
+        "/profiles/{id}/pin",
+        Method::PUT,
+        Adults,
+        put(set_profile_pin),
+    );
+    api.route(
+        "/profile/pin/verify",
+        Method::POST,
+        Profile,
+        post(verify_profile_pin),
+    );
+    api.route("/pin", Method::GET, Profile, get(get_admin_pin));
+    api.route("/pin", Method::PUT, Adults, put(set_admin_pin));
+    api.route("/pin/verify", Method::POST, Profile, post(verify_admin_pin));
+    api.route("/invites", Method::GET, Profile, get(invites));
+    api.route("/invites", Method::POST, Adults, post(create_invite));
+    api.route(
+        "/invites/{id}",
+        Method::DELETE,
+        Adults,
+        delete(revoke_invite),
+    );
+    api.route("/invites/redeem", Method::POST, Public, post(redeem_invite));
+}
+
+pub fn admin_only(principal: Principal) -> ApiResult<()> {
+    if principal.role == Role::Admin {
+        Ok(())
+    } else {
+        Err(ApiError::forbidden("admin only"))
+    }
+}
+
+pub fn library_only(principal: Principal) -> ApiResult<()> {
+    if principal.role == Role::Manager {
+        Ok(())
+    } else {
+        admin_only(principal)
+    }
+}
+
+pub fn profile_exists(db: &Connection, id: i64) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM profiles WHERE id = ?)",
+        [id],
+        |row| row.get(0),
+    )
+}
+
+fn number(value: &Value) -> Option<f64> {
+    value
+        .as_f64()
+        .or_else(|| value.as_str()?.trim().parse().ok())
+        .filter(|value| value.is_finite())
+}
+
+fn integer(value: &Value) -> Option<i64> {
+    let value = number(value)?;
+    (value.fract() == 0.0 && value >= i64::MIN as f64 && value < i64::MAX as f64)
+        .then_some(value as i64)
+}
+
+fn text(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::String(value) => value.clone(),
+        Value::Object(_) => "[object Object]".into(),
+        Value::Array(values) => values.iter().map(text).collect::<Vec<_>>().join(","),
+        _ => value.to_string(),
+    }
+}
+
+async fn me(State(state): State<Shared>, Extension(principal): Extension<Principal>) -> ApiResult {
+    with_db(state, move |db, state| {
+        let profile = db
+            .query_row(
+                "SELECT name, pin, kids FROM profiles WHERE id = ?",
+                [principal.profile],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, bool>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let mut result = json!(principal);
+        result["profileName"] = json!(profile.as_ref().map_or("Profile", |row| &row.0));
+        result["profileKids"] = json!(profile.as_ref().map(|row| row.2));
+        if state.capabilities.embedded() {
+            result["canRecord"] =
+                json!(state.capabilities.dvr && crate::recordings::can_manage(state, principal));
+        }
+        result["locked"] = json!(
+            profile
+                .as_ref()
+                .and_then(|row| row.1.as_deref())
+                .is_some_and(|pin| !pin.is_empty())
+        );
+        Ok(Json(result))
+    })
+    .await
+}
+
+async fn pair_start(State(state): State<Shared>, body: Option<Json<Value>>) -> ApiResult {
+    let name = body.map_or_else(String::new, |Json(body)| text(&body["name"]));
+    state
+        .auth
+        .start_pairing(&name)
+        .map(|pair| Json(json!(pair)))
+        .ok_or_else(|| ApiError::rate("too many pending pairings"))
+}
+
+async fn pair_poll(State(state): State<Shared>, body: Option<Json<Value>>) -> Json<Value> {
+    let body = body.map_or(Value::Null, |Json(value)| value);
+    Json(json!(
+        state
+            .auth
+            .poll(&text(&body["code"]), &text(&body["pollSecret"]))
+    ))
+}
+
+async fn pair_approve(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    body: Option<Json<Value>>,
+) -> ApiResult {
+    let body = body.map_or(Value::Null, |Json(value)| value);
+    let profile = if principal.role == Role::Admin && !body["profileId"].is_null() {
+        integer(&body["profileId"]).ok_or_else(|| ApiError::bad("unknown profile"))?
+    } else {
+        principal.profile
+    };
+    let code = text(&body["code"]);
+    with_db(state, move |db, state| {
+        if !profile_exists(db, profile)? {
+            return Err(ApiError::bad("unknown profile"));
+        }
+        let name = state
+            .auth
+            .approve(
+                db,
+                &code,
+                profile,
+                principal.role == Role::Admin && profile == 1 && !state.capabilities.embedded(),
+            )?
+            .ok_or_else(|| ApiError::not_found("unknown or expired code"))?;
+        Ok(Json(json!({ "name": name })))
+    })
+    .await
+}
+
+async fn devices(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+) -> ApiResult {
+    with_db(state, move |db, _| {
+        let profile = (principal.role != Role::Admin).then_some(principal.profile);
+        Ok(Json(json!(rows(
+            db,
+            "SELECT id, name, created_at, last_seen, profile_id, admin FROM devices
+             WHERE (?1 IS NULL OR profile_id = ?1) ORDER BY id",
+            [profile]
+        )?)))
+    })
+    .await
+}
+
+async fn update_device(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<i64>,
+    body: Option<Json<Value>>,
+) -> ApiResult {
+    admin_only(principal)?;
+    let body = body.map_or(Value::Null, |Json(value)| value);
+    if let Some(name) = body["name"].as_str() {
+        let name: String = name.trim().chars().take(60).collect();
+        if name.is_empty() {
+            return Err(ApiError::bad("name is required"));
+        }
+        return with_db(state, move |db, _| {
+            changed(db.execute(
+                "UPDATE devices SET name = ? WHERE id = ?",
+                params![name, id],
+            )?)
+        })
+        .await;
+    }
+    let fallback = body["admin"]
+        .as_bool()
+        .map(|value| json!(if value { "admin" } else { "device" }));
+    let role = body
+        .get("role")
+        .filter(|value| !value.is_null())
+        .or(fallback.as_ref());
+    let update = if let Some(role) = role {
+        if principal.root != Some(true) {
+            return Err(ApiError::forbidden("only the admin token can change this"));
+        }
+        let role = match role.as_str() {
+            Some("admin") => 1,
+            Some("manager") => 2,
+            Some("device") => 0,
+            _ => return Err(ApiError::bad("role must be admin, manager or device")),
+        };
+        ("admin", role)
+    } else {
+        (
+            "profile_id",
+            integer(&body["profileId"]).ok_or_else(|| ApiError::bad("unknown profile"))?,
+        )
+    };
+    with_db(state, move |db, _| {
+        let (column, value) = update;
+        if column == "profile_id" && !profile_exists(db, value)? {
+            return Err(ApiError::bad("unknown profile"));
+        }
+        changed(db.execute(
+            &format!("UPDATE devices SET {column} = ? WHERE id = ?"),
+            params![value, id],
+        )?)
+    })
+    .await
+}
+
+async fn revoke_device(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<i64>,
+) -> ApiResult {
+    admin_only(principal)?;
+    with_db(state, move |db, _| {
+        changed(db.execute("DELETE FROM devices WHERE id = ?", [id])?)
+    })
+    .await
+}
+
+fn changed(count: usize) -> ApiResult {
+    if count == 0 {
+        Err(ApiError::missing())
+    } else {
+        Ok(ok())
+    }
+}
+
+fn profile_json(row: &Value) -> Value {
+    json!({
+        "id": row["id"], "name": row["name"], "kids": row["kids"].as_i64().unwrap_or(0) != 0,
+        "maxRating": row["max_rating"], "types": row["libraries"].as_str().and_then(|value| serde_json::from_str::<Value>(value).ok()),
+        "avatar": row["avatar"], "locked": row["pin"].as_str().is_some_and(|value| !value.is_empty()),
+        "maxStreams": row["max_streams"], "maxHeight": row["max_height"],
+        "hoursFrom": row["hours_from"], "hoursTo": row["hours_to"],
+    })
+}
+
+async fn profiles(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+) -> ApiResult {
+    admin_only(principal)?;
+    with_db(state, |db, _| {
+        let profiles: Vec<_> = rows(db, "SELECT * FROM profiles ORDER BY id", [])?
+            .iter()
+            .map(profile_json)
+            .collect();
+        Ok(Json(json!(profiles)))
+    })
+    .await
+}
+
+#[derive(Default)]
+struct ProfileChanges {
+    name: Option<String>,
+    kids: Option<bool>,
+    rating: Option<Option<String>>,
+    libraries: Option<Option<String>>,
+    avatar: Option<Option<String>>,
+}
+
+fn profile_changes(body: &Value) -> ApiResult<ProfileChanges> {
+    if !body.is_object() && !body.is_array() {
+        return Err(ApiError::bad("body must be an object"));
+    }
+    let name = body
+        .get("name")
+        .map(|value| {
+            value
+                .as_str()
+                .filter(|name| !name.trim().is_empty() && name.encode_utf16().count() <= 40)
+                .map(|name| name.trim().to_owned())
+                .ok_or_else(|| ApiError::bad("bad name"))
+        })
+        .transpose()?;
+    let kids = body
+        .get("kids")
+        .map(|value| value.as_bool().ok_or_else(|| ApiError::bad("bad kids")))
+        .transpose()?;
+    let allowed = |key, allowed: &[&str]| {
+        body.get(key)
+            .map(|value| {
+                if value.is_null() {
+                    return Ok(None);
+                }
+                value
+                    .as_str()
+                    .filter(|value| allowed.contains(value))
+                    .map(|value| Some(value.to_owned()))
+                    .ok_or_else(|| ApiError::bad(format!("bad {key}")))
+            })
+            .transpose()
+    };
+    let ratings: Vec<_> = RATING_LADDER
+        .iter()
+        .flat_map(|group| group.iter().copied())
+        .collect();
+    let rating = allowed("maxRating", &ratings)?;
+    let avatar = allowed("avatar", AVATARS)?;
+    let libraries = body
+        .get("types")
+        .map(|value| {
+            if value.is_null() {
+                return Ok(None);
+            }
+            if value.as_array().is_some_and(|values| {
+                values
+                    .iter()
+                    .all(|value| value.as_str().is_some_and(|ty| LIB_TYPES.contains(&ty)))
+            }) {
+                Ok(Some(value.to_string()))
+            } else {
+                Err(ApiError::bad("bad types"))
+            }
+        })
+        .transpose()?;
+    Ok(ProfileChanges {
+        name,
+        kids,
+        rating,
+        libraries,
+        avatar,
+    })
+}
+
+fn profile_by_id(db: &Connection, id: i64) -> ApiResult<Value> {
+    rows(db, "SELECT * FROM profiles WHERE id = ?", [id])?
+        .pop()
+        .ok_or_else(ApiError::missing)
+}
+
+async fn create_profile(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    body: Option<Json<Value>>,
+) -> ApiResult {
+    admin_only(principal)?;
+    let patch = profile_changes(&body.map_or(Value::Null, |Json(value)| value))?;
+    let name = patch.name.ok_or_else(|| ApiError::bad("name required"))?;
+    with_db(state, move |db, _| {
+        let id = db.prepare("INSERT INTO profiles (name, kids, max_rating, libraries, avatar, created_at) VALUES (?, ?, ?, ?, ?, ?)")?
+            .insert(params![name, patch.kids.unwrap_or(false), patch.rating.flatten(), patch.libraries.flatten(), patch.avatar.flatten(), now_ms()])?;
+        Ok(Json(profile_json(&profile_by_id(db, id)?)))
+    }).await
+}
+
+async fn update_profile(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<i64>,
+    body: Option<Json<Value>>,
+) -> ApiResult {
+    admin_only(principal)?;
+    let body = body.map_or(Value::Null, |Json(value)| value);
+    let patch = profile_changes(&body)?;
+    with_db(state, move |db, _| {
+        let current = profile_by_id(db, id)?;
+        let limit = |key, column, minimum, maximum| {
+            match body.get(key) {
+                None => Ok(current[column].as_i64()),
+                Some(Value::Null) => Ok(None),
+                Some(value) => value.as_f64().and_then(|n| {
+                    (n.fract() == 0.0 && n >= minimum && n <= maximum).then_some(Some(n as i64))
+                }).ok_or_else(|| ApiError::bad(format!("bad {key}"))),
+            }
+        };
+        let streams = limit("maxStreams", "max_streams", 1.0, 20.0)?;
+        let height = limit("maxHeight", "max_height", 240.0, 4320.0)?;
+        let from = limit("hoursFrom", "hours_from", 0.0, 23.0)?;
+        let to = limit("hoursTo", "hours_to", 0.0, 23.0)?;
+        if from.is_some() != to.is_some() || (from.is_some() && from == to) {
+            return Err(ApiError::bad("set both allowed hours, with different start and end"));
+        }
+        if id == 1 && (patch.kids == Some(true) || matches!(patch.rating, Some(Some(_))) || matches!(patch.libraries, Some(Some(_)))) {
+            return Err(ApiError::bad("the admin profile cannot be restricted"));
+        }
+        let string = |value: Option<Option<String>>, column: &str| value.unwrap_or_else(|| current[column].as_str().map(str::to_owned));
+        db.execute(
+            "UPDATE profiles SET name=?, kids=?, max_rating=?, libraries=?, avatar=?, max_streams=?, max_height=?,
+             hours_from=?, hours_to=? WHERE id=?",
+            params![patch.name.as_deref().or(current["name"].as_str()), patch.kids.unwrap_or(current["kids"] != 0),
+                string(patch.rating, "max_rating"), string(patch.libraries, "libraries"), string(patch.avatar, "avatar"),
+                streams, height, from, to, id],
+        )?;
+        Ok(Json(profile_json(&profile_by_id(db, id)?)))
+    }).await
+}
+
+async fn delete_profile(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<i64>,
+) -> ApiResult {
+    admin_only(principal)?;
+    if id == 1 {
+        return Err(ApiError::bad("the admin profile cannot be deleted"));
+    }
+    with_db(state, move |db, state| {
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "UPDATE devices SET profile_id = 1 WHERE profile_id = ?",
+            [id],
+        )?;
+        let count = tx.execute("DELETE FROM profiles WHERE id = ?", [id])?;
+        crate::profile_preferences::remove(&tx, id)?;
+        tx.commit()?;
+        state.tv_open.clear(id);
+        changed(count)
+    })
+    .await
+}
+
+fn valid_pin(value: &Value) -> Option<&str> {
+    value
+        .as_str()
+        .filter(|pin| (4..=8).contains(&pin.len()) && pin.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+fn pin_value(body: Option<Json<Value>>) -> ApiResult<Option<String>> {
+    match body.as_ref().and_then(|Json(value)| value.get("pin")) {
+        Some(Value::Null) => Ok(None),
+        Some(value) => valid_pin(value)
+            .map(|pin| Some(pin.into()))
+            .ok_or_else(|| ApiError::bad("PIN must be 4 to 8 digits")),
+        None => Err(ApiError::bad("PIN must be 4 to 8 digits")),
+    }
+}
+
+fn pin_hash(pin: &str, salt: &[u8]) -> [u8; 32] {
+    let mut result = [0; 32];
+    let params =
+        scrypt::Params::new(14, 8, 1, result.len()).expect("Node-compatible scrypt parameters");
+    scrypt::scrypt(pin.as_bytes(), salt, &params, &mut result).expect("fixed-size output");
+    result
+}
+
+async fn hash_pin(pin: Option<String>) -> ApiResult<Option<String>> {
+    tokio::task::spawn_blocking(move || {
+        pin.map(|pin| {
+            let salt = rand::random::<[u8; 16]>();
+            format!(
+                "{}:{}",
+                hex::encode(salt),
+                hex::encode(pin_hash(&pin, &salt))
+            )
+        })
+    })
+    .await
+    .map_err(ApiError::internal)
+}
+
+async fn check_pin(stored: Option<String>, pin: Option<String>) -> ApiResult {
+    let Some(stored) = stored.filter(|s| !s.is_empty()) else {
+        return Ok(ok());
+    };
+    let valid = tokio::task::spawn_blocking(move || {
+        let (salt, hash) = stored.split_once(':')?;
+        let salt = hex::decode(salt).ok()?;
+        let hash: [u8; 32] = hex::decode(hash).ok()?.try_into().ok()?;
+        Some(bool::from(hash.ct_eq(&pin_hash(&pin?, &salt))))
+    })
+    .await
+    .map_err(ApiError::internal)?;
+    if valid == Some(true) {
+        Ok(ok())
+    } else {
+        Err(ApiError::forbidden("wrong PIN"))
+    }
+}
+
+async fn get_admin_pin(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+) -> ApiResult {
+    admin_only(principal)?;
+    with_db(state, |db, _| {
+        Ok(Json(
+            json!({ "set": setting(db, "admin_pin")?.is_some_and(|pin| !pin.is_empty()) }),
+        ))
+    })
+    .await
+}
+
+async fn set_admin_pin(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    body: Option<Json<Value>>,
+) -> ApiResult {
+    admin_only(principal)?;
+    if principal.profile != 1 {
+        return Err(ApiError::forbidden("switch to the admin profile first"));
+    }
+    let hash = hash_pin(pin_value(body)?).await?;
+    with_db(state, move |db, _| {
+        if let Some(ref hash) = hash {
+            set_setting(db, "admin_pin", hash)?;
+        } else {
+            db.execute("DELETE FROM settings WHERE k = 'admin_pin'", [])?;
+        }
+        Ok(Json(json!({ "set": hash.is_some() })))
+    })
+    .await
+}
+
+async fn set_profile_pin(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<i64>,
+    body: Option<Json<Value>>,
+) -> ApiResult {
+    admin_only(principal)?;
+    if id == 1 {
+        return Err(ApiError::bad("use the admin PIN for the admin profile"));
+    }
+    if !with_db(state.clone(), move |db, _| Ok(profile_exists(db, id)?)).await? {
+        return Err(ApiError::missing());
+    }
+    let hash = hash_pin(pin_value(body)?).await?;
+    with_db(state, move |db, _| {
+        if db.execute(
+            "UPDATE profiles SET pin = ? WHERE id = ?",
+            params![hash, id],
+        )? == 0
+        {
+            return Err(ApiError::missing());
+        }
+        Ok(Json(json!({ "locked": hash.is_some() })))
+    })
+    .await
+}
+
+async fn verify_admin_pin(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Extension(ip): Extension<IpAddr>,
+    body: Option<Json<Value>>,
+) -> ApiResult {
+    admin_only(principal)?;
+    rate_hit(&state, Limit::Pin, ip)?;
+    let pin = body.and_then(|Json(value)| valid_pin(&value["pin"]).map(str::to_owned));
+    let stored = with_db(state, |db, _| Ok(setting(db, "admin_pin")?)).await?;
+    check_pin(stored, pin).await
+}
+
+async fn verify_profile_pin(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Extension(ip): Extension<IpAddr>,
+    body: Option<Json<Value>>,
+) -> ApiResult {
+    rate_hit(&state, Limit::Pin, ip)?;
+    let pin = body.and_then(|Json(value)| valid_pin(&value["pin"]).map(str::to_owned));
+    let stored = with_db(state, move |db, _| {
+        Ok(db
+            .query_row(
+                "SELECT pin FROM profiles WHERE id = ?",
+                [principal.profile],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten())
+    })
+    .await?;
+    check_pin(stored, pin).await
+}
+
+async fn invites(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+) -> ApiResult {
+    admin_only(principal)?;
+    with_db(state, |db, _| Ok(Json(json!(rows(db,
+        "SELECT i.id, i.label, i.profile_id profileId, p.name profile, i.expires, i.max_uses maxUses, i.uses
+         FROM invites i JOIN profiles p ON p.id = i.profile_id ORDER BY i.id DESC", [])?)))).await
+}
+
+async fn create_invite(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    body: Option<Json<Value>>,
+) -> ApiResult {
+    admin_only(principal)?;
+    let body = body.map_or(Value::Null, |Json(value)| value);
+    let profile = integer(&body["profileId"]).ok_or_else(|| ApiError::bad("unknown profile"))?;
+    let label: String = text(&body["label"]).chars().take(60).collect();
+    let bounded = |key: &str, default, max| {
+        number(&body[key])
+            .map(|n| n.floor() as i64)
+            .filter(|n| *n != 0)
+            .unwrap_or(default)
+            .clamp(1, max)
+    };
+    let max_uses = bounded("maxUses", 1, 10);
+    let expires = now_ms() + bounded("hours", 72, 720) * 3_600_000;
+    let code = token::<18>();
+    with_db(state, move |db, _| {
+        if !profile_exists(db, profile)? {
+            return Err(ApiError::bad("unknown profile"));
+        }
+        let id = db.prepare("INSERT INTO invites (code_hash, profile_id, label, expires, max_uses, created) VALUES (?, ?, ?, ?, ?, ?)")?
+            .insert(params![hex::encode(sha(&code)), profile, label, expires, max_uses, now_ms()])?;
+        Ok(Json(json!({ "id": id, "code": code, "expires": expires, "maxUses": max_uses })))
+    }).await
+}
+
+async fn revoke_invite(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<i64>,
+) -> ApiResult {
+    admin_only(principal)?;
+    with_db(state, move |db, _| {
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute("DELETE FROM devices WHERE invite_id = ?", [id])?;
+        let removed = tx.execute("DELETE FROM invites WHERE id = ?", [id])?;
+        tx.commit()?;
+        changed(removed)
+    })
+    .await
+}
+
+async fn redeem_invite(State(state): State<Shared>, body: Option<Json<Value>>) -> ApiResult {
+    let body = body.map_or(Value::Null, |Json(value)| value);
+    let code = hex::encode(sha(&text(&body["code"])));
+    let mut name: String = text(&body["name"]).chars().take(60).collect();
+    if name.is_empty() {
+        name.push_str("invited device");
+    }
+    with_db(state, move |db, _| {
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = now_ms();
+        let (id, profile) = tx.query_row(
+            "SELECT id, profile_id FROM invites WHERE code_hash = ? AND expires > ? AND uses < max_uses",
+            params![code, now], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+        ).optional()?.ok_or_else(|| ApiError::not_found("this invite is invalid, expired or already used"))?;
+        let secret = token::<32>();
+        tx.execute("INSERT INTO devices (name, token_hash, created_at, profile_id, invite_id) VALUES (?, ?, ?, ?, ?)",
+            params![name, hex::encode(sha(&secret)), now, profile, id])?;
+        tx.execute("UPDATE invites SET uses = uses + 1 WHERE id = ?", [id])?;
+        tx.commit()?;
+        Ok(Json(json!({ "token": secret })))
+    }).await
+}

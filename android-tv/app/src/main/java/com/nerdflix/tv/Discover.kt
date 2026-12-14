@@ -1,5 +1,6 @@
 package com.nerdflix.tv
 
+import com.nerdflix.host.HostEntry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -20,7 +21,10 @@ suspend fun findServers(ports: List<Int> = listOf(8090, 8080)): List<String> = w
     }.getOrNull() ?: return@withContext emptyList()
     val gate = Semaphore(64)
     coroutineScope {
-        subnetHosts(mine).flatMap { host -> ports.map { port -> async { gate.withPermit { probe(host, port) } } } }.awaitAll().filterNotNull()
+        subnetHosts(mine).flatMap { host ->
+            ports.filterNot { port -> HostEntry.isOwnLanAddress("$host:$port") }
+                .map { port -> async { gate.withPermit { probe(host, port) } } }
+        }.awaitAll().filterNotNull().filterNot(HostEntry::isOwnLanAddress)
     }
 }
 

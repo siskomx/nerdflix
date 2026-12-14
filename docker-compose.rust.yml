@@ -1,0 +1,10 @@
+services:
+  server:
+    image: nerdflix-server-rust
+    build:
+      dockerfile: server-rust/Dockerfile
+    environment:
+      NERDFLIX_WEB_ADAPTERS: ${NERDFLIX_WEB_ADAPTERS:-0}
+      NERDFLIX_WIREPROXY: ${NERDFLIX_WIREPROXY:-}
+      NERDFLIX_PANGOLIN_CONNECTOR: ${NERDFLIX_PANGOLIN_CONNECTOR:-external}
+      NERDFLIX_NEWT: /usr/local/bin/newt

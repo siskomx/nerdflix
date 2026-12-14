@@ -57,10 +57,12 @@ const limitable = (ip: string) => isPublicIPv4(ip.replace(/^::ffff:/, ""));
  * temporary ban after repeated failed handshakes. Its sockets are marked `direct`, which makes the app refuse the root admin token.
  * Without a certificate yet it retries hourly; the app keeps working on its normal port meanwhile.
  */
-export function startDirectListener(app: FastifyInstance, o: { f: Fetch; token: string; hostname: string; dir: string; port: number; publicPort?: number; state?: DirectState; staging?: boolean; log?: (m: string) => void }): () => void {
+export function startDirectListener(app: FastifyInstance, o: { f: Fetch; token: string; hostname: string; dir: string; port: number; publicPort?: number; state?: DirectState; staging?: boolean; log?: (m: string) => void; issueCertificate?: typeof ensureCert }): () => void {
   const log = o.log ?? console.log;
+  const issueCertificate = o.issueCertificate ?? ensureCert;
   let server: Server | undefined;
   let timer: NodeJS.Timeout | undefined;
+  let stopped = false;
   const failedHs = createLimiter(10, 10 * 60_000);
   const open = new Map<string, number>();
 
@@ -86,12 +88,16 @@ export function startDirectListener(app: FastifyInstance, o: { f: Fetch; token: 
 
   const tick = async () => {
     try {
-      const c = await ensureCert(o.f, o.token, o.hostname, o.dir, o.staging);
+      const c = await issueCertificate(o.f, o.token, o.hostname, o.dir, o.staging);
+      if (stopped) return;
       if (!server) server = make(c.key, c.cert);
       else if (c.renewed) { server.setSecureContext({ key: c.key, cert: c.cert }); log("direct access: certificate renewed"); }
-    } catch (e) { console.error("direct access certificate failed:", e instanceof Error ? e.message : e); }
+    } catch (e) {
+      if (stopped) return;
+      console.error("direct access certificate failed:", e instanceof Error ? e.message : e);
+    }
     timer = setTimeout(() => void tick(), server ? 24 * 3600_000 : 3600_000).unref();
   };
   void tick();
-  return () => { clearTimeout(timer); server?.close(); };
+  return () => { stopped = true; clearTimeout(timer); server?.close(); };
 }

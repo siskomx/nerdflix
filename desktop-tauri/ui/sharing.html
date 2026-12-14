@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Share a tuner or folder</title>
+<link rel="stylesheet" href="setup.css">
+<script defer src="sharing.js"></script>
+<script defer src="helper-tools.js"></script>
+</head>
+<body>
+<main>
+  <h1>Share a tuner or folder</h1>
+  <form class="sharing-fields">
+    <label for="key">Sharing key</label>
+    <input id="key" type="password" required>
+    <label for="tuner">HDHomeRun address (optional)</label>
+    <input id="tuner" placeholder="http://192.168.1.11" autocomplete="off" spellcheck="false">
+    <button type="button" id="discover">Find HDHomeRun tuners</button>
+    <ul id="tuners" aria-label="Discovered tuners"></ul>
+    <button type="button" id="folder">Add read-only folder</button>
+    <ul id="folders" aria-label="Selected folders"></ul>
+    <label class="resume-sharing" hidden><input id="resume" type="checkbox"> Resume sharing when Nerdflix opens</label>
+    <button type="submit" id="start">Start sharing</button>
+    <button type="button" id="stop" disabled>Stop sharing</button>
+  </form>
+  <p id="sharing-server" hidden></p>
+  <details id="helper-tools">
+    <summary>FFmpeg for tuner sharing</summary>
+    <ul aria-label="FFmpeg for tuner sharing"></ul>
+    <p role="status" aria-label="Helper installation"></p>
+  </details>
+  <p id="status" role="status" aria-label="Activity"></p>
+</main>
+</body>
+</html>

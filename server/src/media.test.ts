@@ -159,6 +159,46 @@ test("refreshMetadata stores details; unmatched marked 0 and not retried", async
   assert.deepEqual(await refreshMetadata(db, fakeFetcher), { matched: 0, unmatched: 0 });
 });
 
+test("metadata refresh keeps manual edits when a later provider lookup fails", async () => {
+  const db = openDb(":memory:");
+  try {
+    db.exec("INSERT INTO media(id,path,title,kind,size,show_key,overview,poster) VALUES " +
+      "(1,'first.mp4','Pinned title','video',10,'first','Pinned overview','/pinned.jpg')," +
+      "(2,'second.mp4','Second','video',10,'second',NULL,NULL); " +
+      "INSERT INTO media_edits(media_id,title,overview,poster) VALUES (1,'Pinned title','Pinned overview','/pinned.jpg');");
+    await assert.rejects(refreshMetadata(db, {
+      async search(_tv, title) {
+        if (title === "Second") throw new Error("TMDB 503");
+        return [{ id: 77, title, release_date: "2024-01-01" }];
+      },
+      async details(_tv, id) {
+        assert.equal(id, 77);
+        return { title: "Provider movie", overview: "Provider overview", poster_path: "/provider.jpg", release_date: "2024-01-01" };
+      },
+    }), /TMDB 503/);
+    const row = db.prepare("SELECT title,overview,poster,tmdb_id,year,json_extract(meta,'$.title') AS provider FROM media WHERE id=1").get();
+    assert.deepEqual({ ...row }, {
+      title: "Pinned title", overview: "Pinned overview", poster: "/pinned.jpg",
+      tmdb_id: 77, year: 2024, provider: "Provider movie",
+    });
+    assert.equal(db.prepare("SELECT tmdb_id FROM media WHERE id=2").get()!.tmdb_id, null);
+    assert.deepEqual(await refreshMetadata(db, {
+      async search(_tv, title) {
+        assert.equal(title, "Second");
+        return [{ id: 78, title }];
+      },
+      async details(_tv, id) {
+        assert.equal(id, 78);
+        return { title: "Second from provider", poster_path: "/second.jpg" };
+      },
+    }), { matched: 1, unmatched: 0 });
+    const second = db.prepare("SELECT title,poster,tmdb_id FROM media WHERE id=2").get();
+    assert.deepEqual({ ...second }, { title: "Second from provider", poster: "/second.jpg", tmdb_id: 78 });
+  } finally {
+    db.close();
+  }
+});
+
 test("a matched movie shows its TMDB title instead of a junk file name", async () => {
   const { db } = library(["No-video-title-fdown.net.2020.mkv"]);
   const f: TmdbFetcher = { async search() { return [{ id: 7, title: "No-video-title-fdown net", release_date: "2020-01-01" } as TmdbResult]; }, async details() { return { title: "Real Name", release_date: "2020-01-01" }; } };
