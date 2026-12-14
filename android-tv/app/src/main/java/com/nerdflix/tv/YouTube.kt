@@ -129,7 +129,7 @@ fun YouTubeTab(onPlay: (String, String) -> Unit) {
         BasicTextField(q, { q = it }, Modifier.padding(horizontal = 48.dp, vertical = 8.dp).fillMaxWidth().onPreviewKeyEvent { e -> if (e.type == KeyEventType.KeyDown && e.key == Key.DirectionDown) { fm.moveFocus(FocusDirection.Down); true } else false }.background(Color(0xFF222222)).padding(12.dp), singleLine = true,
             textStyle = TextStyle(color = Color.White, fontSize = 18.sp), cursorBrush = SolidColor(Color.White),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { go(); fm.moveFocus(FocusDirection.Down) }))
-        if (msg.isNotEmpty()) Text(msg, Modifier.padding(horizontal = 48.dp), color = Color(0xFFAAAAAA))
+        if (msg.isNotEmpty()) Text(msg, Modifier.padding(horizontal = 48.dp), color = TvMuted)
         LazyVerticalGrid(GridCells.Adaptive(260.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 48.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
             itemsIndexed(results, key = { i, v -> "$i${v.url}" }) { _, v ->
@@ -137,7 +137,7 @@ fun YouTubeTab(onPlay: (String, String) -> Unit) {
                     Card(onClick = { onPlay(v.url, v.name) }, modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
                         AsyncImage(v.thumb, v.name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                     }
-                    Text(v.name, fontSize = 13.sp, maxLines = 2, color = Color(0xFFDDDDDD))
+                    Text(v.name, fontSize = 13.sp, maxLines = 2, color = TvInk)
                     Text(v.sub, fontSize = 11.sp, maxLines = 1, color = Color(0xFF888888))
                 }
             }

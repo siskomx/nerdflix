@@ -42,7 +42,7 @@ fun ListsTab(kind: String, restoreId: Int?, onFocusRestored: () -> Unit, onOpen:
             ?.takeIf { lists.isNotEmpty() }
         val focus = rememberListFocus(state, index, onFocusRestored)
         LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(horizontal = 48.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (lists.isEmpty()) item { Text("No $kind yet. Make them in the web app.", color = Color(0xFFAAAAAA)) }
+            if (lists.isEmpty()) item { Text("No $kind yet. Make them in the web app.", color = TvMuted) }
             itemsIndexed(lists, key = { _, list -> list.id }) { position, l ->
                 val modifier = if (position == index) Modifier.focusRequester(focus) else Modifier
                 Button(onClick = { onOpen(l.id) }, modifier = modifier.fillMaxWidth()) {
@@ -63,7 +63,7 @@ fun ListScreen(kind: String, id: Int, restoreId: Int?, onPlay: (Item, List<Item>
         val focus = rememberListFocus(state, index?.plus(1))
         LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(horizontal = 48.dp, vertical = 32.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item { Text(l.name, fontSize = 30.sp, modifier = Modifier.padding(bottom = 12.dp)) }
-            if (l.items.isEmpty()) item { Text("Nothing in here yet.", color = Color(0xFFAAAAAA)) }
+            if (l.items.isEmpty()) item { Text("Nothing in here yet.", color = TvMuted) }
             itemsIndexed(l.items, key = { _, item -> item.id }) { position, i ->
                 val modifier = if (position == index) Modifier.focusRequester(focus) else Modifier
                 Button(onClick = { if (i.type == "track") onPlay(i, l.items.drop(position)) else onMovie(i) }, modifier = modifier.fillMaxWidth()) {

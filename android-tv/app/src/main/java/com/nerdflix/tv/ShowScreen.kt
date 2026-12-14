@@ -28,14 +28,14 @@ fun ShowScreen(key: String, onPlay: (Item) -> Unit, onPerson: (Person) -> Unit) 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 48.dp, vertical = 32.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
         item {
             Text(d.title, fontSize = 32.sp)
-            if (!d.overview.isNullOrBlank()) Text(d.overview, fontSize = 14.sp, maxLines = 3, color = Color(0xFFBBBBBB), modifier = Modifier.padding(top = 8.dp))
+            if (!d.overview.isNullOrBlank()) Text(d.overview, fontSize = 14.sp, maxLines = 3, color = TvMuted, modifier = Modifier.padding(top = 8.dp))
             showTarget(d.seasons)?.let { t -> Button(onClick = { onPlay(t.episode) }, modifier = Modifier.padding(top = 12.dp)) { Text("${t.action}  S${t.episode.season}·E${t.episode.episode}") } }
         }
         item { CastCrew(d.meta, onPerson) }
         if (d.seasons.size > 1) item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(d.seasons, key = { it.season }) { s ->
-                    Button(onClick = { tab = s.season }, colors = androidx.tv.material3.ButtonDefaults.colors(containerColor = if (tab == s.season) Color(0xFFD32F42) else Color(0xFF2A2A2A))) { Text("Season ${s.season}") }
+                    Button(onClick = { tab = s.season }, colors = androidx.tv.material3.ButtonDefaults.colors(containerColor = if (tab == s.season) Color(0xFFD32F42) else Color(0xFF2A2A2A), contentColor = Color.White)) { Text("Season ${s.season}") }
                 }
             }
         }
@@ -75,7 +75,7 @@ fun CastCrew(m: Meta?, onPerson: (Person) -> Unit) {
                                 if (p.photo != null) coil.compose.AsyncImage(Api.image(p.photo, "w185"), p.name, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
                             }
                             Text(p.name, fontSize = 12.sp, maxLines = 2, modifier = Modifier.padding(top = 6.dp))
-                            if (p.role.isNotBlank()) Text(p.role, fontSize = 11.sp, maxLines = 1, color = Color(0xFF999999))
+                            if (p.role.isNotBlank()) Text(p.role, fontSize = 11.sp, maxLines = 1, color = TvMuted)
                         }
                     }
                 }
@@ -104,9 +104,9 @@ fun MovieScreen(item: Item, onPlay: (Item) -> Unit, onPerson: (Person) -> Unit, 
         item {
             Text(item.title + (item.year?.let { "  ($it)" } ?: ""), fontSize = 32.sp)
             val facts = listOfNotNull(item.rating?.takeIf { it > 0 }?.let { "★ %.1f".format(it) }, item.certification?.ifBlank { null }, item.duration?.takeIf { it > 0 }?.let { "${(it / 60).toInt()} min" })
-            if (facts.isNotEmpty()) Text(facts.joinToString("  ·  "), fontSize = 13.sp, color = Color(0xFFAAAAAA))
+            if (facts.isNotEmpty()) Text(facts.joinToString("  ·  "), fontSize = 13.sp, color = TvMuted)
             val ov = d?.overview ?: item.overview
-            if (!ov.isNullOrBlank()) Text(ov, fontSize = 14.sp, maxLines = 5, color = Color(0xFFBBBBBB), modifier = Modifier.padding(top = 8.dp))
+            if (!ov.isNullOrBlank()) Text(ov, fontSize = 14.sp, maxLines = 5, color = TvMuted, modifier = Modifier.padding(top = 8.dp))
             Button(onClick = { onPlay(item) }, modifier = Modifier.padding(top = 12.dp)) { Text(if (item.progress?.resumable == true) "Resume" else "Play") }
         }
         item { CastCrew(d?.meta, onPerson) }
@@ -135,8 +135,8 @@ fun PersonScreen(p: Person, onMovie: (Item) -> Unit, onShow: (String) -> Unit) {
         item {
             Text(d.name, fontSize = 32.sp)
             val sub = listOfNotNull(d.born?.let { "Born $it" }, d.place).joinToString(" · ")
-            if (sub.isNotEmpty()) Text(sub, fontSize = 13.sp, color = Color(0xFF999999))
-            Text(d.bio.ifBlank { "No biography available." }, fontSize = 14.sp, maxLines = 6, color = Color(0xFFBBBBBB), modifier = Modifier.padding(top = 8.dp))
+            if (sub.isNotEmpty()) Text(sub, fontSize = 13.sp, color = TvMuted)
+            Text(d.bio.ifBlank { "No biography available." }, fontSize = 14.sp, maxLines = 6, color = TvMuted, modifier = Modifier.padding(top = 8.dp))
         }
         if (d.movies.isNotEmpty()) item {
             Text("Movies in your library", fontSize = 20.sp)
@@ -150,7 +150,7 @@ fun PersonScreen(p: Person, onMovie: (Item) -> Unit, onShow: (String) -> Unit) {
                 items(d.shows, key = { it.key }) { s -> PosterCard(s.title, Api.image(s.poster)) { onShow(s.key) } }
             }
         }
-        if (d.movies.isEmpty() && d.shows.isEmpty()) item { Text("Nothing in your library yet.", color = Color(0xFF999999)) }
+        if (d.movies.isEmpty() && d.shows.isEmpty()) item { Text("Nothing in your library yet.", color = TvMuted) }
     }
 }
 

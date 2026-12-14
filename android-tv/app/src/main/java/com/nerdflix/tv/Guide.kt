@@ -1,6 +1,8 @@
 package com.nerdflix.tv
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -65,7 +67,7 @@ fun TvTab(favs: List<String>, favsReady: Boolean, onFav: (String) -> Unit, onPla
     var revision by rememberSaveable { mutableIntStateOf(0) }
     val at = if (shift == 0) null else (System.currentTimeMillis() + shift * 3_600_000L).let { it - it % 1_800_000L }
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.padding(horizontal = 48.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 48.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(0 to "Now", 3 to "+3 h", 6 to "+6 h", 12 to "+12 h", 24 to "Tomorrow").forEach { (h, l) ->
                 Button(onClick = { shift = h; recs = false }) { Text((if (shift == h && !recs) "✓ " else "") + l, fontSize = 14.sp) }
             }
@@ -132,7 +134,7 @@ private fun GuideBody(
         Triple(live, library, offline)
     }) { (live, lib, offline) ->
         if (!favsReady) {
-            Text("Loading…", Modifier.padding(48.dp), color = DIM)
+            Text("Loading…", Modifier.padding(48.dp), color = TvMuted)
             return@Load
         }
         val now = at ?: System.currentTimeMillis()
@@ -145,7 +147,7 @@ private fun GuideBody(
                 Row("v${c.id}", c.label.ifEmpty { "${c.number}" }, c.name, c.slots.map { Prog(it.title, it.start, it.stop, it.desc) }) { onPlay(owner.item(c.asItem())) }
             }).sortedByDescending { it.fav in favs } // sorted once, so a row does not move while it has focus
         }
-        if (rows.isEmpty()) { Text("No channels yet. Add a live source or build a channel in the web app.", Modifier.padding(48.dp), color = DIM); return@Load }
+        if (rows.isEmpty()) { Text("No channels yet. Add a live source or build a channel in the web app.", Modifier.padding(48.dp), color = TvMuted); return@Load }
         var sel by remember { mutableStateOf(rows.firstOrNull { it.key == returnRow } ?: rows.first()) }
         val shown = rows.filter { r ->
             (when (kind) { "Favourites" -> r.fav in favs; "Recent" -> r.key.startsWith("v") && r.chId in live.recent; "Live TV" -> r.key.startsWith("v"); "My channels" -> r.key.startsWith("l"); else -> true }) &&
@@ -209,7 +211,7 @@ private fun GuideBody(
             Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color(0xF0101010), Color(0xBB101010), Color(0x55101010)))))
             Row(Modifier.fillMaxSize().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text(cur?.title ?: sel.name, fontSize = 22.sp, maxLines = 1)
+                Text(cur?.title ?: sel.name, color = Color.White, fontSize = 22.sp, maxLines = 1)
                 Text("${sel.label} ${sel.name}" + (cur?.let { " · ${clock(it.start)}–${clock(it.end)} · " + (if (at == null) "on now" else "then") } ?: " · no guide data") + "  ·  Menu: " + (if (sel.fav in favs) "remove favourite" else "favourite"), fontSize = 13.sp, color = DIM, maxLines = 1)
                 if (offline) Text("Server offline · public streams only", fontSize = 14.sp, color = Color(0xFFFFCC80))
                 if (note.isNotEmpty()) Text(note, fontSize = 14.sp, color = Color(0xFFFFCC80))
@@ -219,11 +221,11 @@ private fun GuideBody(
             }
             }
             LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(horizontal = 48.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (shown.isEmpty()) item { Text("No channel matches.", color = DIM) }
+                if (shown.isEmpty()) item { Text("No channel matches.", color = TvMuted) }
                 items(shown, key = { it.key }) { r ->
                     val ps = r.progs.filter { it.end > now }.take(2)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text((if (r.fav in favs) "★ " else "") + "${r.label}  ${r.name}", Modifier.width(220.dp), fontSize = 15.sp, maxLines = 1, color = DIM)
+                        Text((if (r.fav in favs) "★ " else "") + "${r.label}  ${r.name}", Modifier.width(220.dp), fontSize = 15.sp, maxLines = 1, color = TvMuted)
                         val programmes: List<Prog?> = if (ps.isEmpty()) listOf(null) else ps
                         programmes.forEachIndexed { index, programme ->
                             val restore = r.key == returnRow && index == returnProgramme.coerceAtMost(programmes.lastIndex)
@@ -265,7 +267,7 @@ fun SearchTab(onPlay: (Item) -> Unit, onShow: (String) -> Unit) {
         BasicTextField(q, { q = it }, Modifier.padding(horizontal = 48.dp, vertical = 8.dp).fillMaxWidth().background(Color(0xFF222222)).padding(14.dp),
             textStyle = TextStyle(color = Color.White, fontSize = 20.sp), cursorBrush = SolidColor(Color.White), singleLine = true,
             decorationBox = { inner -> if (q.isEmpty()) Text("Search movies, shows, music…", color = DIM, fontSize = 20.sp); inner() })
-        if (error.isNotEmpty()) Text(error, Modifier.padding(horizontal = 48.dp), color = DIM)
+        if (error.isNotEmpty()) Text(error, Modifier.padding(horizontal = 48.dp), color = TvMuted)
         val cells = found.shows.map { s -> Cell("s" + s.key, s.title, "show", Api.image(s.poster)) { onShow(s.key) } } +
             found.items.map { i ->
                 val image = if (i.type == "track") i.art?.let { path ->
@@ -284,7 +286,7 @@ private fun RecordingsList(owner: Api.PlaybackOwner) {
     var rev by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     Load(rev, { Api.recordings(owner) }) { list ->
-        if (list.isEmpty()) { Text("No recordings. In the guide, press the red button on a live programme.", Modifier.padding(48.dp), color = DIM); return@Load }
+        if (list.isEmpty()) { Text("No recordings. In the guide, press the red button on a live programme.", Modifier.padding(48.dp), color = TvMuted); return@Load }
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 48.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             items(list, key = { it.id }) { r ->
                 Button(onClick = { scope.launch { runCatching { Api.deleteRecording(owner.forMedia("recording", r.id.toString()), r.id) }; rev++ } }, modifier = Modifier.fillMaxWidth()) {

@@ -80,7 +80,7 @@ fun ReadingTab(
 
 @Composable
 private fun Shelf(items: List<CoverItem>, key: String, empty: String) {
-    if (items.isEmpty()) Text(empty, Modifier.padding(48.dp), color = DIM)
+    if (items.isEmpty()) Text(empty, Modifier.padding(48.dp), color = TvMuted)
     else Coverflow(items, key)
 }
 
@@ -116,7 +116,7 @@ internal fun ComicScreen(id: Int, owner: Api.PlaybackOwner) = Load(owner, { Api.
 @Composable
 internal fun PhotoScreen(album: String, owner: Api.PlaybackOwner) = Load(owner, { Api.photos(album, owner) }) { l ->
     var links by remember(owner) { mutableStateOf(l.associateBy { it.id }) }
-    if (l.isEmpty()) Text("Empty album.", Modifier.padding(48.dp), color = DIM)
+    if (l.isEmpty()) Text("Empty album.", Modifier.padding(48.dp), color = TvMuted)
     else Pager(l.size, 0, {}, { "$album · ${it + 1}/${l.size}" }) { p ->
         val id = l[p].id
         SignedReaderImage(id, links[id]?.full, owner) { links = Api.photos(album, owner).associateBy { it.id } }
@@ -228,7 +228,7 @@ internal fun BookScreen(id: Int, owner: Api.PlaybackOwner) = Load(owner, { Api.b
         val focus = remember { FocusRequester() }
         var web by remember { mutableStateOf<ChapterView?>(null) }
         LaunchedEffect(Unit) { focus.requestFocus() }
-        if (b.spine.isEmpty()) { Text("This book has no readable chapters.", Modifier.padding(48.dp), color = DIM); return@Load }
+        if (b.spine.isEmpty()) { Text("This book has no readable chapters.", Modifier.padding(48.dp), color = TvMuted); return@Load }
         SaveBookPosition(owner, b.id, b.spine.size, position.takeIf { changed })
         fun turn(to: Int) {
             if (ch == to) return
@@ -299,7 +299,7 @@ private fun PdfBook(b: BookDetail, owner: Api.PlaybackOwner) {
     }
     DisposableEffect(owner, b.file) { onDispose { runCatching { renderer?.close() } } }
     val r = renderer
-    if (r == null) { Text(err.ifEmpty { "Loading…" }, Modifier.padding(48.dp), color = DIM); return }
+    if (r == null) { Text(err.ifEmpty { "Loading…" }, Modifier.padding(48.dp), color = TvMuted); return }
     val initial = remember(b.id, r.pageCount) { BookPosition.from(b.loc, r.pageCount) }
     var position by remember(b.id) { mutableStateOf<BookPosition?>(null) }
     SaveBookPosition(owner, b.id, r.pageCount, position)

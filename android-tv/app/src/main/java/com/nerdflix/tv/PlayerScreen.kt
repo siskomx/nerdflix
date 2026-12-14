@@ -3,6 +3,7 @@ package com.nerdflix.tv
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.ContentScale
@@ -338,7 +339,7 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
     val upShown = cast == null && !live && upNext != null && upDur > 60 && upLeft in 1..15 // the "Up next" card is on screen
     val pillFocus = remember { androidx.compose.ui.focus.FocusRequester() }
     var pillsHasFocus by remember { mutableStateOf(false) } // the bottom pill row has focus (the controller may time out meanwhile; the row stays)
-    Box((if (hidden) Modifier.size(1.dp).clipToBounds() else Modifier.fillMaxSize()).onPreviewKeyEvent { e ->
+    PlayerCanvas((if (hidden) Modifier.size(1.dp).clipToBounds() else Modifier.fillMaxSize()).onPreviewKeyEvent { e ->
         val digit = if (live && !menu && e.type == KeyEventType.KeyUp) (e.key.nativeKeyCode - android.view.KeyEvent.KEYCODE_0).takeIf { it in 0..9 } else null
         if (pillsHasFocus && !menu) { if (e.type == KeyEventType.KeyDown && e.key == Key.DirectionDown) { view?.requestFocus(); true } else false } // Left/Right/OK move within the pills
         else if (!live && !hidden && !menu && ctrl && e.type == KeyEventType.KeyDown && e.key == Key.DirectionUp && view?.isControllerFullyVisible == true && !recs) { runCatching { pillFocus.requestFocus() }.isSuccess } // Up from the controls enters the pill row
@@ -453,7 +454,7 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
                 .width((t.w * 2.6f).dp).height((t.h * 2.6f).dp).clip(RoundedCornerShape(10.dp)))
         }
         val p = pb
-        if (menu && p != null) Column(Modifier.align(Alignment.CenterEnd).padding(32.dp).width(360.dp).heightIn(max = 600.dp).verticalScroll(rememberScrollState()).background(Color(0xE6101010)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (menu && p != null) Column(Modifier.align(Alignment.CenterEnd).padding(32.dp).width(432.dp).heightIn(max = 600.dp).verticalScroll(rememberScrollState()).background(Color(0xE6101010)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (cast == null && isAudio) Button(onClick = { vizStyle = nextVizStyle(vizStyle); vizPrefs.edit().putString("viz_style", vizStyle).apply() }, modifier = Modifier.fillMaxWidth()) { Text("Visualiser: ${vizStyle.replaceFirstChar { it.uppercase() }}") }
             if (!live && !webVideo && (routes.isNotEmpty() || cast != null)) {
                 Text("Cast", fontSize = 16.sp, color = Color(0xFFAAAAAA))
@@ -498,11 +499,20 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
             }
             if (cast != null) return@Column
             Text("Picture", fontSize = 16.sp, color = Color(0xFFAAAAAA))
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) { listOf("Fit" to androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT, "Crop" to androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM, "Stretch" to androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FILL, "Width" to androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH, "Height" to androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIXED_HEIGHT).forEach { (l, m) -> Button(onClick = { fit = m }) { Text((if (fit == m) "✓" else "") + l, fontSize = 12.sp, maxLines = 1) } } }
+            PlayerOptions(listOf(
+                "Fit" to androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT,
+                "Crop" to androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM,
+                "Stretch" to androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FILL,
+                "Width" to androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH,
+                "Height" to androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIXED_HEIGHT,
+            ), fit) { fit = it }
             Text("Zoom", fontSize = 16.sp, color = Color(0xFFAAAAAA))
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) { listOf(1f, 1.15f, 1.3f, 1.5f, 2f).forEach { v -> Button(onClick = { zoom = v }) { Text((if (zoom == v) "✓" else "") + "${(v * 100).toInt()}%", fontSize = 12.sp, maxLines = 1) } } }
+            PlayerOptions(listOf(1f, 1.15f, 1.3f, 1.5f, 2f).map { "${(it * 100).toInt()}%" to it }, zoom) { zoom = it }
             Text("Speed", fontSize = 16.sp, color = Color(0xFFAAAAAA))
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) { listOf(0.75f, 1f, 1.25f, 1.5f, 2f).forEach { v -> Button(onClick = { speed = v; player.setPlaybackSpeed(v) }) { Text((if (speed == v) "✓" else "") + "${v}x", fontSize = 12.sp, maxLines = 1) } } }
+            PlayerOptions(listOf(0.75f, 1f, 1.25f, 1.5f, 2f).map { "${it}x" to it }, speed) {
+                speed = it
+                player.setPlaybackSpeed(it)
+            }
             Button(onClick = {
                 if (profileAutoSkip == null) {
                     localAuto = !auto
@@ -550,6 +560,30 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
                 Text("Audio", fontSize = 16.sp, color = Color(0xFFAAAAAA), modifier = Modifier.padding(top = 8.dp))
                 p.audio.forEach { t -> Button(onClick = { audioIdx = t.index; Picks.audioLang = t.lang; menu = false; scope.launch { load(absolutePos()) } }, modifier = Modifier.fillMaxWidth()) { Text((if (audioIdx == t.index || (audioIdx == null && p.audioIndex == t.index)) "✓ " else "") + tname(t), maxLines = 1) } }
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun <T> PlayerOptions(options: List<Pair<String, T>>, selected: T, choose: (T) -> Unit) {
+    Row(
+        Modifier.horizontalScroll(rememberScrollState()).padding(5.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        options.forEach { (label, value) ->
+            Pill(label, selected == value) { choose(value) }
+        }
+    }
+}
+
+// Video and the translucent player controls always sit on a dark canvas.
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun PlayerCanvas(modifier: Modifier, content: @Composable BoxScope.() -> Unit) {
+    MaterialTheme(colorScheme = androidx.tv.material3.darkColorScheme(primary = MaterialTheme.colorScheme.primary)) {
+        CompositionLocalProvider(androidx.tv.material3.LocalContentColor provides Color.White) {
+            Box(modifier.background(Color.Black), content = content)
         }
     }
 }

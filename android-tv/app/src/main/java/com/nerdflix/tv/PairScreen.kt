@@ -57,7 +57,7 @@ fun QrCode(text: String, size: androidx.compose.ui.unit.Dp) {
     }
 }
 
-/** Enter the server address, then approve the 6-digit code under Settings > Devices in the web app. */
+/** Enter the server address, then approve the 6-digit code under Settings > Servers in the web app. */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 fun PairScreen(onPaired: () -> Unit, onDevice: () -> Unit, onHost: (() -> Unit)? = null) {
@@ -187,7 +187,7 @@ fun PairScreen(onPaired: () -> Unit, onDevice: () -> Unit, onHost: (() -> Unit)?
             } else if (p == null) {
                 Text("Requesting a pairing code…", color = TvMuted)
             } else {
-                Text("Scan with your phone to approve, or enter this code under Settings → Devices in the web app.", color = TvMuted)
+                Text("Scan with your phone to approve, or enter this code under Settings → Servers in the web app.", color = TvMuted)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     for (digit in p.code) Text(
                         "$digit", fontSize = 34.sp, color = scheme.onSurfaceVariant,

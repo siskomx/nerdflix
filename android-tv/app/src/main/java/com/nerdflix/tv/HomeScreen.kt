@@ -72,14 +72,14 @@ internal fun HomeScreen(onPlay: (Item) -> Unit, onShow: (String) -> Unit, onExtr
         try { home = Api.home(owner) }
         catch (e: CancellationException) { throw e }
         catch (e: Api.Unauthorized) { onSignedOut() }
-        catch (e: Exception) { error = "Can't load the library (${e.message})." }
+        catch (e: Exception) { error = loadFailureMessage(e) }
     }
     val h = home
     if (h == null && error.isEmpty()) { Skeleton(); return }
-    if (h == null) { Box(Modifier.fillMaxSize().padding(48.dp)) { Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Text(error)
-        Button(onClick = { Api.onChangeServer?.invoke() }) { Text("Change server address") }
-    } }; return }
+    if (h == null) {
+        Problem(error) { error = ""; reload++ }
+        return
+    }
     LazyColumn(Modifier.fillMaxSize(), homeStates.getOrPut(stateKey) { LazyListState() }, contentPadding = PaddingValues(horizontal = 48.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
         val lead = h.lead
         if (lead.isNotEmpty()) item {
@@ -131,14 +131,14 @@ private fun Poster(label: String, poster: String?, stateKey: String, memoryKey: 
         Card(onClick = { FocusMemory.remember(stateKey, memoryKey); onClick() }, glow = CardDefaults.glow(focusedGlow = Glow(Color(0x99D32F42), 14.dp)), scale = CardDefaults.scale(focusedScale = 1.08f), modifier = FocusMemory.modifier(stateKey, memoryKey).then(actions).onFocusChanged { focused = it.hasFocus }.height(225.dp).fillMaxWidth()) {
             if (poster == null) {
                 Box(Modifier.fillMaxSize().background(Color(0xFF262626)), contentAlignment = Alignment.Center) {
-                    Text(label, modifier = Modifier.padding(12.dp), maxLines = 4)
+                    Text(label, color = Color.White, modifier = Modifier.padding(12.dp), maxLines = 4)
                 }
             } else {
                 AsyncImage(poster, label, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             }
         }
-        Text(label, fontSize = 13.sp, maxLines = 2, color = if (focused) Color.White else Color(0xFFDDDDDD))
-        if (focused && facts.isNotEmpty()) Text(facts, fontSize = 11.sp, color = Color(0xFFAAAAAA), maxLines = 1)
-        if (focused && onDismiss != null) Text("Menu to remove", fontSize = 11.sp, color = Color(0xFFAAAAAA))
+        Text(label, fontSize = 13.sp, maxLines = 2, color = if (focused) TvInk else TvMuted)
+        if (focused && facts.isNotEmpty()) Text(facts, fontSize = 11.sp, color = TvMuted, maxLines = 1)
+        if (focused && onDismiss != null) Text("Menu to remove", fontSize = 11.sp, color = TvMuted)
     }
 }

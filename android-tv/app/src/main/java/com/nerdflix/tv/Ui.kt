@@ -27,6 +27,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -42,31 +44,36 @@ import coil.request.ImageRequest
 import kotlin.math.abs
 import kotlin.math.sign
 
-// Shared TV look: one thick white focus ring on everything focusable, a pill button, and the coverflow used by Music, Books, Movies and Home.
+// Text and focus on the application canvas. Video overlays use a dark scheme.
 // Button and Card below shadow androidx.tv.material3's (same package, no import) so every existing call site gets the ring.
 
-private val RING = BorderStroke(3.dp, Color.White)
+internal val TvInk: Color
+    @Composable get() = androidx.tv.material3.MaterialTheme.colorScheme.onBackground
+internal val TvMuted: Color
+    @Composable get() = androidx.tv.material3.MaterialTheme.colorScheme.onSurfaceVariant
+internal val TvRing: Color
+    @Composable get() = TvInk
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 fun Button(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, shape: Shape = RoundedCornerShape(8.dp), colors: ButtonColors = ButtonDefaults.colors(),
            contentPadding: PaddingValues = ButtonDefaults.ContentPadding, content: @Composable RowScope.() -> Unit) =
-    androidx.tv.material3.Button(onClick, modifier, enabled = enabled, shape = ButtonDefaults.shape(shape), colors = colors, border = ButtonDefaults.border(focusedBorder = Border(RING, shape = shape)),
+    androidx.tv.material3.Button(onClick, modifier, enabled = enabled, shape = ButtonDefaults.shape(shape), colors = colors, border = ButtonDefaults.border(focusedBorder = Border(BorderStroke(3.dp, TvRing), shape = shape)),
         contentPadding = contentPadding, content = content)
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 fun Card(onClick: () -> Unit, modifier: Modifier = Modifier, glow: androidx.tv.material3.CardGlow = CardDefaults.glow(), scale: androidx.tv.material3.CardScale = CardDefaults.scale(),
          content: @Composable ColumnScope.() -> Unit) =
-    androidx.tv.material3.Card(onClick, modifier, shape = CardDefaults.shape(RoundedCornerShape(10.dp)), scale = scale, glow = glow, border = CardDefaults.border(focusedBorder = Border(RING, shape = RoundedCornerShape(10.dp))), content = content)
+    androidx.tv.material3.Card(onClick, modifier, shape = CardDefaults.shape(RoundedCornerShape(10.dp)), scale = scale, glow = glow, border = CardDefaults.border(focusedBorder = Border(BorderStroke(3.dp, TvRing), shape = RoundedCornerShape(10.dp))), content = content)
 
 /** Rounded pill button (Songs, Albums, Playlists ...); the chosen one is filled white. */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 fun Pill(label: String, selected: Boolean = false, modifier: Modifier = Modifier, onClick: () -> Unit) =
-    Button(onClick, modifier, shape = RoundedCornerShape(50), contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
+    Button(onClick, modifier.semantics { if (selected) this.selected = true }, shape = RoundedCornerShape(50), contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
         colors = ButtonDefaults.colors(containerColor = if (selected) Color.White else Color(0xFF2A2A2A), contentColor = if (selected) Color.Black else Color.White,
-            focusedContainerColor = if (selected) Color.White else Color(0xFF3A3A3A), focusedContentColor = if (selected) Color.Black else Color.White)) { Text(label, fontSize = 14.sp, maxLines = 1) }
+            focusedContainerColor = if (selected) Color(0xFFBBDFFF) else Color(0xFF3A3A3A), focusedContentColor = if (selected) Color.Black else Color.White)) { Text(label, fontSize = 14.sp, maxLines = 1) }
 
 /** One cover in a [Coverflow]. [onOpen] is OK on the cover, [onPlay] the round button. */
 class CoverItem(val key: String, val title: String, val sub: String?, val image: String?, val square: Boolean = false, val onPlay: () -> Unit, val onOpen: () -> Unit = onPlay)
@@ -112,7 +119,7 @@ fun Coverflow(items: List<CoverItem>, stateKey: String, modifier: Modifier = Mod
             }
         }
         Text(cur.title, fontSize = 26.sp, maxLines = 1, modifier = Modifier.padding(horizontal = 48.dp))
-        if (cur.sub != null) Text(cur.sub, fontSize = 14.sp, color = Color(0xFFBBBBBB), maxLines = 1)
+        if (cur.sub != null) Text(cur.sub, fontSize = 14.sp, color = TvMuted, maxLines = 1)
         Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
             Button(cur.onPlay, Modifier.size(52.dp), shape = CircleShape, contentPadding = PaddingValues(0.dp),
                 colors = ButtonDefaults.colors(containerColor = Color.White, contentColor = Color.Black, focusedContainerColor = Color(0xFFD32F42), focusedContentColor = Color.White)) { Text(playLabel, fontSize = 20.sp) }
@@ -133,7 +140,7 @@ private fun CoverSlot(c: CoverItem, off: Int, h: Dp, ring: Boolean) {
         shadowElevation = 0f; transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0f)
     }.zIndex(3f - a)) {
         val shape = RoundedCornerShape(10.dp)
-        AsyncImage(c.image, c.title, Modifier.size(w, h).clip(shape).background(Color(0xFF222222)).then(if (ring) Modifier.border(4.dp, Color.White, shape) else Modifier), contentScale = ContentScale.Crop)
+        AsyncImage(c.image, c.title, Modifier.size(w, h).clip(shape).background(Color(0xFF222222)).then(if (ring) Modifier.border(4.dp, TvRing, shape) else Modifier), contentScale = ContentScale.Crop)
         // reflection: the cover upside down, fading out
         Box(Modifier.size(w, 64.dp).clipToBounds()) {
             AsyncImage(c.image, null, Modifier.size(w, h).graphicsLayer { scaleY = -1f; compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {

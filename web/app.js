@@ -901,7 +901,7 @@ const views = {
     const day = (t) => new Date(t).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" });
     if (!album) {
       const albums = await api("/api/photos/albums" + (q ? "?" + q : ""));
-      return h("div", null, h("h1", null, "Collections"), libraryTabs("photos"), chips, albums.length ? h("div", { class: "grid" }, albums.map((a) =>
+      return h("div", null, h("h1", null, "Photos, comics and games"), libraryTabs("photos"), chips, albums.length ? h("div", { class: "grid" }, albums.map((a) =>
         h("a", { class: "card", href: "#/photos/" + encodeURIComponent(a.album) }, h("div", { class: "poster sq", style: { backgroundImage: `url(${a.cover})` } }),
           h("div", { class: "ct" }, a.album), h("div", { class: "cs" }, `${a.count} photo${a.count === 1 ? "" : "s"} · ${day(a.last)}`)))) : empty("No photos yet. Add a library with the Photos category in Settings, then scan."));
     }
@@ -988,7 +988,7 @@ const views = {
   async games() {
     const cat = sessionStorage.getItem("hmp_cat_games") || "";
     const list = await api("/api/games" + (cat ? "?cat=" + cat : ""));
-    return h("div", null, h("h1", null, "Library"), libraryTabs("games"), catChips("games", cat, (v) => { try { sessionStorage.setItem("hmp_cat_games", v || ""); } catch { /* ignore */ } route(); }), list.length ? h("div", { class: "grid" }, list.map((g) =>
+    return h("div", null, h("h1", null, "Photos, comics and games"), libraryTabs("games"), catChips("games", cat, (v) => { try { sessionStorage.setItem("hmp_cat_games", v || ""); } catch { /* ignore */ } route(); }), list.length ? h("div", { class: "grid" }, list.map((g) =>
       h("a", { class: "card", href: "#/game/" + g.id },
         h("div", { class: "poster" }, h("span", { class: "ph" }, g.title)),
         h("div", { class: "ct" }, g.title), h("div", { class: "cs" }, g.system + (g.hasState ? " · saved" : ""))))) : empty("No games yet. Add a library with the Games category (ROM files you own) in Settings, then scan. See the README for installing the emulator."));
@@ -1019,7 +1019,7 @@ const views = {
   async comics() {
     const cat = sessionStorage.getItem("hmp_cat_comics") || "";
     const list = await api("/api/comics" + (cat ? "?cat=" + cat : ""));
-    return h("div", null, h("h1", null, "Library"), libraryTabs("comics"), catChips("comics", cat, (v) => { try { sessionStorage.setItem("hmp_cat_comics", v || ""); } catch { /* ignore */ } route(); }), list.length ? h("div", { class: "grid" }, list.map((c) =>
+    return h("div", null, h("h1", null, "Photos, comics and games"), libraryTabs("comics"), catChips("comics", cat, (v) => { try { sessionStorage.setItem("hmp_cat_comics", v || ""); } catch { /* ignore */ } route(); }), list.length ? h("div", { class: "grid" }, list.map((c) =>
       h("a", { class: "card", href: "#/comic/" + c.id },
         h("div", { class: "poster", style: c.cover ? { backgroundImage: `url(${c.cover})` } : {} }, c.cover ? null : h("span", { class: "ph" }, c.title), c.page > 0 ? h("div", { class: "bar" }, h("i", { style: { width: Math.min(100, ((c.page + 1) / c.pages) * 100) + "%" } })) : null),
         h("div", { class: "ct" }, c.title), h("div", { class: "cs" }, `${c.pages} pages`)))) : empty("No comics yet. Add a library with the Comics category (.cbz files) in Settings, then scan."));

@@ -50,14 +50,14 @@ fun PodcastsTab(onOpen: (Int) -> Unit) {
                 BasicTextField(q, { q = it }, Modifier.fillMaxWidth().background(Color(0xFF222222)).padding(14.dp),
                     textStyle = TextStyle(color = Color.White, fontSize = 20.sp), cursorBrush = SolidColor(Color.White), singleLine = true,
                     decorationBox = { inner -> if (q.isEmpty()) Text("Search LibriVox audiobooks (public domain)…", color = DIM, fontSize = 20.sp); inner() })
-                if (msg.isNotEmpty()) Text(msg, color = DIM, modifier = Modifier.padding(top = 8.dp))
+                if (msg.isNotEmpty()) Text(msg, color = TvMuted, modifier = Modifier.padding(top = 8.dp))
             }
             items(found, key = { "f" + it.rss }) { b ->
                 Button(onClick = { scope.launch { msg = "Adding…"; msg = runCatching { onOpen(Api.subscribe(b.rss)); "" }.getOrElse { "Could not add: ${it.message}" } } }, modifier = Modifier.fillMaxWidth()) {
                     Text("+ ${b.title}${if (b.author.isNotEmpty()) " · " + b.author else ""}  (${b.time})", fontSize = 16.sp, modifier = Modifier.fillMaxWidth())
                 }
             }
-            if (list.isEmpty()) item { Text("No podcasts yet. Search LibriVox above, or add a feed in the web app.", color = DIM) }
+            if (list.isEmpty()) item { Text("No podcasts yet. Search LibriVox above, or add a feed in the web app.", color = TvMuted) }
             items(list, key = { "p" + it.id }) { p -> Button(onClick = { onOpen(p.id) }, modifier = Modifier.fillMaxWidth()) { Text(p.title, fontSize = 18.sp, modifier = Modifier.fillMaxWidth()) } }
         }
     }
@@ -144,7 +144,7 @@ internal fun PodcastScreen(id: Int, initialEpisode: Int?, owner: Api.PlaybackOwn
                 }
             }
             Row(Modifier.fillMaxWidth().background(Color(0xFF181818)).padding(horizontal = 48.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(cur?.title ?: "Pick an episode", Modifier.weight(1f), maxLines = 1, fontSize = 16.sp)
+                Text(cur?.title ?: "Pick an episode", Modifier.weight(1f), color = Color.White, maxLines = 1, fontSize = 16.sp)
                 Button(onClick = { player.seekTo((player.currentPosition - 30_000).coerceAtLeast(0)) }) { Text("−30 s") }
                 Button(onClick = { if (player.isPlaying) player.pause() else player.play() }) { Text(if (playing) "Pause" else "Play") }
                 Button(onClick = { player.seekTo(player.currentPosition + 30_000) }) { Text("+30 s") }
