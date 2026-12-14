@@ -4,7 +4,7 @@ Prepared December 13, 2026. Baseline `22ad971` on `IQx/nerdflix-rust-server`. Th
 
 ## Start Sol with this prompt
 
-> Work in C:\Users\Ivan\.codex\worktrees\59a4\nerdflix on IQx/nerdflix-rust-server. Read docs/rust-port/SOL-COMBINED-CLIENTS.md and execute all phases in order, starting at the first unfinished step. Implement the code, preserve TV features and existing edits, use the bounded checks below, and commit each working phase locally. Continue independent work when a toolchain is unavailable. Record any unverified platform explicitly. Leave production, real media, saved sessions, existing previews and release defaults untouched. No publishing or deployment.
+> Work in the repository root on IQx/nerdflix-rust-server. Read docs/rust-port/SOL-COMBINED-CLIENTS.md and execute all phases in order, starting at the first unfinished step. Implement the code, preserve TV features and existing edits, use the bounded checks below, and commit each working phase locally. Continue independent work when a toolchain is unavailable. Record any unverified platform explicitly. Leave production, real media, saved sessions, existing previews and release defaults untouched. No publishing or deployment.
 
 ## Preflight and resume
 

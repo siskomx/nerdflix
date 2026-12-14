@@ -1,23 +1,23 @@
 # Sol handoff · Home Media Player parity on the shared Nerdflix Rust core
 
-December 13, 2026. This is the active implementation queue. It supersedes older work orders and their testing instructions. The TV reference has already been exercised by Ivan. Spend the work on code.
+December 13, 2026. This is the active implementation queue. It supersedes older work orders and their testing instructions. The TV reference has already been exercised by the maintainer. Spend the work on code.
 
 ## Paste into Sol
 
-> Work in C:\Users\Ivan\.codex\worktrees\59a4\nerdflix on IQx/nerdflix-rust-server. Read docs/rust-port/SOL-0101-UNIFIED.md and implement all six slices unattended, starting with the first unfinished item. Use the local Home Media Player commit 40d2594 as read-only feature reference. Implement each shared rule once in Rust and expose it to every relevant client through thin bindings. Preserve Nerdflix identity, TV behavior, existing Rust and hybrid work, other people's edits and production data. Work through the code, commit coherent changes locally and continue independent items when blocked. Follow this document's code-only verification budget. No acceptance cycles, device runs, deployment or publishing. Finish with commits and concrete remaining gaps.
+> Work in the repository root on IQx/nerdflix-rust-server. Read docs/rust-port/SOL-0101-UNIFIED.md and implement all six slices unattended, starting with the first unfinished item. Use the local Home Media Player commit 40d2594 as read-only feature reference. Implement each shared rule once in Rust and expose it to every relevant client through thin bindings. Preserve Nerdflix identity, TV behavior, existing Rust and hybrid work, other people's edits and production data. Work through the code, commit coherent changes locally and continue independent items when blocked. Follow this document's code-only verification budget. No acceptance cycles, device runs, deployment or publishing. Finish with commits and concrete remaining gaps.
 
 ## 0. Locate the two trees once
 
 | Role | Local path | Branch and baseline |
 | --- | --- | --- |
-| Write here | `C:\Users\Ivan\.codex\worktrees\59a4\nerdflix` | `IQx/nerdflix-rust-server` after `2822e3f917f365f3da76f022f457154c0be1dde1`, plus this plan |
-| Read only | `C:\Users\Ivan\Documents\GitHub\homemediaplayer` | `direct-access` at `40d2594f426d3a2d47828f12e16deec679d2a8a6` |
-| Leave alone | `C:\Users\Ivan\Documents\GitHub\nerdflix` | Older main checkout |
+| Write here | `.` | `IQx/nerdflix-rust-server` after `2822e3f917f365f3da76f022f457154c0be1dde1`, plus this plan |
+| Read only | `../homemediaplayer` | `direct-access` at `40d2594f426d3a2d47828f12e16deec679d2a8a6` |
+| Leave alone | `../nerdflix-main` | Older main checkout |
 
 Set the tool working directory to the write tree for every command. Follow AGENTS.md and RTK.md. In PowerShell use the following once. Keep the variables in scope or repeat their assignments in a fresh shell.
 
 ```powershell
-$src = 'C:\Users\Ivan\Documents\GitHub\homemediaplayer'
+$src = '../homemediaplayer'
 $ref = '40d2594f426d3a2d47828f12e16deec679d2a8a6'
 rtk git rev-parse --show-toplevel
 rtk git branch --show-current

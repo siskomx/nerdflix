@@ -4,22 +4,22 @@ Prepared December 12, 2026. This is the implementation queue for the existing Ru
 
 ## Paste this into Sol
 
-> Work in C:\Users\Ivan\.codex\worktrees\59a4\nerdflix on IQx/nerdflix-rust-server. Read docs/rust-port/SOL-HANDOFF.md first and run its preflight. Continue the existing Rust server and shared clients from the files on disk. Preserve every TV feature, the two previews, and all pending edits. Complete the local tasks below in dependency order, testing and recording evidence after each slice. Keep going on independent work if an external check is unavailable. Report real blockers and remaining device checks separately. Do not publish, change the live installation or replace the default release without Ivan's approval.
+> Work in the repository root on IQx/nerdflix-rust-server. Read docs/rust-port/SOL-HANDOFF.md first and run its preflight. Continue the existing Rust server and shared clients from the files on disk. Preserve every TV feature, the two previews, and all pending edits. Complete the local tasks below in dependency order, testing and recording evidence after each slice. Keep going on independent work if an external check is unavailable. Report real blockers and remaining device checks separately. Do not publish, change the live installation or replace the default release without the maintainer's approval.
 
 ## S0 · Locate the implementation before editing
 
 | Location at handoff | Meaning |
 | --- | --- |
-| `C:\Users\Ivan\.codex\worktrees\59a4\nerdflix` | Active working directory. Run commands here unless a step specifies another directory. |
+| `.` | Active working directory. Run commands here unless a step specifies another directory. |
 | `IQx/nerdflix-rust-server` | Active branch. Baseline HEAD `d9f379648ffeb01574dcfc2296bcc0d233105beb` includes the server. The follow-up client work was still on disk. |
-| `C:\Users\Ivan\Documents\GitHub\nerdflix` | Main checkout at `3b6fd63`. Its original planning files predate the implementation. |
+| `../nerdflix-main` | Main checkout at `3b6fd63`. Its original planning files predate the implementation. |
 | `.claude/worktrees/nerdflix-rust-port-ca3367` under main | Separate earlier port. Leave it alone. |
 
-Read applicable AGENTS.md instructions and `C:\Users\Ivan\.codex\RTK.md`. The commands below use PowerShell and RTK. Run this in the actual shell doing the work. If a tool starts each command in a new shell, pass the active worktree as its working directory every time.
+Read applicable AGENTS.md instructions and `~/.codex/RTK.md`. The commands below use PowerShell and RTK. Run this in the actual shell doing the work. If a tool starts each command in a new shell, pass the active worktree as its working directory every time.
 
 ```powershell
 rtk git worktree list
-$repo = 'C:\Users\Ivan\.codex\worktrees\59a4\nerdflix'
+$repo = '.'
 Set-Location -LiteralPath $repo -ErrorAction Stop
 rtk git rev-parse --show-toplevel
 rtk git branch --show-current
@@ -48,7 +48,7 @@ Both use isolated SQLite copies and `nerdflix-media-ro-59a4` mounted read-only a
 1. Read the latest ledger entry. Re-run the last relevant check if resuming. Identify one small behavior, its reference code, callers and tests. Reproduce a gap before rewriting it.
 2. Add or port a failing assertion, implement the smallest compatible change and run focused tests. Run the phase checks before moving on. Preserve work unrelated to the slice. Include new files in any authorized checkpoint. Never tag, push or publish as part of this plan.
 3. Append a short entry to `progress.md` after each slice. Record task ID, date, base SHA plus pending changes, files, commands, results, environment, unresolved issues and the next concrete action. Use PASS, FAIL or BLOCKED. Identify simulations and skipped checks explicitly.
-4. Investigate failures and retry with a narrower fixture. Continue independent tasks when hardware or accounts are unavailable. Do not weaken assertions to make a gate pass. Stop only when no authorized task can advance. Give Ivan a summary of changes, test evidence, artifact paths, open checks and the next safe action.
+4. Investigate failures and retry with a narrower fixture. Continue independent tasks when hardware or accounts are unavailable. Do not weaken assertions to make a gate pass. Stop only when no authorized task can advance. Give the maintainer a summary of changes, test evidence, artifact paths, open checks and the next safe action.
 
 ## S1 · Re-establish the baseline and close server gaps
 

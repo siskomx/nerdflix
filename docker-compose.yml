@@ -2,8 +2,12 @@ services:
   server:
     # Published image (see docs/release.md) or build from this checkout; the web client is baked in, ./web below overrides it for development.
     image: ${HMP_IMAGE:-nerdflix-server}
-    build: { context: ., dockerfile: server/Dockerfile }
+    build: { context: ., dockerfile: server-rust/Dockerfile }
     environment:
+      NERDFLIX_WEB_ADAPTERS: ${NERDFLIX_WEB_ADAPTERS:-0}
+      NERDFLIX_WIREPROXY: ${NERDFLIX_WIREPROXY:-}
+      NERDFLIX_PANGOLIN_CONNECTOR: ${NERDFLIX_PANGOLIN_CONNECTOR:-external}
+      NERDFLIX_NEWT: /usr/local/bin/newt
       TMDB_API_KEY: ${TMDB_API_KEY:-}
       BACKUP_COPY_DIR: ${BACKUP_COPY_DIR:-}
       BACKUP_PUT_URL: ${BACKUP_PUT_URL:-}

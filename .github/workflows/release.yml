@@ -16,6 +16,14 @@ jobs:
         with: { node-version: 22, cache: npm, cache-dependency-path: server/package-lock.json }
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - run: npm ci
+      - name: Check source privacy and release version
+        working-directory: .
+        run: |
+          node scripts/privacy.mjs --tree HEAD
+          node scripts/privacy.test.mjs
+          test "$GITHUB_REF_NAME" = "v$(node -p "require('./desktop/package.json').version")"
+      - run: rustup update stable && rustup default stable
+      - run: cargo test --locked --manifest-path ../server-rust/Cargo.toml
       - run: npx tsc --noEmit
       - run: npm test
   image:
@@ -37,7 +45,7 @@ jobs:
       - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
-          file: server/Dockerfile
+          file: server-rust/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}

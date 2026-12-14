@@ -1,12 +1,22 @@
 # Nerdflix
 
-Self-hosted music + video server with a web/desktop client. Original code; design notes in [docs/spec.md](docs/spec.md), task list in [docs/tasks.md](docs/tasks.md).
+Nerdflix is a self-hosted media library for the web, Windows, Android phones and Android TV. Browse movies, shows, music, photos, books and Live TV from one server, or combine libraries from several paired servers.
+
+**[v0.2.0](https://github.com/siskomx/nerdflix/releases/tag/v0.2.0) makes Rust the default server** for Docker Compose and the published AMD64 and ARM64 images. The Windows download uses Electron. The separate Tauri desktop and Android host builds remain previews.
+
+## Choose a setup
+
+- **One server** — run Docker below or [run Rust directly](server-rust/README.md). FFmpeg handles playback conversion.
+- **Multiple servers** — pair each server separately, then choose the libraries you want to browse together. Each server keeps its own credentials and media.
+- **Local playback** — open the device library on a supported client for files on the device. See [shared clients](docs/shared-clients.md) and [hybrid hosting](docs/hybrid-server.md) for platform coverage.
 
 ## Run (Docker)
 
 For `nerdflix.local` and automatic discovery on TV, phone and desktop, see [LAN discovery with mDNS](docs/mdns.md).
 
-The [Rust server](server-rust/README.md) can run natively or through a Compose override for compatibility testing alongside the main release.
+For an existing installation, back up the data volume and database before upgrading. Stop the old server before opening its database with another build. Keep media read-only unless you intend to enable writes.
+
+To use the published image, set `HMP_IMAGE=ghcr.io/siskomx/nerdflix-server:0.2.0` in `.env`, run `docker compose pull server`, then `docker compose up -d --no-build`. The checkout mounts its own web assets, so use the matching tag. To build from source instead, run the following commands.
 
 ```bash
 cp .env.example .env     # edit MEDIA_DIR at least
@@ -16,7 +26,7 @@ docker compose logs server   # first run prints the admin token once
 
 Open http://127.0.0.1:8080 and paste the admin token. Other devices pair with a 6-digit code (Settings > Devices on the admin browser approves it).
 
-Run without Docker (Node 22 + ffmpeg on PATH):
+For the native server, see the [Rust quick start](server-rust/README.md). The TypeScript reference remains available for compatibility tests with Node 22 and FFmpeg.
 
 ```bash
 cd server && npm ci
@@ -26,15 +36,19 @@ npm test
 
 ### Windows without Docker
 
-Install Node 22 or newer and ffmpeg (`winget install OpenJS.NodeJS.LTS Gyan.FFmpeg`), then in PowerShell:
+Install stable Rust with the MSVC build tools and FFmpeg. From the repository root, set your media directory and start the server in PowerShell.
 
 ```powershell
-cd server; npm ci
-$env:MEDIA_ROOT="D:\Media"; $env:DATA_DIR="$PWD\data"; $env:WEB_DIR="..\web"
-npx tsx src/index.ts
+$env:MEDIA_ROOT="D:\Media"
+$env:DATA_DIR="$PWD\data"
+$env:DB_PATH="$env:DATA_DIR\library.db"
+$env:WEB_DIR="$PWD\web"
+$env:BIND="127.0.0.1"
+New-Item -ItemType Directory -Force $env:DATA_DIR | Out-Null
+cargo run --release --locked --manifest-path server-rust/Cargo.toml
 ```
 
-Run natively, the server listens on every network interface (other devices on the LAN can reach it; the admin token still guards every API route). Not available on Windows: remote shares (rclone mounts need Linux FUSE) and CD ripping (needs `cdparanoia`). For Tailscale, install the normal Windows Tailscale client.
+This example listens on loopback. Set `BIND` to a trusted LAN interface to allow other devices to connect. Remote mounts require Linux FUSE and CD ripping requires `cdparanoia`. For Tailscale, install the Windows Tailscale client.
 
 ## Settings (`.env` / environment)
 
@@ -94,9 +108,11 @@ Admin > Settings > Live sources. Live channels appear on the TV page next to cha
 
 Streams are transcoded to HLS by the server; provider URLs and credentials are never sent to clients. Private addresses are refused unless they are the source's own host. Kids profiles never see Live TV. Untested on real HDHomeRun/IPTV hardware.
 
-## Known gaps
+## Development and releases
 
-Android TV client, backup of channels/live sources/extra profiles. See [docs/tasks.md](docs/tasks.md).
+Enable [local privacy checks](docs/privacy.md) after cloning with `git config --local core.hooksPath .githooks`. Node 22 and Git are sufficient. The hooks check staged content, commit messages and outgoing history. CI checks the source again before publishing.
+
+See [release instructions](docs/release.md), [server migration and rollback](docs/rust-port/release.md) and [design notes](docs/spec.md).
 
 Direct access can be swapped for a Pangolin tunnel, see [docs/pangolin.md](docs/pangolin.md).
 

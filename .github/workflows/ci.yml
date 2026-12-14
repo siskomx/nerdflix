@@ -10,6 +10,23 @@ on:
         default: false
 permissions: { contents: read }
 jobs:
+  privacy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: node scripts/privacy.test.mjs
+      - name: Check the snapshot and incoming commits
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          TIP: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          node scripts/privacy.mjs --tree HEAD
+          if [[ "$BASE" =~ ^[0-9a-f]{40}$ && "$BASE" != 0000000000000000000000000000000000000000 ]]; then
+            node scripts/privacy.mjs --range "$BASE" "$TIP"
+          fi
   server:
     runs-on: ubuntu-latest
     defaults: { run: { working-directory: server } }

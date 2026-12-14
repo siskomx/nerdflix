@@ -4,7 +4,7 @@ December 13, 2026 · Proposed next project after the Rust port and mDNS checkpoi
 
 ## Start here, Sol
 
-> Open C:\Users\Ivan\.codex\worktrees\59a4\nerdflix on IQx/nerdflix-rust-server. Read docs/hybrid-server.md. Run H0 before editing. Implement H1–H8 in dependency order, beginning with a working local server on Android TV. Preserve all existing client features, the standalone server, previews and production data. Use shared Rust and Android code. Follow the bounded checks below. After H8, report once and stop. Continue independent local work when a device or provider is unavailable. Report unverified features explicitly. Keep the feature opt-in. Do not publish, deploy, change the default release, expose the user's library on the LAN, or install an APK on a personal device without permission.
+> Open the repository root on IQx/nerdflix-rust-server. Read docs/hybrid-server.md. Run H0 before editing. Implement H1–H8 in dependency order, beginning with a working local server on Android TV. Preserve all existing client features, the standalone server, previews and production data. Use shared Rust and Android code. Follow the bounded checks below. After H8, report once and stop. Continue independent local work when a device or provider is unavailable. Report unverified features explicitly. Keep the feature opt-in. Do not publish, deploy, change the default release, expose the user's library on the LAN, or install an APK on a personal device without permission.
 
 ### Acceptance budget for the entire handoff
 
@@ -17,13 +17,13 @@ December 13, 2026 · Proposed next project after the Rust port and mDNS checkpoi
 ### H0 · Verify the checkout and baseline
 
 - Active branch at planning time is `IQx/nerdflix-rust-server`. Commit `125ff47` saved the Rust implementation. Commit `ad5fed6` added mDNS. Newer commits and user edits take precedence. The main checkout under Documents and the earlier Claude port are separate.
-- Read applicable repository instructions, `C:\Users\Ivan\.codex\RTK.md`, [shared clients](shared-clients.md), [mDNS](mdns.md), [server setup](../server-rust/README.md), [verification ledger](rust-port/progress.md) and [coverage map](rust-port/coverage.md). The earlier [Sol handoff](rust-port/SOL-HANDOFF.md) describes a previous project. Its file hashes predate subsequent work.
+- Read applicable repository instructions, `~/.codex/RTK.md`, [shared clients](shared-clients.md), [mDNS](mdns.md), [server setup](../server-rust/README.md), [verification ledger](rust-port/progress.md) and [coverage map](rust-port/coverage.md). The earlier [Sol handoff](rust-port/SOL-HANDOFF.md) describes a previous project. Its file hashes predate subsequent work.
 - Keep the original NAS and all existing preview containers, data volumes and read-only media mounts untouched. Ports 8090, 8091 and 8092 are reserved for those previews. Use generated test libraries, disposable databases, random loopback ports and isolated Android application IDs. Never clone private credentials or log tokens, document URIs or signed URLs.
 - Run the following from PowerShell. If the directory has moved, use the worktree list. Set the working directory explicitly for each shell. Investigate a failed ancestry check before editing. Do not reset, clean or overwrite another checkout.
 
 ```powershell
 rtk git worktree list
-Set-Location -LiteralPath 'C:\Users\Ivan\.codex\worktrees\59a4\nerdflix' -ErrorAction Stop
+Set-Location -LiteralPath (git rev-parse --show-toplevel) -ErrorAction Stop
 rtk git status -sb
 rtk git log -3 --oneline
 rtk git merge-base --is-ancestor ad5fed6 HEAD

@@ -734,6 +734,11 @@ export async function webCheck(base, admin, podcastAudio) {
   const errors = [];
   page.setDefaultTimeout(12000);
   page.on("pageerror", (error) => errors.push(error.message));
+  page.on("requestfailed", request => {
+    if (request.resourceType() === "script" && request.url().startsWith(base + "/")) {
+      errors.push(new URL(request.url()).pathname + " " + request.failure()?.errorText);
+    }
+  });
   await page.route("**/*", (route) =>
     route
       .request()
@@ -745,6 +750,7 @@ export async function webCheck(base, admin, podcastAudio) {
   try {
     await page.goto(base + "/#/movies");
     const login = page.getByPlaceholder("Admin token");
+    await login.waitFor({ state: "visible", timeout: 30000 });
     await login.fill(admin);
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
     await login.waitFor({ state: "hidden" });

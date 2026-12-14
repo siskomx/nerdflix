@@ -28,8 +28,8 @@ android {
         applicationId = "com.nerdflix.tv"
         minSdk = 26
         targetSdk = 36
-        versionCode = 72
-        versionName = "0.72"
+        versionCode = 102
+        versionName = "0.2.0"
     }
     // The isolated host variant uses the common manifest, web and JNI assets.
     buildTypes.create("hostDebug") {
