@@ -1,0 +1,55 @@
+import groovy.io.FileType
+import java.security.DigestInputStream
+import java.security.MessageDigest
+import javax.inject.Inject
+import kotlin.jvm.functions.Function1
+
+abstract class StageHostWeb extends DefaultTask {
+    @InputDirectory
+    @PathSensitive(PathSensitivity.RELATIVE)
+    abstract DirectoryProperty getWebDirectory()
+
+    @OutputDirectory
+    abstract DirectoryProperty getOutputDirectory()
+
+    @Inject
+    abstract FileSystemOperations getFileSystem()
+
+    @TaskAction
+    void stage() {
+        fileSystem.sync {
+            from(webDirectory) { into('host-web') }
+            into(outputDirectory)
+            includeEmptyDirs = false
+        }
+
+        File output = outputDirectory.get().asFile
+        File web = new File(output, 'host-web')
+        Map<String, File> files = new TreeMap<>()
+        web.eachFileRecurse(FileType.FILES) { file ->
+            String path = web.toPath().relativize(file.toPath()).toString().replace(File.separator, '/')
+            files[path] = file
+        }
+        MessageDigest treeDigest = MessageDigest.getInstance('SHA-256')
+        MessageDigest fileDigest = MessageDigest.getInstance('SHA-256')
+        files.each { path, file ->
+            treeDigest.update(path.getBytes('UTF-8'))
+            treeDigest.update((byte) 0)
+            new DigestInputStream(file.newInputStream(), fileDigest).withCloseable { stream ->
+                stream.transferTo(OutputStream.nullOutputStream())
+            }
+            treeDigest.update(fileDigest.digest())
+        }
+        new File(output, 'host-web-version').setText(HexFormat.of().formatHex(treeDigest.digest()), 'UTF-8')
+    }
+}
+
+def androidComponents = extensions.getByName('androidComponents')
+def hostVariants = androidComponents.selector().withBuildType('hostDebug')
+androidComponents.onVariants(hostVariants, { variant ->
+    def stageHostWeb = tasks.register('stageHostWeb', StageHostWeb) {
+        webDirectory.set(layout.projectDirectory.dir('../../web'))
+        outputDirectory.set(layout.buildDirectory.dir('generated/hostWeb'))
+    }
+    variant.sources.assets.addGeneratedSourceDirectory(stageHostWeb, { task -> task.outputDirectory } as Function1)
+} as Action)

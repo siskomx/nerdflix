@@ -6,6 +6,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
+apply(from = "../../android-shared/host-web-assets.gradle")
+
 val deviceWeb = layout.buildDirectory.dir("generated/deviceLibrary")
 val stageDeviceLibrary by tasks.registering(Sync::class) {
     from("../../web") {
@@ -39,7 +41,6 @@ android {
         manifest.srcFile("../../android-shared/src/host/AndroidManifest.xml")
         java.srcDir("../../android-shared/src/host/java")
         jniLibs.srcDir("../../server-android/build/jni")
-        assets.srcDir("../../server-android/build/assets")
     }
 
     // Same signing setup as android-tv: keystore.properties (git-ignored); without it the release build is unsigned.
@@ -54,15 +55,15 @@ android {
 
 androidComponents {
     onVariants(selector().withBuildType("hostDebug")) { variant ->
-        val assets = project.file("../../server-android/build")
+        val serverJni = project.file("../../server-android/build/jni")
         val abis = listOf("arm64-v8a", "x86_64", "armeabi-v7a", "x86")
         val staged = abis.take(2).filter { abi ->
-            assets.resolve("jni/$abi/libnerdflix_server_android.so").isFile
+            serverJni.resolve("$abi/libnerdflix_server_android.so").isFile
         }
         variant.packaging.jniLibs.excludes.addAll((abis - staged.toSet()).map { abi -> "**/$abi/*.so" })
         tasks.matching { it.name == "mergeHostDebugJniLibFolders" }.configureEach {
             doFirst {
-                check(staged.isNotEmpty() && assets.resolve("assets/host-web-version").isFile) {
+                check(staged.isNotEmpty()) {
                     "Run server-android/prepare.ps1 before assembling the host APK."
                 }
             }
