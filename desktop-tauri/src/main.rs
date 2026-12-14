@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod browser;
 mod combined;
+mod device;
 mod disc;
 mod helper_tools;
 mod legacy;
@@ -356,7 +358,9 @@ async fn show_connected(
 fn build_player(app: &AppHandle, label: &str, title: &str, server: &str, data: PathBuf, visible: bool) -> tauri::Result<WebviewWindow> {
     let url = Url::parse(server).expect("validated origin");
     let origin = url.origin();
+    let launcher = app.clone();
     let player = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
+        .initialization_script(browser::PLAYER_LAUNCHERS)
         .visible(visible)
         .title(title)
         .data_directory(data)
@@ -364,6 +368,21 @@ fn build_player(app: &AppHandle, label: &str, title: &str, server: &str, data: P
         .on_navigation(move |url| {
             if url.origin() == origin {
                 return true;
+            }
+            if url.host_str() == Some("open") {
+                match url.scheme() {
+                    "nerdflix-device" => {
+                        show_local(&launcher, "device-library", "On this device");
+                        return false;
+                    }
+                    "nerdflix-browser" => {
+                        if let Some((_, address)) = url.query_pairs().find(|(name, _)| name == "url") {
+                            browser::open(&launcher, &address);
+                        }
+                        return false;
+                    }
+                    _ => {}
+                }
             }
             external(url);
             false
@@ -453,6 +472,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(upload::Active::default())
+        .manage(device::LocalDevice::default())
         .manage(helper_tools::Installer::default())
         .manage(sharing::State::default())
         .invoke_handler(tauri::generate_handler![
@@ -461,6 +481,7 @@ fn main() {
             remembered_servers,
             combined::combined_library,
             combined::combined_batch,
+            device::device_library,
             manage_saved_library,
             local_library,
             legacy::import_electron_server,
@@ -513,6 +534,8 @@ fn main() {
                 None::<&str>,
             )?;
             let disc = MenuItem::with_id(app, "disc", "Play a disc…", true, None::<&str>)?;
+            let local_device = MenuItem::with_id(app, "device-library", "On this device", true, None::<&str>)?;
+            let browser = MenuItem::with_id(app, "browser", "Browser", true, None::<&str>)?;
             let updates = MenuItem::with_id(
                 app,
                 "updates",
@@ -522,7 +545,7 @@ fn main() {
             )?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             let menu =
-                Menu::with_items(app, &[&show, &setup, &add, &share, &disc, &updates, &quit])?;
+                Menu::with_items(app, &[&show, &setup, &add, &share, &disc, &local_device, &browser, &updates, &quit])?;
             #[cfg(all(windows, feature = "hybrid-host"))]
             if local_host::enabled(app) {
                 app.manage(local_host::LocalHost::default());
@@ -550,6 +573,8 @@ fn main() {
                     "upload" => show_local(app, "upload", "Add to library"),
                     "sharing" => show_local(app, "sharing", "Share a tuner or folder"),
                     "disc" => disc::choose(app),
+                    "device-library" => show_local(app, "device-library", "On this device"),
+                    "browser" => browser::open(app, "https://duckduckgo.com/"),
                     "updates" => updates::check(app),
                     #[cfg(all(windows, feature = "hybrid-host"))]
                     "host-start" => local_host::choose(app),

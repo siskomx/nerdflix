@@ -122,7 +122,8 @@ export function deviceLibrary(root, call = bridgeForPage()) {
       }
       const request = { version: 1, generation: mark, op: "device_catalog", files: cache,
         kind: type.value || null, query: filter.value };
-      const response = await browserBatch(request).catch(() => call("batch", { request }));
+      const response = window.__TAURI__ ? await call("batch", { request }) :
+        await browserBatch(request).catch(() => call("batch", { request }));
       if (mark !== generation) return;
       if (response.version !== 1 || response.generation !== mark || !Array.isArray(response.result)) {
         throw Error("Device library rules are unavailable");

@@ -11,6 +11,11 @@ use reqwest::Client;
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = env::args().skip(1).collect::<Vec<_>>();
+    if let [flag, data] = args.as_slice()
+        && flag == "--device-library"
+    {
+        return nerdflix_agent::device::stdio(std::path::PathBuf::from(data.as_str())).await;
+    }
     if args.is_empty() || args[0] == "--help" {
         println!(
             "nerdflix-agent share CONFIG | libraries SERVER | upload SERVER LIBRARY FILE... | scan SERVER"

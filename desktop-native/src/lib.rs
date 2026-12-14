@@ -5,6 +5,7 @@ pub use helpers::{
     helper_status, install_helper, optical,
 };
 
+pub mod device;
 pub mod sharing;
 pub mod transfer;
 pub mod tuner;

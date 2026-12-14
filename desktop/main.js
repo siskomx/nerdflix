@@ -1,6 +1,8 @@
 // Thin desktop shell: a window around the server's web UI, with a tray icon and OS media keys.
 // Media keys need no code here: Chromium routes them to the page's Media Session handlers (web/player.js).
 const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, shell, dialog, safeStorage, powerSaveBlocker } = require("electron");
+const device = require("./device");
+device.register(() => win);
 const { readFileSync, writeFileSync, mkdtempSync, rmSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join, basename } = require("node:path");
@@ -71,6 +73,8 @@ function createTray() {
   tray.setToolTip("Nerdflix");
   const show = () => { win.show(); win.focus(); };
   tray.setContextMenu(Menu.buildFromTemplate([
+    { label: "On this device", click: device.openDevice },
+    { label: "Browser", click: () => device.openBrowser().catch(error => dialog.showErrorBox("Browser", error.message)) },
     { label: "Show", click: show },
     { label: "Play a disc…", click: playDiscMenu },
     { label: "Play a DVD / Blu-ray folder or image…", click: playImage },

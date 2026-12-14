@@ -2642,18 +2642,23 @@ name = "nerdflix-agent"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum",
  "futures-util",
  "httpdate",
  "if-addrs 0.14.0",
  "nerdflix-client",
+ "nerdflix-library-core",
  "percent-encoding",
  "regex",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
+ "subtle",
  "tempfile",
  "tokio",
  "tokio-util",
+ "uuid",
 ]
 
 [[package]]

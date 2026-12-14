@@ -9,8 +9,8 @@
   "app": {
     "withGlobalTauri": true,
     "security": {
-      "capabilities": ["setup", "upload", "sharing"],
-      "csp": "default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; connect-src ipc: http://ipc.localhost; form-action 'none'; frame-ancestors 'none'"
+      "capabilities": ["setup", "upload", "sharing", "device-library"],
+      "csp": "default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; connect-src ipc: http://ipc.localhost; media-src http://127.0.0.1:*; img-src http://127.0.0.1:*; form-action 'none'; frame-ancestors 'none'"
     },
     "windows": [
       {

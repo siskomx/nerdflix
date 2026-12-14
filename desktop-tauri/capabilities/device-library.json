@@ -1,0 +1,7 @@
+{
+  "identifier": "device-library",
+  "description": "Only the bundled device library can use its native folder chooser or opaque file handles.",
+  "webviews": ["device-library"],
+  "local": true,
+  "permissions": ["allow-device-library"]
+}
