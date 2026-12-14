@@ -5,6 +5,7 @@ const toggle = document.querySelector("#all-libraries");
 const root = document.querySelector("#combined");
 const settings = document.querySelector("#connection-settings");
 let view;
+let opening = false;
 async function available() {
   const libs = await invoke("remembered_servers");
   if (await invoke("local_library", { action: "status" })) {
@@ -16,6 +17,7 @@ async function update() {
   if (root.hidden) toggle.hidden = !(await available()).length;
 }
 update().catch(() => {});
+window.addEventListener("nerdflix-libraries-changed", () => { void update().catch(() => {}); });
 window.addEventListener("focus", () => {
   if (root.hidden) update().catch(() => {});
   else view?.refreshReturned();
@@ -27,9 +29,18 @@ toggle.onclick = async () => {
     root.hidden = true;
     settings.hidden = false;
     toggle.textContent = "All libraries";
+    void update().catch(() => {});
     return;
   }
-  const libraries = await available();
+  if (opening) return;
+  opening = true;
+  let libraries;
+  try {
+    libraries = await available();
+  } finally {
+    opening = false;
+  }
+  if (!libraries.length) return;
   const sources = [];
   const controls = document.createElement("div");
   controls.className = "nf-controls";
@@ -60,11 +71,11 @@ toggle.onclick = async () => {
   }
   const tip = document.createElement("p");
   tip.className = "nf-tip";
-  tip.textContent = "Select signed-in libraries to combine. Start This device first to include local media.";
+  tip.textContent = "Select the signed-in libraries you want to browse together.";
   controls.prepend(tip);
   root.hidden = false;
   settings.hidden = true;
-  toggle.textContent = "Back to connections";
+  toggle.textContent = "Back to Settings";
   view = combinedView(root, sources, controls, {
     engine: "native-rust",
     batch: request => invoke("combined_batch", { input: JSON.stringify(request) }).then(JSON.parse),

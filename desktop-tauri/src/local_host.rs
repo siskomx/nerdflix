@@ -1,13 +1,175 @@
-use std::path::{Path, PathBuf};
+use std::{net::Ipv4Addr, path::{Path, PathBuf}, time::Duration};
 
+use reqwest::{Method, RequestBuilder};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::{LocalTuner, LocalWebDav};
 
 #[derive(Default)]
-pub struct LocalHost(tokio::sync::Mutex<Option<nerdflix_server::ServerHandle>>);
+pub struct LocalHost(tokio::sync::Mutex<State>);
+
+#[derive(Default)]
+struct State {
+    mode: HostMode,
+    host: Option<nerdflix_server::ServerHandle>,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostMode {
+    #[default]
+    Client,
+    Server,
+    Mesh,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SettingsAction {
+    Status,
+    Mode { mode: HostMode },
+    EnableLan { address: Ipv4Addr, port: u16 },
+    DisableLan,
+    Approve { code: String },
+    Devices,
+    Revoke { id: i64 },
+}
+
+#[derive(Serialize)]
+pub struct Settings {
+    mode: HostMode,
+    running: bool,
+    lan: Option<nerdflix_server::LanStatus>,
+    devices: Option<Vec<Device>>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Device {
+    id: i64,
+    name: String,
+}
+
+impl LocalHost {
+    pub fn load(app: &AppHandle) -> Self {
+        let mode = data_directory(app).ok().and_then(|dir| {
+            tauri::async_runtime::block_on(crate::sharing_resume::load(&dir.join("mode.bin")))
+                .unwrap_or_default()
+        }).unwrap_or_default();
+        Self(tokio::sync::Mutex::new(State { mode, host: None }))
+    }
+
+    pub async fn mode(&self) -> HostMode {
+        self.0.lock().await.mode
+    }
+}
+
+pub async fn settings(app: &AppHandle, action: SettingsAction) -> Result<Settings, String> {
+    let state = app.state::<LocalHost>();
+    let mut state = state.0.lock().await;
+    let mut devices = None;
+    match action {
+        SettingsAction::Status => {}
+        SettingsAction::Mode { mode } => {
+            let data = data_directory(app)?;
+            tokio::fs::create_dir_all(&data).await.map_err(|_| "Could not create the private host directory.")?;
+            crate::sharing_resume::save(&data.join("mode.bin"), &mode).await?;
+            state.mode = mode;
+            if mode == HostMode::Client {
+                stop_host(app, &mut state).await?;
+            } else if mode == HostMode::Server {
+                let connection = app.state::<crate::Connection>();
+                let player = connection.active_remote.lock().unwrap().take();
+                if let Some(player) = player.and_then(|label| app.get_webview_window(&label)) {
+                    let _ = player.hide();
+                }
+            }
+        }
+        action => {
+            let host = state.host.as_mut().filter(|host| host.status().running)
+                .ok_or("Start the local host first.")?;
+            match action {
+                SettingsAction::EnableLan { address, port } => {
+                    host.enable_lan(address, port, "nerdflix-windows").await
+                        .map_err(|_| "Could not listen on that private IPv4 interface and port.")?;
+                }
+                SettingsAction::DisableLan => disable_lan(host).await?,
+                SettingsAction::Approve { code } => {
+                    if host.status().lan.is_none() {
+                        return Err("Enable LAN sharing first.".into());
+                    }
+                    if code.len() != 6 || !code.bytes().all(|byte| byte.is_ascii_digit()) {
+                        return Err("Enter the six-digit code shown on the device.".into());
+                    }
+                    let admin = LocalAdmin::new(app, host).await?;
+                    admin.request(Method::POST, "pair/approve").json(&json!({"code": code, "profileId": 1}))
+                        .send().await.map_err(|_| "Could not reach the local host.")?
+                        .error_for_status().map_err(|_| "The pairing code expired or is unavailable.")?;
+                }
+                SettingsAction::Devices => devices = Some(LocalAdmin::new(app, host).await?.devices().await?),
+                SettingsAction::Revoke { id } => {
+                    let admin = LocalAdmin::new(app, host).await?;
+                    if !admin.devices().await?.iter().any(|device| device.id == id) {
+                        return Err("Choose a paired device.".into());
+                    }
+                    // End current LAN streams before removing the device's access.
+                    disable_lan(host).await?;
+                    admin.request(Method::DELETE, &format!("devices/{id}"))
+                        .send().await.map_err(|_| "Could not reach the local host.")?
+                        .error_for_status().map_err(|_| "Could not revoke the paired device.")?;
+                    devices = Some(admin.devices().await?);
+                }
+                SettingsAction::Mode { .. } | SettingsAction::Status => unreachable!(),
+            }
+        }
+    }
+    let current = state.host.as_ref().map(|host| host.status());
+    Ok(Settings {
+        mode: state.mode,
+        running: current.as_ref().is_some_and(|status| status.running),
+        lan: current.and_then(|status| status.lan),
+        devices,
+    })
+}
+
+async fn disable_lan(host: &mut nerdflix_server::ServerHandle) -> Result<(), String> {
+    host.disable_lan().await.map_err(|_| "Could not stop LAN sharing cleanly.".into())
+}
+
+struct LocalAdmin {
+    origin: String,
+    client: reqwest::Client,
+    credentials: Credentials,
+}
+
+impl LocalAdmin {
+    async fn new(app: &AppHandle, host: &nerdflix_server::ServerHandle) -> Result<Self, String> {
+        Ok(Self {
+            origin: format!("http://{}", host.status().address),
+            client: reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(5)).build().map_err(|_| "Could not prepare the local host request.")?,
+            credentials: credentials(&data_directory(app)?).await?,
+        })
+    }
+
+    fn request(&self, method: Method, route: &str) -> RequestBuilder {
+        self.client.request(method, format!("{}/api/{route}", self.origin)).bearer_auth(&self.credentials.admin)
+    }
+
+    async fn devices(&self) -> Result<Vec<Device>, String> {
+        let error = "Could not load paired devices.";
+        let local: Value = self.client.get(format!("{}/api/me", self.origin)).bearer_auth(&self.credentials.device)
+            .send().await.map_err(|_| error)?.error_for_status().map_err(|_| error)?
+            .json().await.map_err(|_| error)?;
+        let local = local["id"].as_i64().ok_or(error)?;
+        let mut devices: Vec<Device> = self.request(Method::GET, "devices").send().await.map_err(|_| error)?
+            .error_for_status().map_err(|_| error)?.json().await.map_err(|_| error)?;
+        devices.retain(|device| device.id != local);
+        Ok(devices)
+    }
+}
 
 #[derive(Deserialize, Serialize)]
 struct Credentials {
@@ -106,23 +268,14 @@ pub fn enabled(app: &tauri::App) -> bool {
         && std::env::var_os("NERDFLIX_HYBRID_WEB").is_some()
 }
 
-pub fn show(app: &AppHandle) {
-    if app.get_webview_window("local-player").is_some() {
-        crate::activate(app, "local-player");
-    } else {
-        let handle = app.clone();
-        tauri::async_runtime::spawn(async move {
-            match open_host(&handle, None, None).await {
-                Ok(true) => {}
-                Ok(false) => choose(&handle),
-                Err(message) => show_error(&handle, message),
-            }
-        });
+pub async fn show(app: &AppHandle) -> Result<(), String> {
+    if !open_host(app, None, None).await? {
+        choose(app).await?;
     }
+    Ok(())
 }
 
-pub fn choose(app: &AppHandle) {
-    let handle = app.clone();
+async fn choose(app: &AppHandle) -> Result<(), String> {
     let mut picker = app
         .dialog()
         .file()
@@ -130,16 +283,14 @@ pub fn choose(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("setup") {
         picker = picker.set_parent(&window);
     }
+    let (send, receive) = tokio::sync::oneshot::channel();
     picker.pick_folder(move |chosen| {
-        let Some(folder) = chosen.and_then(|selection| selection.into_path().ok()) else {
-            return;
-        };
-        tauri::async_runtime::spawn(async move {
-            if let Err(message) = open_host(&handle, Some(folder), None).await {
-                show_error(&handle, message);
-            }
-        });
+        let _ = send.send(chosen.and_then(|selection| selection.into_path().ok()));
     });
+    if let Some(folder) = receive.await.unwrap_or_default() {
+        open_host(app, Some(folder), None).await?;
+    }
+    Ok(())
 }
 
 pub fn choose_recordings(app: &AppHandle) {
@@ -162,8 +313,11 @@ pub fn choose_recordings(app: &AppHandle) {
 
 async fn save_recording_folder(app: &AppHandle, folder: PathBuf) -> Result<(), String> {
     let state = app.state::<LocalHost>();
-    let running = state.0.lock().await;
-    if running.as_ref().is_some_and(|host| host.status().running) {
+    let state = state.0.lock().await;
+    if state.mode == HostMode::Client {
+        return Err("Select a hosting mode in Settings first.".into());
+    }
+    if state.host.as_ref().is_some_and(|host| host.status().running) {
         return Err("Stop the local host before changing the recording folder.".into());
     }
     let data = data_directory(app)?;
@@ -185,8 +339,8 @@ async fn save_recording_folder(app: &AppHandle, folder: PathBuf) -> Result<(), S
 
 pub async fn add_tuner(app: &AppHandle, tuner: LocalTuner) -> Result<(), String> {
     let state = app.state::<LocalHost>();
-    let running = state.0.lock().await;
-    let status = running.as_ref().map(|host| host.status())
+    let state = state.0.lock().await;
+    let status = state.host.as_ref().map(|host| host.status())
         .filter(|status| status.running && status.capabilities.dvr)
         .ok_or("Choose a recording folder and start the local host first.")?;
     let credentials = credentials(&data_directory(app)?).await?;
@@ -238,7 +392,11 @@ async fn open_host(
     library: Option<LocalWebDav>,
 ) -> Result<bool, String> {
     let state = app.state::<LocalHost>();
-    let mut running = state.0.lock().await;
+    let mut state = state.0.lock().await;
+    if state.mode == HostMode::Client {
+        return Err("Select a hosting mode in Settings first.".into());
+    }
+    let running = &mut state.host;
     let data = data_directory(app)?;
     let path = data.join("sources.bin");
     let mut saved: SavedSources = crate::sharing_resume::load(&path)
@@ -303,16 +461,23 @@ async fn open_host(
     // Scoped playback only, initialized inside the dedicated loopback origin.
     // There is no local capability for this webview label.
     let initialize = format!(
-        "if (location.origin === {}) localStorage.setItem('hmp_token', {});",
+        "if (location.origin === {}) localStorage.setItem('hmp_token', {}); {}",
         serde_json::json!(origin),
-        serde_json::json!(device)
+        serde_json::json!(device),
+        crate::HOST_SETTINGS_LAUNCHER,
     );
+    let settings = app.clone();
     let view = WebviewWindowBuilder::new(app, "local-player", WebviewUrl::External(url))
         .title("Nerdflix / This device")
         .inner_size(1200.0, 760.0)
         .data_directory(data.join("webview"))
         .initialization_script(initialize)
-        .on_navigation(move |url| url.origin() == allowed)
+        .on_navigation(move |url| {
+            if url.scheme() == "nerdflix-host-settings" && url.host_str() == Some("open") {
+                crate::show_server_settings(&settings);
+            }
+            url.origin() == allowed
+        })
         .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
         .build();
     match view {
@@ -462,13 +627,20 @@ fn windows_local_dvr_offers_seekable_mp4() {
 
 pub async fn stop(app: &AppHandle) {
     let state = app.state::<LocalHost>();
-    let mut running = state.0.lock().await;
+    let mut state = state.0.lock().await;
+    if let Err(message) = stop_host(app, &mut state).await {
+        show_error(app, message);
+    }
+}
+
+async fn stop_host(app: &AppHandle, state: &mut State) -> Result<(), String> {
     if let Some(window) = app.get_webview_window("local-player") {
         let _ = window.destroy();
     }
-    if let Some(host) = running.take() {
-        let _ = host.stop().await;
+    if let Some(host) = state.host.take() {
+        host.stop().await.map_err(|_| "Could not stop the local host cleanly.")?;
     }
+    Ok(())
 }
 
 #[cfg(test)]

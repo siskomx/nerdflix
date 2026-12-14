@@ -62,6 +62,9 @@ pub(crate) async fn combined_library(
         }
         (p, url.origin().ascii_serialization())
     } else {
+        if !super::allows_remote_libraries(app).await {
+            return Err("Select Client only or Mesh in Nerdflix Settings to use paired libraries.".into());
+        }
         let lib = connection
             .registry()
             .await?

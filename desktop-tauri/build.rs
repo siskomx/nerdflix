@@ -1,4 +1,9 @@
 fn main() {
+    for asset in ["browser.html", "browser.css", "browser.js"] {
+        let source = format!("../desktop/{asset}");
+        println!("cargo:rerun-if-changed={source}");
+        std::fs::copy(source, format!("ui/{asset}")).expect("bundle browser toolbar");
+    }
     for asset in ["combined.js", "combined.css"] {
         let source = format!("../web/{asset}");
         println!("cargo:rerun-if-changed={source}");
@@ -17,12 +22,14 @@ fn main() {
     }
     let manifest = tauri_build::AppManifest::new().commands(&[
         "connect",
+        "browser_control",
         "find_servers",
         "remembered_servers",
         "combined_library",
         "combined_batch",
         "manage_saved_library",
         "local_library",
+        "host_settings",
         "device_library",
         "import_electron_server",
         "upload_libraries",

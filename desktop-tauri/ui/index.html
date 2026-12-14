@@ -14,9 +14,21 @@
   <button type="button" id="all-libraries" hidden>All libraries</button>
   <section id="combined" hidden></section>
   <section id="connection-settings">
-  <h1>Connect to Nerdflix</h1>
+  <h1 id="settings-title">Connect to Nerdflix</h1>
+  <form id="host-mode" hidden>
+    <label for="mode">Run Nerdflix as</label>
+    <select id="mode" aria-describedby="mode-description">
+      <option value="client">Client only</option>
+      <option value="server">Own server</option>
+      <option value="mesh">Mesh</option>
+    </select>
+    <button type="submit">Save mode</button>
+    <p id="mode-description"></p>
+  </form>
+  <p id="host-settings-status" role="status"></p>
   <section id="local-library" hidden>
-    <button id="open-local" type="button">This device</button>
+    <h2>Local host</h2>
+    <button id="open-local" type="button">Start local host</button>
     <button id="stop-local" type="button">Stop local host</button>
     <details>
       <summary>Local recordings</summary>
@@ -41,8 +53,31 @@
         <button type="submit">Add library</button>
       </form>
     </details>
+    <details id="lan-settings" hidden>
+      <summary>LAN sharing</summary>
+      <p>Use HTTP on a trusted local network. Pair each device before it can use the library.</p>
+      <form id="lan-enable">
+        <label for="lan-address">Private IPv4 address of this PC</label>
+        <input id="lan-address" placeholder="192.168.1.30" required spellcheck="false">
+        <label for="lan-port">Port (0 chooses an available port)</label>
+        <input id="lan-port" type="number" value="0" min="0" max="65535" required>
+        <button type="submit">Enable LAN sharing</button>
+      </form>
+      <div id="lan-active" hidden>
+        <p>Open <code id="pair-address"></code> on the device to pair.</p>
+        <button id="lan-disable" type="button">Disable LAN sharing</button>
+        <form id="approve-device">
+          <label for="pair-code">Six-digit code shown on the device</label>
+          <input id="pair-code" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" autocomplete="off" required>
+          <button type="submit">Approve for default profile</button>
+        </form>
+      </div>
+      <button id="load-devices" type="button">Show paired devices</button>
+      <ul id="host-devices" aria-label="Paired devices"></ul>
+    </details>
     <p id="local-status" role="status"></p>
   </section>
+  <div id="remote-settings">
   <form id="connect-form">
     <label for="address">Server address</label>
     <input id="address" placeholder="http://nerdflix.local:8080" autocomplete="off" spellcheck="false" required>
@@ -60,6 +95,7 @@
   </p>
   <p><button id="import" type="button">Import Electron server settings</button></p>
   <p id="status" role="status"></p>
+  </div>
   </section>
 </main>
 </body>

@@ -17,8 +17,100 @@ const localStatus = document.querySelector("#local-status");
 const webdavForm = document.querySelector("#webdav");
 const tunerForm = document.querySelector("#tuner");
 const invoke = window.__TAURI__.core.invoke;
+const modeForm = document.querySelector("#host-mode");
+const modeSelect = document.querySelector("#mode");
+const modeDescription = document.querySelector("#mode-description");
+const remoteSettings = document.querySelector("#remote-settings");
+const hostStatus = document.querySelector("#host-settings-status");
+const lanSettings = document.querySelector("#lan-settings");
+const lanForm = document.querySelector("#lan-enable");
+const lanActive = document.querySelector("#lan-active");
+const approveForm = document.querySelector("#approve-device");
+const deviceList = document.querySelector("#host-devices");
+const descriptions = {
+  client: "Connect to servers you pair with.",
+  server: "Run your own library on this device. LAN sharing is optional.",
+  mesh: "Use your own library alongside selected paired libraries in All libraries.",
+};
 
 let retry;
+let host = null;
+let hostBusy = false;
+
+function renderHost(state) {
+  host = state;
+  if (!state) return;
+  modeForm.hidden = false;
+  document.querySelector("#settings-title").textContent = "Settings · Servers";
+  modeSelect.value = state.mode;
+  modeDescription.textContent = descriptions[state.mode];
+  remoteSettings.hidden = state.mode === "server";
+  localLibrary.hidden = state.mode === "client";
+  openLocal.textContent = state.running ? "Open local library" : "Start local host";
+  stopLocal.hidden = !state.running;
+  lanSettings.hidden = !state.running;
+  lanForm.hidden = !!state.lan;
+  lanActive.hidden = !state.lan;
+  document.querySelector("#pair-address").textContent = state.lan ? `http://${state.lan.address}/#/pair` : "";
+  if (state.devices) {
+    deviceList.replaceChildren();
+    for (const device of state.devices) {
+      const row = document.createElement("li");
+      const revoke = document.createElement("button");
+      revoke.type = "button";
+      revoke.textContent = "Revoke access";
+      revoke.onclick = () => {
+        if (confirm(`Revoke access for “${device.name}”? This also stops LAN sharing.`)) {
+          void serverSetting({ kind: "revoke", id: device.id }, "Device revoked. LAN sharing is off.");
+        }
+      };
+      row.append(device.name, revoke);
+      deviceList.append(row);
+    }
+  }
+  if (!state.running) deviceList.replaceChildren();
+  window.dispatchEvent(new Event("nerdflix-libraries-changed"));
+}
+
+async function serverSetting(action, success) {
+  if (hostBusy) return;
+  hostBusy = true;
+  const feedback = action.kind === "mode" || action.kind === "status" ? hostStatus : localStatus;
+  try {
+    const state = await invoke("host_settings", { action });
+    renderHost(state);
+    if (action.kind !== "status") feedback.textContent = success || "";
+    if (action.kind === "devices" && !state.devices?.length) feedback.textContent = "No devices paired.";
+    return true;
+  } catch (error) {
+    feedback.textContent = String(error);
+    try { renderHost(await invoke("host_settings", { action: { kind: "status" } })); } catch {}
+    return false;
+  } finally {
+    hostBusy = false;
+  }
+}
+
+modeSelect.addEventListener("change", () => { modeDescription.textContent = descriptions[modeSelect.value]; });
+modeForm.addEventListener("submit", async event => {
+  event.preventDefault();
+  clearTimeout(retry);
+  if (await serverSetting({ kind: "mode", mode: modeSelect.value }, "Mode saved.")) await loadRemembered();
+});
+lanForm.addEventListener("submit", event => {
+  event.preventDefault();
+  const address = document.querySelector("#lan-address").value.trim();
+  const port = document.querySelector("#lan-port").valueAsNumber;
+  void serverSetting({ kind: "enable_lan", address, port }, "LAN sharing is on.");
+});
+document.querySelector("#lan-disable").addEventListener("click", () =>
+  void serverSetting({ kind: "disable_lan" }, "LAN sharing is off."));
+document.querySelector("#load-devices").addEventListener("click", () => void serverSetting({ kind: "devices" }));
+approveForm.addEventListener("submit", async event => {
+  event.preventDefault();
+  const field = document.querySelector("#pair-code");
+  if (await serverSetting({ kind: "approve", code: field.value }, "Device approved.")) field.value = "";
+});
 
 function setBusy(busy) {
   button.disabled = importButton.disabled = find.disabled = remembered.disabled = busy;
@@ -129,15 +221,26 @@ importButton.addEventListener("click", () => void openConnection("import_electro
 async function controlLocalLibrary(action, options = {}) {
   try {
     const available = await invoke("local_library", { action, ...options });
-    localLibrary.hidden = !available;
     if (action === "webdav" && available) localStatus.textContent = "WebDAV library saved.";
     if (action === "tuner" && available) localStatus.textContent = "Tuner channels imported.";
   } catch (error) {
-    if (action !== "status") localStatus.textContent = String(error);
+    localStatus.textContent = String(error);
+  } finally {
+    await serverSetting({ kind: "status" });
   }
 }
-openLocal.addEventListener("click", () => void controlLocalLibrary("open"));
-stopLocal.addEventListener("click", () => void controlLocalLibrary("stop"));
+async function runLocalControl(button, action) {
+  if (button.disabled) return;
+  button.disabled = true;
+  localStatus.textContent = "";
+  try {
+    await controlLocalLibrary(action);
+  } finally {
+    button.disabled = false;
+  }
+}
+openLocal.addEventListener("click", () => void runLocalControl(openLocal, "open"));
+stopLocal.addEventListener("click", () => void runLocalControl(stopLocal, "stop"));
 document.querySelector("#choose-recordings").addEventListener("click", () => void controlLocalLibrary("recordings"));
 tunerForm.addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -180,6 +283,13 @@ form.addEventListener("submit", (event) => {
   void connect(address.value);
 });
 
-void controlLocalLibrary("status");
-void loadRemembered().then(() => connect(null));
+void serverSetting({ kind: "status" }).then(async () => {
+  await loadRemembered();
+  if (!host || host.mode === "client") await connect(null);
+});
 document.querySelector("#all-libraries").addEventListener("click", () => clearTimeout(retry));
+window.addEventListener("nerdflix-server-settings", () => {
+  clearTimeout(retry);
+  if (!document.querySelector("#combined").hidden) document.querySelector("#all-libraries").click();
+  void serverSetting({ kind: "status" });
+});

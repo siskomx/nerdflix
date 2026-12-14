@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, net, protocol, session, shell } = require("electron");
+const { app, BrowserWindow, WebContentsView, dialog, ipcMain, net, protocol, session, shell } = require("electron");
 const { spawn } = require("node:child_process");
 const { existsSync } = require("node:fs");
 const { join } = require("node:path");
@@ -19,6 +19,8 @@ app.whenReady().then(() => protocol.handle("nerdflix-local", request => {
   return net.fetch(pathToFileURL(join(directory, file)).href);
 }));
 let helper, deviceWindow, browserWindow, sequence = 0;
+const browserChrome = pathToFileURL(join(__dirname, "browser.html")).href;
+const browserBarHeight = 54;
 
 function runtime() {
   const name = process.platform === "win32" ? "nerdflix-agent.exe" : "nerdflix-agent";
@@ -106,29 +108,31 @@ function openDevice() {
 }
 
 function externalAddress(raw) {
+  if (typeof raw !== "string" || raw.length > 2000 || /[\x00-\x1f\x7f]/.test(raw)) return null;
   try {
     const url = new URL(raw);
     return /^https?:$/.test(url.protocol) && !url.username && !url.password ? url.href : null;
   } catch { return null; }
 }
 
-async function permit(raw, from, redirect = false) {
+async function permit(raw, shield = true) {
   const result = await action("batch", { request: { version: 1, generation: 1, op: "browser_navigation",
-    url: raw, page: from || null, shield: true, redirect } });
+    url: raw, shield } });
   return result.result?.allowed ? result.result.url : null;
 }
 
 async function openBrowser(raw = "https://duckduckgo.com/") {
+  const address = externalAddress(raw);
+  if (!address) return;
   if (!runtime()) {
-    const url = externalAddress(raw);
-    if (url) await shell.openExternal(url);
+    await shell.openExternal(address);
     return;
   }
-  const url = await permit(raw);
+  const url = await permit(address, browserWindow?.shield ?? true);
   if (!url) return;
-  if (browserWindow && !browserWindow.isDestroyed()) {
-    await browserWindow.loadURL(url);
-    browserWindow.focus();
+  if (browserWindow) {
+    void browserWindow.contents.loadURL(url).catch(() => {});
+    browserWindow.window.focus();
     return;
   }
   const partition = session.fromPartition("persist:nerdflix-isolated-browser");
@@ -136,23 +140,56 @@ async function openBrowser(raw = "https://duckduckgo.com/") {
   partition.setPermissionCheckHandler((_contents, access) => access === "fullscreen");
   const window = new BrowserWindow({
     width: 1100, height: 740, title: "Nerdflix Browser",
+    minWidth: 500, minHeight: 300,
+    webPreferences: { preload: join(__dirname, "browser-preload.js"),
+      contextIsolation: true, nodeIntegration: false, sandbox: true },
+  });
+  const view = new WebContentsView({
     webPreferences: { session: partition, contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
-  browserWindow = window;
-  const contents = window.webContents;
-  contents.setWindowOpenHandler(() => ({ action: "deny" }));
-  let generation = 0;
-  function filter(event, address, redirect) {
-    event.preventDefault();
-    const expected = ++generation, from = contents.getURL();
-    permit(address, from, redirect).then(allowed => {
-      if (expected === generation && allowed && !contents.isDestroyed()) return contents.loadURL(allowed);
-    }).catch(() => {});
+  const contents = view.webContents;
+  const browser = browserWindow = { window, contents, shield: true };
+  window.contentView.addChildView(view);
+  function resize() {
+    const [width, height] = window.getContentSize();
+    view.setBounds({ x: 0, y: browserBarHeight, width, height: Math.max(0, height - browserBarHeight) });
   }
-  contents.on("will-navigate", (event, address) => filter(event, address, false));
-  contents.on("will-redirect", (event, address) => filter(event, address, true));
-  window.on("closed", () => { if (browserWindow === window) browserWindow = null; });
-  await window.loadURL(url).catch(() => {});
+  resize();
+  window.on("resize", resize);
+  window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  window.webContents.on("will-navigate", event => event.preventDefault());
+  contents.setWindowOpenHandler(() => ({ action: "deny" }));
+  contents.on("will-navigate", (event, next) => { if (!externalAddress(next)) event.preventDefault(); });
+  contents.on("will-redirect", (event, next, _inPlace, mainFrame) => {
+    const target = externalAddress(next), from = externalAddress(contents.getURL());
+    if (!target || (mainFrame && browser.shield && from && new URL(target).origin !== new URL(from).origin)) {
+      event.preventDefault();
+    }
+  });
+  const policies = new Map();
+  partition.webRequest.onBeforeRequest({ urls: ["http://*/*", "https://*/*"] }, (request, respond) => {
+    const target = externalAddress(request.url);
+    if (!target) return respond({ cancel: true });
+    if (!browser.shield) return respond({});
+    if (request.resourceType === "mainFrame") {
+      void permit(target).then(allowed => respond({ cancel: !allowed }), () => respond({ cancel: true }));
+      return;
+    }
+    const origin = new URL(target).origin;
+    if (policies.size >= 512) policies.clear();
+    if (!policies.has(origin)) {
+      const decision = permit(origin).catch(() => { policies.delete(origin); return null; });
+      policies.set(origin, decision);
+    }
+    void policies.get(origin).then(allowed => respond({ cancel: !allowed }));
+  });
+  window.on("closed", () => {
+    if (browserWindow === browser) browserWindow = null;
+    if (!contents.isDestroyed()) contents.close();
+    partition.webRequest.onBeforeRequest(null);
+  });
+  void window.loadURL(browserChrome);
+  await contents.loadURL(url).catch(() => {});
 }
 
 function register(currentPlayer) {
@@ -168,6 +205,29 @@ function register(currentPlayer) {
   ipcMain.handle("isolated-browser:open", (event, address) => {
     if (!trusted(event)) throw Error("Open Nerdflix first.");
     return openBrowser(address);
+  });
+  ipcMain.handle("isolated-browser:control", async (event, command, value) => {
+    const browser = browserWindow;
+    if (event.sender !== browser?.window.webContents || event.senderFrame !== event.sender.mainFrame
+        || event.senderFrame.url !== browserChrome) throw Error("Open the Nerdflix browser toolbar.");
+    const { contents } = browser;
+    const history = contents.navigationHistory;
+    switch (command) {
+      case "navigate": {
+        const address = externalAddress(value);
+        const url = address && await permit(address, browser.shield);
+        if (!url) throw Error("Invalid or blocked address.");
+        if (!contents.isDestroyed()) void contents.loadURL(url).catch(() => {});
+        break;
+      }
+      case "back": if (history.canGoBack()) history.goBack(); break;
+      case "forward": if (history.canGoForward()) history.goForward(); break;
+      case "reload": contents.reload(); break;
+      case "shield": browser.shield = !browser.shield; contents.reload(); break;
+      case "status": break;
+      default: throw Error("Unsupported browser control.");
+    }
+    return { address: contents.getURL(), back: history.canGoBack(), forward: history.canGoForward(), shield: browser.shield };
   });
   ipcMain.handle("device:call", async (event, method, args) => {
     if (event.sender !== deviceWindow?.webContents || event.senderFrame !== event.sender.mainFrame

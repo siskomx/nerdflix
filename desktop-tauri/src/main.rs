@@ -160,6 +160,9 @@ async fn remembered_servers(
     }
     if connection.independent_servers {
         let _guard = connection.guard.lock().await;
+        if !allows_remote_libraries(window.app_handle()).await {
+            return Ok(Vec::new());
+        }
         Ok(connection.registry().await?.libraries().to_vec())
     } else {
         Ok(Vec::new())
@@ -229,7 +232,7 @@ struct LocalTuner {
 
 #[tauri::command]
 async fn local_library(window: WebviewWindow, action: LocalLibraryAction, webdav: Option<LocalWebDav>, tuner: Option<LocalTuner>) -> Result<bool, String> {
-    if window.label() != "setup" {
+    if window.label() != "setup" || !window.url().is_ok_and(|url| local_document(&url, "/index.html")) {
         return Err("Open the local connection window.".into());
     }
     #[cfg(all(windows, feature = "hybrid-host"))]
@@ -237,8 +240,8 @@ async fn local_library(window: WebviewWindow, action: LocalLibraryAction, webdav
         let app = window.app_handle();
         if app.try_state::<local_host::LocalHost>().is_some() {
             match action {
-                LocalLibraryAction::Status => {}
-                LocalLibraryAction::Open => local_host::show(app),
+                LocalLibraryAction::Status => return Ok(app.get_webview_window("local-player").is_some()),
+                LocalLibraryAction::Open => local_host::show(app).await?,
                 LocalLibraryAction::Stop => local_host::stop(app).await,
                 LocalLibraryAction::Webdav => {
                     local_host::add_webdav(app, webdav.ok_or("Enter the WebDAV library address.")?).await?;
@@ -251,6 +254,35 @@ async fn local_library(window: WebviewWindow, action: LocalLibraryAction, webdav
     }
     let _ = (action, webdav, tuner);
     Ok(false)
+}
+
+#[tauri::command]
+async fn host_settings(window: WebviewWindow, action: serde_json::Value) -> Result<Option<serde_json::Value>, String> {
+    if window.label() != "setup" || !window.url().is_ok_and(|url| local_document(&url, "/index.html")) {
+        return Err("Open the bundled Nerdflix Settings.".into());
+    }
+    #[cfg(all(windows, feature = "hybrid-host"))]
+    {
+        let app = window.app_handle();
+        if app.try_state::<local_host::LocalHost>().is_some() {
+            let connection = app.state::<Connection>();
+            let _guard = connection.guard.lock().await;
+            let action = serde_json::from_value(action).map_err(|_| "Check the selected server settings.")?;
+            let state = local_host::settings(app, action).await?;
+            return serde_json::to_value(state).map(Some).map_err(|_| "Unable to read server settings.".into());
+        }
+    }
+    let _ = action;
+    Ok(None)
+}
+
+async fn allows_remote_libraries(app: &AppHandle) -> bool {
+    #[cfg(all(windows, feature = "hybrid-host"))]
+    if let Some(state) = app.try_state::<local_host::LocalHost>() {
+        return state.mode().await != local_host::HostMode::Server;
+    }
+    let _ = app;
+    true
 }
 
 #[tauri::command]
@@ -270,6 +302,9 @@ async fn connect_addresses(
     addresses: Vec<String>,
 ) -> Result<(), String> {
     if connection.independent_servers {
+        if !allows_remote_libraries(app).await {
+            return Err("Select Client only or Mesh in Nerdflix Settings to connect to a paired library.".into());
+        }
         let primary = addresses.first().ok_or("Choose a server address.")?;
         if !connection.reachable(primary).await {
             return Err("The selected server could not be reached.".into());
@@ -359,8 +394,14 @@ fn build_player(app: &AppHandle, label: &str, title: &str, server: &str, data: P
     let url = Url::parse(server).expect("validated origin");
     let origin = url.origin();
     let launcher = app.clone();
+    let host_settings = has_host_settings(app);
+    let initialize = if host_settings {
+        format!("{}{}", browser::PLAYER_LAUNCHERS, HOST_SETTINGS_LAUNCHER)
+    } else {
+        browser::PLAYER_LAUNCHERS.to_owned()
+    };
     let player = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
-        .initialization_script(browser::PLAYER_LAUNCHERS)
+        .initialization_script(initialize)
         .visible(visible)
         .title(title)
         .data_directory(data)
@@ -379,6 +420,10 @@ fn build_player(app: &AppHandle, label: &str, title: &str, server: &str, data: P
                         if let Some((_, address)) = url.query_pairs().find(|(name, _)| name == "url") {
                             browser::open(&launcher, &address);
                         }
+                        return false;
+                    }
+                    "nerdflix-host-settings" if host_settings => {
+                        show_server_settings(&launcher);
                         return false;
                     }
                     _ => {}
@@ -406,6 +451,31 @@ fn activate(app: &AppHandle, label: &str) {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
+    }
+}
+
+const HOST_SETTINGS_LAUNCHER: &str = r#"
+if (window === window.top) {
+    window.NerdflixHostSettings = Object.freeze({
+        open() { if (navigator.userActivation.isActive) location.href = "nerdflix-host-settings://open"; }
+    });
+}
+"#;
+
+fn has_host_settings(app: &AppHandle) -> bool {
+    #[cfg(all(windows, feature = "hybrid-host"))]
+    return app.try_state::<local_host::LocalHost>().is_some();
+    #[cfg(not(all(windows, feature = "hybrid-host")))]
+    {
+        let _ = app;
+        false
+    }
+}
+
+fn show_server_settings(app: &AppHandle) {
+    activate(app, "setup");
+    if let Some(window) = app.get_webview_window("setup") {
+        let _ = window.eval("window.dispatchEvent(new Event('nerdflix-server-settings'))");
     }
 }
 
@@ -472,11 +542,13 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(upload::Active::default())
+        .manage(browser::Browser::default())
         .manage(device::LocalDevice::default())
         .manage(helper_tools::Installer::default())
         .manage(sharing::State::default())
         .invoke_handler(tauri::generate_handler![
             connect,
+            browser::browser_control,
             find_servers,
             remembered_servers,
             combined::combined_library,
@@ -484,6 +556,7 @@ fn main() {
             device::device_library,
             manage_saved_library,
             local_library,
+            host_settings,
             legacy::import_electron_server,
             upload::upload_libraries,
             upload::upload_files,
@@ -524,7 +597,12 @@ fn main() {
                 guard: tokio::sync::Mutex::new(()),
             });
             let show = MenuItem::with_id(app, "show", "Show Nerdflix", true, None::<&str>)?;
-            let setup = MenuItem::with_id(app, "setup", "Switch server", true, None::<&str>)?;
+            #[cfg(all(windows, feature = "hybrid-host"))]
+            if local_host::enabled(app) {
+                app.manage(local_host::LocalHost::load(app.handle()));
+            }
+            let setup_title = if has_host_settings(app.handle()) { "Settings · Servers" } else { "Switch server" };
+            let setup = MenuItem::with_id(app, "setup", setup_title, true, None::<&str>)?;
             let add = MenuItem::with_id(app, "upload", "Add to library", true, None::<&str>)?;
             let share = MenuItem::with_id(
                 app,
@@ -546,47 +624,18 @@ fn main() {
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             let menu =
                 Menu::with_items(app, &[&show, &setup, &add, &share, &disc, &local_device, &browser, &updates, &quit])?;
-            #[cfg(all(windows, feature = "hybrid-host"))]
-            if local_host::enabled(app) {
-                app.manage(local_host::LocalHost::default());
-                let start = MenuItem::with_id(
-                    app,
-                    "host-start",
-                    "Host a folder on this device",
-                    true,
-                    None::<&str>,
-                )?;
-                let local =
-                    MenuItem::with_id(app, "host-show", "Open This device", true, None::<&str>)?;
-                let stop =
-                    MenuItem::with_id(app, "host-stop", "Stop local host", true, None::<&str>)?;
-                menu.insert(&start, 2)?;
-                menu.insert(&local, 3)?;
-                menu.insert(&stop, 4)?;
-            }
             let mut tray = TrayIconBuilder::new()
                 .menu(&menu)
                 .tooltip("Nerdflix Desktop Preview")
                 .on_menu_event(|app, item| match item.id().as_ref() {
                     "show" => show_main(app),
-                    "setup" => activate(app, "setup"),
+                    "setup" => show_server_settings(app),
                     "upload" => show_local(app, "upload", "Add to library"),
                     "sharing" => show_local(app, "sharing", "Share a tuner or folder"),
                     "disc" => disc::choose(app),
                     "device-library" => show_local(app, "device-library", "On this device"),
                     "browser" => browser::open(app, "https://duckduckgo.com/"),
                     "updates" => updates::check(app),
-                    #[cfg(all(windows, feature = "hybrid-host"))]
-                    "host-start" => local_host::choose(app),
-                    #[cfg(all(windows, feature = "hybrid-host"))]
-                    "host-show" => local_host::show(app),
-                    #[cfg(all(windows, feature = "hybrid-host"))]
-                    "host-stop" => {
-                        let handle = app.clone();
-                        tauri::async_runtime::spawn(async move {
-                            local_host::stop(&handle).await;
-                        });
-                    }
                     "quit" => {
                         #[cfg(all(windows, feature = "hybrid-host"))]
                         if app.try_state::<local_host::LocalHost>().is_some() {
