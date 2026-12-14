@@ -17,9 +17,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.nativeKeyCode
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -33,9 +35,12 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
+import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
@@ -43,6 +48,7 @@ import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.ui.PlayerView
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Text
+import androidx.tv.material3.MaterialTheme
 import com.google.android.gms.cast.framework.CastSession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -78,6 +84,7 @@ private class ReceiverPlayback(
 @Composable
 internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chans: List<LiveChannel> = emptyList(), onNumber: (String) -> Boolean = { false }, onPick: (LiveChannel) -> Unit = {}, pool: List<LiveChannel> = chans, favs: Set<String> = emptySet(), zapMode: String = "All", onFav: () -> Unit = {}, onZapMode: () -> Unit = {}, onNext: (Item) -> Unit = {}, queueNext: (Item) -> Item? = { null }, hidden: Boolean = false, onMini: () -> Unit = {}, onProgressSettled: () -> Unit = {}, profileAutoSkip: Boolean? = null, onProfileLook: (TvLook) -> Unit = {}) {
     val ctx = LocalContext.current
+    val accent = MaterialTheme.colorScheme.primary
     var error by remember { mutableStateOf("") }
     val owner = remember { Api.playbackOwner(item) }
     val player = remember { ExoPlayer.Builder(ctx).setSeekBackIncrementMs(10_000).setSeekForwardIncrementMs(10_000).build() }
@@ -121,6 +128,23 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
     var paused by remember { mutableStateOf(false) }
     var recs by remember { mutableStateOf(false) }
     LaunchedEffect(item.id) { similar = if (live || item.type !in listOf("movie", "episode")) emptyList() else runCatching { Api.movie(item.id, owner).similar.map(owner::item) }.getOrDefault(emptyList()) }
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onTracksChanged(tracks: Tracks) {
+                val playback = pb?.takeIf { it.mode == "direct" && it.audio.size > 1 } ?: return
+                val groups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+                if (groups.size != playback.audio.size) return
+                val selected = playback.audio.indexOfFirst { it.index == playback.audioIndex }
+                val group = groups.getOrNull(selected) ?: return
+                if (group.isSelected || !group.isTrackSupported(0)) return
+                player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                    .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, 0))
+                    .build()
+            }
+        }
+        player.addListener(listener)
+        onDispose { player.removeListener(listener) }
+    }
     DisposableEffect(item.id) {
         val l = object : Player.Listener { override fun onPlayWhenReadyChanged(w: Boolean, r: Int) { paused = !w } }
         player.addListener(l); onDispose { player.removeListener(l) }
@@ -131,12 +155,14 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
     suspend fun load(pos: Double) {
         if (cast != null) return
         try {
+            var offlineDirect = false
             var p = when {
                 live -> try {
                     Api.livePlayback(-item.id, sid, audioIdx, liveSub, direct = radio && !force, owner = owner)
                 } catch (error: java.io.IOException) {
-                    val url = item.publicStream?.let { com.nerdflix.host.browserAddress(it) }
-                    if (url == null || error.message?.startsWith("HTTP ") == true) throw error
+                    if (force || !offlineLiveFailure(error)) throw error
+                    val url = Api.offlineStream(owner, radio, -item.id) ?: throw error
+                    offlineDirect = true
                     Playback("direct", url)
                 }
                 webVideo -> Api.webPlayback(owner, item.id, mirror, pos, sid, audioIdx).also {
@@ -154,7 +180,10 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
                 chose = true
             }
             sid?.let { old -> runCatching { Api.stopSession(owner, old) } }
-            sid = p.sid; pb = p
+            sid = p.sid
+            pb = null
+            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                .clearOverridesOfType(C.TRACK_TYPE_AUDIO).build()
             base = if (p.sid != null) p.start ?: pos else 0.0
             val mediaUrl = if (live && p.mode == "direct" && p.sid == null) {
                 val stream = java.net.URI(p.url)
@@ -176,8 +205,9 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
             val mediaItem = mi.build()
             val shiftText = subtitle != null && p.mode == "hls" && base > 0.0
             val burnPictures = !live && p.mode == "hls" && bitmapSub != null
-            if (shiftText || burnPictures) {
+            if (shiftText || burnPictures || offlineDirect) {
                 val factory = DefaultMediaSourceFactory(ctx)
+                if (offlineDirect) factory.setDataSourceFactory(OkHttpDataSource.Factory(offlineLiveClient))
                 if (shiftText) factory.setSubtitleParserFactory(HlsSubtitleParserFactory((base * 1_000_000).toLong()))
                 if (burnPictures) {
                     val http = DefaultHttpDataSource.Factory().setReadTimeoutMs(24_000)
@@ -188,11 +218,13 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
             } else {
                 player.setMediaItem(mediaItem)
             }
+            pb = p
             player.prepare()
             if (p.mode == "direct" && pos > 1) player.seekTo((pos * 1000).toLong()) // an HLS session already starts at `pos`
             player.setPlaybackSpeed(speed)
             player.playWhenReady = true
-        } catch (e: Exception) { error = "Can't play this right now (${e.message})." }
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { error = "Can't play this right now (${e.message})." }
     }
     fun absolutePos() = cast?.position() ?: (base + player.currentPosition / 1000.0)
 
@@ -330,10 +362,9 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
     }) {
         AndroidView(factory = { c -> PlayerView(c).apply {
             this.player = player; useController = true; controllerShowTimeoutMs = 5000
-            // Netflix-like: -10 / play / +10 and a red bar only; no prev/next/shuffle/CC clutter (server-side tracks live in the Menu panel).
+            setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
             setShowRewindButton(true); setShowFastForwardButton(true); setShowPreviousButton(false); setShowNextButton(false); setShowShuffleButton(false); setShowSubtitleButton(false)
             setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { v -> ctrl = v == android.view.View.VISIBLE })
-            (findViewById<android.view.View>(androidx.media3.ui.R.id.exo_progress) as? androidx.media3.ui.DefaultTimeBar)?.apply { setPlayedColor(0xFFE50914.toInt()); setScrubberColor(0xFFE50914.toInt()); setBufferedColor(0x66FFFFFF) }
             findViewById<android.view.View>(androidx.media3.ui.R.id.exo_settings)?.setOnClickListener { menu = true } // the gear opens our panel (server-side audio/subtitles), not Media3's
             subtitleView?.setFractionalTextSize(0.055f); subtitleView?.setBottomPaddingFraction(0.12f); isFocusable = true; isFocusableInTouchMode = true; view = this
             (findViewById<android.view.View>(androidx.media3.ui.R.id.exo_progress) as? androidx.media3.ui.TimeBar)?.addListener(object : androidx.media3.ui.TimeBar.OnScrubListener {
@@ -342,6 +373,12 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
                 override fun onScrubStop(t: androidx.media3.ui.TimeBar, position: Long, canceled: Boolean) { scrub = null }
             })
         } }, modifier = Modifier.fillMaxSize(), update = {
+            (it.findViewById<android.view.View>(androidx.media3.ui.R.id.exo_progress) as? androidx.media3.ui.DefaultTimeBar)?.apply {
+                setPlayedColor(accent.toArgb())
+                setScrubberColor(Color.White.toArgb())
+                setBufferedColor(0x66FFFFFF)
+                setAdMarkerColor(0xFFFFC107.toInt())
+            }
             it.useController = cast == null && !menu && !guideOn && !hidden; it.isFocusable = !hidden; it.isFocusableInTouchMode = !hidden; it.resizeMode = fit
             // Audio: the visualiser lives in the player's overlay layer, between the picture and the controls, so the controls stay visible on top of it.
             it.overlayFrameLayout?.let { ov -> if (isAudio && ov.childCount == 0) ov.addView(androidx.compose.ui.platform.ComposeView(ov.context).apply { setContent { Spectrum(player, vizStyle, Modifier.fillMaxSize()) } }) else if (!isAudio && ov.childCount > 0) ov.removeAllViews() }
@@ -412,7 +449,8 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
             val abs = if (pb?.mode == "direct") sc.toDouble() else base + sc
             val i = (abs / t.interval).toInt().coerceIn(0, (t.count - 1).coerceAtLeast(0))
             val x = (i % t.cols) * t.w; val y = (i / t.cols) * t.h
-            if (x + t.w <= sh.width && y + t.h <= sh.height) Image(android.graphics.Bitmap.createBitmap(sh, x, y, t.w, t.h).asImageBitmap(), null, Modifier.align(Alignment.BottomCenter).padding(bottom = 120.dp).width((t.w * 2).dp).height((t.h * 2).dp))
+            if (x + t.w <= sh.width && y + t.h <= sh.height) Image(android.graphics.Bitmap.createBitmap(sh, x, y, t.w, t.h).asImageBitmap(), null, Modifier.align(Alignment.BottomCenter).padding(bottom = 120.dp)
+                .width((t.w * 2.6f).dp).height((t.h * 2.6f).dp).clip(RoundedCornerShape(10.dp)))
         }
         val p = pb
         if (menu && p != null) Column(Modifier.align(Alignment.CenterEnd).padding(32.dp).width(360.dp).heightIn(max = 600.dp).verticalScroll(rememberScrollState()).background(Color(0xE6101010)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

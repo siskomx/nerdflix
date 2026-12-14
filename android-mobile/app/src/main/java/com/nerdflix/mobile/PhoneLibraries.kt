@@ -110,7 +110,7 @@ internal class PhoneLibraryReturn(
 internal fun MainActivity.showPhoneLibraries(
     sources: List<CombinedSource>,
     open: (CombinedSource, PhoneTitle, PhoneLibraryReturn) -> Unit,
-) {
+): AlertDialog {
     val contents = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(20, 4, 20, 8)
@@ -352,4 +352,5 @@ internal fun MainActivity.showPhoneLibraries(
     dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { sources.forEach(refreshOwner) }
     dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
     refresh(PhoneTab.Home)
+    return dialog
 }

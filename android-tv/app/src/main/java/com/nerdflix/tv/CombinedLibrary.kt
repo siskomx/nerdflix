@@ -205,8 +205,9 @@ internal fun CombinedLibrary(
             val authorized = state.unlocked
             combinedSources(listOf(source), slots) { connection ->
                 val viewer = libraryJson.parseToJsonElement(connection.combinedRequest("GET", "/api/me")).jsonObject
-                check(viewer["profile"]?.jsonPrimitive?.contentOrNull == connection.owner.profileId)
-                check(viewer["profileKids"]?.jsonPrimitive?.booleanOrNull != true)
+                check(Api.confirmCombinedProfile(connection, viewer["profile"]?.jsonPrimitive?.contentOrNull))
+                check(viewer["profileKids"]?.jsonPrimitive?.booleanOrNull == false ||
+                    viewer["profileKids"] == null && combinedAccess(connection) != CombinedAccess.Unavailable)
                 val locked = checkNotNull(viewer["locked"]?.jsonPrimitive?.booleanOrNull)
                 if (locked && connection !in authorized) {
                     return@combinedSources SourceTitles(emptyList(), emptyList(), pinRequired = true)
@@ -330,8 +331,9 @@ internal fun CombinedLibrary(
             authorize = { saved ->
                 val action = LibraryAction(choice.reference, saved)
                 val viewer = libraryJson.parseToJsonElement(session.combinedRequest("GET", "/api/me")).jsonObject
-                check(viewer["profile"]?.jsonPrimitive?.contentOrNull == session.owner.profileId)
-                check(viewer["profileKids"]?.jsonPrimitive?.booleanOrNull != true)
+                check(Api.confirmCombinedProfile(session, viewer["profile"]?.jsonPrimitive?.contentOrNull))
+                check(viewer["profileKids"]?.jsonPrimitive?.booleanOrNull == false ||
+                    viewer["profileKids"] == null && combinedAccess(session) != CombinedAccess.Unavailable)
                 check(viewer["locked"]?.jsonPrimitive?.booleanOrNull == false || choice.card.source.session in state.unlocked)
                 val revision = state.batchGeneration
                 check(snapshot().assemble(action).action == action && revision == state.batchGeneration)

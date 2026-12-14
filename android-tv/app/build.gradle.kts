@@ -85,6 +85,7 @@ dependencies {
     implementation("androidx.webkit:webkit:1.12.1")
     implementation("androidx.media3:media3-exoplayer:1.8.0")
     implementation("androidx.media3:media3-exoplayer-hls:1.8.0")
+    implementation("androidx.media3:media3-datasource-okhttp:1.8.0")
     implementation("androidx.media3:media3-ui:1.8.0")
     add("hostDebugImplementation", "androidx.media3:media3-transformer:1.8.0")
     add("hostDebugImplementation", "androidx.media3:media3-effect:1.8.0")

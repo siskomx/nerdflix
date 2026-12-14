@@ -14,7 +14,7 @@ import javax.crypto.spec.GCMParameterSpec
 import org.json.JSONArray
 import org.json.JSONObject
 
-data class RegisteredProfile(val label: String, val id: String, val credential: String)
+data class RegisteredProfile(val label: String, val id: String, val credential: String, val serverProfileId: String? = null)
 data class RegisteredServer(
     val id: String,
     val label: String,
@@ -37,6 +37,7 @@ class ServerRegistry(context: Context) {
     private val backup = AtomicFile(File(directory, "hybrid-legacy-backup"))
     private val servers = linkedMapOf<String, RegisteredServer>()
     private val browserResets = linkedSetOf<String>()
+    private var lastRemote: String? = null
     var current: String? = null
         private set
 
@@ -55,16 +56,21 @@ class ServerRegistry(context: Context) {
                     entry.getBoolean("local"), entry.optString("verified").nullIfBlank(),
                     (0 until profiles.length()).map { n ->
                         val profile = profiles.getJSONObject(n)
-                        RegisteredProfile(profile.getString("label"), profile.getString("id"), profile.getString("credential"))
+                        RegisteredProfile(profile.getString("label"), profile.getString("id"), profile.getString("credential"),
+                            profile.optString("serverProfileId").nullIfBlank())
                     }, entry.optString("selectedProfile").nullIfBlank(),
                     (0 until capabilities.length()).map(capabilities::getString).toSet())
                 servers[record.id] = record
             }
             current = json.optString("current").nullIfBlank()?.takeIf(servers::containsKey)
+            lastRemote = json.optString("lastRemote").nullIfBlank()?.takeIf { servers[it]?.local == false }
         }
     }
 
     @Synchronized fun list(): List<RegisteredServer> = servers.values.toList()
+
+    @Synchronized internal fun available(): List<RegisteredServer> =
+        servers.values.filter { !it.local || it.origin == HostEntry.loopbackOrigin }
     @Synchronized fun selected(): RegisteredServer? = current?.let(servers::get)
     @Synchronized fun migrate(origin: String, profiles: List<RegisteredProfile>, selectedProfile: String?, legacy: String) {
         if (servers.isNotEmpty() || file.baseFile.exists()) return
@@ -77,6 +83,7 @@ class ServerRegistry(context: Context) {
 
     @Synchronized fun choose(id: String): RegisteredServer? = servers[id]?.also {
         current = id
+        if (!it.local) lastRemote = id
         persist()
     }
 
@@ -91,7 +98,7 @@ class ServerRegistry(context: Context) {
         val address = checkedOrigin(origin)?.takeIf { it.startsWith("http://127.0.0.1:") } ?: return null
         require(hostId.isNotBlank())
         return update(RegisteredServer("local:$hostId", "This device", address, true, hostId,
-            listOf(RegisteredProfile("This device", "local", device)), "local", setOf("directPlay")))
+            listOf(RegisteredProfile("This device", "1", device, "1")), "1", setOf("directPlay")))
     }
 
     @Synchronized fun update(server: RegisteredServer): RegisteredServer {
@@ -102,8 +109,33 @@ class ServerRegistry(context: Context) {
         require(old == null || old.origin == server.origin || old.local && old.verifiedIdentity == server.verifiedIdentity)
         servers[server.id] = server
         current = server.id
+        if (!server.local) lastRemote = server.id
         persist()
         return server
+    }
+
+    @Synchronized fun returnToClient(resetBrowser: Boolean = false): RegisteredServer? {
+        if (resetBrowser) servers.values.filter { it.local }.mapTo(browserResets) { it.origin }
+        servers.entries.removeAll { it.value.local }
+        val remote = lastRemote?.let(servers::get) ?: servers.values.firstOrNull()
+        current = remote?.id
+        lastRemote = current
+        persist()
+        return remote
+    }
+
+    @Synchronized internal fun confirmProfile(session: SourceConnection, serverProfileId: String): Boolean {
+        val server = servers[session.owner.serverId]?.takeIf { it.origin == session.origin } ?: return false
+        val saved = server.profiles.firstOrNull {
+            it.id == session.owner.profileId && session.matchesCredential(it.credential)
+        } ?: return false
+        val expected = saved.serverProfileId ?: saved.id.takeIf { it.toLongOrNull() != null }
+        if (expected != null) return expected == serverProfileId
+        servers[server.id] = server.copy(profiles = server.profiles.map {
+            if (it == saved) it.copy(serverProfileId = serverProfileId) else it
+        })
+        persist()
+        return true
     }
 
     @Synchronized fun rename(id: String, label: String): Boolean {
@@ -127,6 +159,7 @@ class ServerRegistry(context: Context) {
         val server = servers[id]?.takeUnless { it.local } ?: return
         if (resetBrowser) browserResets.add(server.origin)
         servers.remove(id)
+        if (lastRemote == id) lastRemote = null
         if (current == id) current = servers.keys.firstOrNull { servers[it]?.local == false }
         persist()
     }
@@ -142,7 +175,8 @@ class ServerRegistry(context: Context) {
         for (server in servers.values) {
             val profiles = JSONArray()
             for (profile in server.profiles) {
-                profiles.put(JSONObject().put("label", profile.label).put("id", profile.id).put("credential", profile.credential))
+                profiles.put(JSONObject().put("label", profile.label).put("id", profile.id).put("credential", profile.credential)
+                    .put("serverProfileId", profile.serverProfileId))
             }
             rows.put(JSONObject().put("id", server.id).put("label", server.label)
                 .put("origin", server.origin).put("local", server.local).put("verified", server.verifiedIdentity)
@@ -150,7 +184,7 @@ class ServerRegistry(context: Context) {
                 .put("profiles", profiles))
         }
         write(file, JSONObject().put("current", current).put("servers", rows)
-            .put("browserResets", JSONArray(browserResets.toList())).toString())
+            .put("lastRemote", lastRemote).put("browserResets", JSONArray(browserResets.toList())).toString())
     }
 
     private fun key(): SecretKey {

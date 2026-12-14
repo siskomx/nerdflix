@@ -75,6 +75,8 @@ class MainActivity : ComponentActivity() {
     private var browserWeb: WebView? = null
     private var rootView: FrameLayout? = null
     private var rememberingLibrary: Job? = null
+    private var combiningLibraries: Job? = null
+    private var combinedLibrariesDialog: AlertDialog? = null
     private data class CombinedPage(
         val source: CombinedSource,
         val title: PhoneTitle,
@@ -117,9 +119,16 @@ class MainActivity : ComponentActivity() {
             registry = sources
             if (legacy != null) sources.migrate(legacy, emptyList(), null,
                 JSONObject().put("url", legacy).put("alt", prefs.getString("alt", "")).toString())
-            val url = sources.selected()?.takeUnless { it.local }?.origin
-                ?: sources.list().firstOrNull { !it.local }?.let { sources.choose(it.id)?.origin }
-            if (url == null) askAddress() else openWeb(url)
+            val selected = if (HostEntry.loopbackOrigin == null && sources.list().any { it.local }) sources.returnToClient(resetBrowser = true)
+                else sources.selected()
+            lifecycleScope.launch {
+                HostEntry.runningOrigin.collect { if (it == null) returnToClient() }
+            }
+            sources.available().firstOrNull { it.local }?.let { local ->
+                localAddress = local.origin
+                pendingLocalToken = local.session()?.credential
+            }
+            if (selected == null) askAddress() else openWeb(selected.origin)
         } else if (legacy == null) askAddress() else openWeb(legacy)
     }
 
@@ -127,24 +136,60 @@ class MainActivity : ComponentActivity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == HostEntry.REQUEST && resultCode == RESULT_OK) {
-            val address = data?.getStringExtra(HostEntry.ADDRESS) ?: return
-            val device = data.getStringExtra(HostEntry.DEVICE) ?: return
-            if (Uri.parse(address).host != "127.0.0.1") return
-            val id = data.getStringExtra(HostEntry.HOST_ID) ?: return
-            registry?.enterLocal(address, id, device) ?: return
-            localAddress = address
-            pendingLocalToken = device
-            openWeb(address)
+        if (requestCode != HostEntry.REQUEST || resultCode != RESULT_OK) return
+        when (val selection = HostEntry.selection(data)) {
+            HostEntry.Selection.Client -> returnToClient()
+            is HostEntry.Selection.Local -> {
+                val sources = registry ?: return
+                val local = sources.enterLocal(selection.address, selection.hostId, selection.device) ?: return
+                localAddress = selection.address
+                pendingLocalToken = selection.device
+                openWeb(selection.address)
+                if (selection.mesh) chooseCombinedLibraries(local.session())
+            }
+            null -> Unit
         }
     }
 
+    private fun returnToClient() {
+        val sources = registry ?: return
+        if (sources.list().none { it.local }) return
+        combiningLibraries?.cancel()
+        combinedLibrariesDialog?.dismiss()
+        combinedLibrariesDialog = null
+        val remote = sources.returnToClient(resetBrowser = true)
+        val stoppedOrigin = localAddress
+        if (playingOrigin == stoppedOrigin && playingOrigin != null) {
+            val stoppedPage = playingPage
+            playingPage = null
+            playingOrigin = null
+            syncPlaybackService(false)
+            if (stoppedPage != null && stoppedPage !== web) finishPlaybackPage(stoppedPage, stoppedOrigin)
+        }
+        if (displayedOrigin == stoppedOrigin && stoppedOrigin != null) {
+            closeBrowser()
+            hideFullscreen?.invoke()
+            web?.let { finishPlaybackPage(it, stoppedOrigin) }
+            web = null
+            displayedOrigin = null
+            librariesMenu?.let { rootView?.removeView(it) }
+            librariesMenu = null
+        }
+        localAddress = null
+        pendingLocalToken = null
+        combinedPage?.returning?.close()
+        combinedPage = null
+        if (remote == null) askAddress()
+        else if (web == null || displayedOrigin != remote.origin) openWeb(remote.origin)
+        updateBackCallback()
+    }
+
     private fun hostButton() = Button(this).apply {
-        text = if (web == null) "Host on this device" else "Libraries"
+        text = if (web == null) "Server on this device" else "Libraries"
         setOnClickListener {
             if (web == null) HostEntry.open(this@MainActivity, HostEntry.REQUEST)
             else {
-                val sources = registry?.list().orEmpty()
+                val sources = registry?.available().orEmpty()
                 val labels = sources.map { it.label } + listOf("All libraries", "Add server", "Settings · Server")
                 android.app.AlertDialog.Builder(this@MainActivity).setTitle("Libraries")
                     .setItems(labels.toTypedArray()) { _, index ->
@@ -193,42 +238,57 @@ class MainActivity : ComponentActivity() {
         if (stillCurrent && browserCredential(page, origin)?.opt("token") == state.opt("token")
             && page === web && sources.selected()?.id == server.id
         ) {
+            if (server.local) {
+                val local = server.session() ?: return false
+                return profile != null && profile.id == local.owner.profileId && local.matchesCredential(profile.credential)
+            }
             sources.rememberBrowserProfile(server.id, origin, profile)
             return profile != null
         }
         return false
     }
 
-    private fun chooseCombinedLibraries() {
+    private fun chooseCombinedLibraries(local: SourceConnection? = null) {
         val page = web ?: return
         val origin = displayedOrigin ?: return
-        rememberingLibrary?.cancel()
-        rememberingLibrary = lifecycleScope.launch {
-            val allowed = rememberBrowserSession(page, origin)
-            if (page !== web) return@launch
+        combiningLibraries?.cancel()
+        combiningLibraries = lifecycleScope.launch {
+            val allowed = if (local == null) rememberBrowserSession(page, origin) else try {
+                local.origin == origin && origin == HostEntry.loopbackOrigin && local.isPairedAdult()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            if (page !== web || displayedOrigin != origin) return@launch
             if (!allowed) {
                 Toast.makeText(this@MainActivity, "Pair an unlocked adult profile on this library first.", Toast.LENGTH_LONG).show()
                 return@launch
             }
-            val sources = registry?.list().orEmpty().mapNotNull { server ->
+            val sources = registry?.available().orEmpty().mapNotNull { server ->
                 server.session()?.let { CombinedSource("${server.label} · ${server.profiles.first { p -> p.id == it.owner.profileId }.label}", it) }
             }
             if (sources.size < 2) {
                 Toast.makeText(this@MainActivity, "Open and pair a device on at least two libraries before using All libraries.", Toast.LENGTH_LONG).show()
                 return@launch
             }
-            val selected = BooleanArray(sources.size) { sources[it].session.origin == origin }
+            val selected = BooleanArray(sources.size) { local != null || sources[it].session.origin == origin }
             AlertDialog.Builder(this@MainActivity).setTitle("Choose library profiles")
-                .setMultiChoiceItems(sources.map { it.label }.toTypedArray(), selected) { _, index, checked ->
-                    selected[index] = checked
+                .setMultiChoiceItems(sources.map { it.label }.toTypedArray(), selected) { dialog, index, checked ->
+                    val lockedLocal = local != null && sources[index].session.owner.serverId == local.owner.serverId
+                    selected[index] = checked || lockedLocal
+                    if (lockedLocal) (dialog as AlertDialog).listView.setItemChecked(index, true)
                 }
                 .setPositiveButton("Browse") { _, _ ->
                     val chosen = sources.filterIndexed { index, _ -> selected[index] }
-                    if (chosen.isNotEmpty()) {
+                    if (page === web && (local == null || local.origin == HostEntry.loopbackOrigin) &&
+                        chosen.isNotEmpty() && chosen.all(::ownsCombinedSession)) {
                         combinedPage?.returning?.close()
+                        combinedLibrariesDialog?.dismiss()
                         combinedPage = null
+                        if (chosen.any { it.session.origin == HostEntry.loopbackOrigin }) HostEntry.mode = HostEntry.MESH
                         updateBackCallback()
-                        showPhoneLibraries(chosen, ::openCombinedTitle)
+                        combinedLibrariesDialog = showPhoneLibraries(chosen, ::openCombinedTitle)
                     }
                 }
                 .setNegativeButton("Cancel", null).show()
@@ -236,7 +296,7 @@ class MainActivity : ComponentActivity() {
     }
 
     internal fun ownsCombinedSession(source: CombinedSource): Boolean =
-        registry?.list()?.any { server ->
+        registry?.available()?.any { server ->
             server.id == source.session.owner.serverId && server.origin == source.session.origin &&
                 server.profiles.any { it.id == source.session.owner.profileId && source.session.matchesCredential(it.credential) }
         } == true
@@ -513,6 +573,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 "device" -> if (source === web) startActivity(Intent(this, DeviceLibraryActivity::class.java))
+                "host-settings" -> if (source === web && HostEntry.available(this)) HostEntry.open(this, HostEntry.REQUEST)
                 "browser" -> if (source === web) openBrowser()
                 "session-cleared" -> if (source === web && reset != null) {
                     reset?.remove()
@@ -536,6 +597,11 @@ class MainActivity : ComponentActivity() {
                 }
             """.trimIndent(), origins)
         }
+        if (HostEntry.available(this)) WebViewCompat.addDocumentStartJavaScript(view, """
+            if (window === window.top) {
+              window.NerdflixHostSettings = Object.freeze({ open: () => NerdflixLibrary.postMessage("host-settings") });
+            }
+        """.trimIndent(), origins)
         WebViewCompat.addDocumentStartJavaScript(view, """
             if (window === window.top) {
               window.HmpAndroid = Object.freeze({
@@ -552,6 +618,7 @@ class MainActivity : ComponentActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     private fun openWeb(url: String, requestedTitle: CombinedPage? = null) {
         rememberingLibrary?.cancel()
+        combiningLibraries?.cancel()
         if (requestedTitle == null) combinedPage?.returning?.close()
         combinedPage = requestedTitle
         var pendingTitle = requestedTitle
@@ -821,6 +888,8 @@ class MainActivity : ComponentActivity() {
     }.start()
 
     override fun onDestroy() {
+        combinedLibrariesDialog?.dismiss()
+        combinedLibrariesDialog = null
         combinedPage?.returning?.close()
         combinedPage = null
         if (registry != null) {

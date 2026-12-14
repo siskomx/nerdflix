@@ -26,6 +26,10 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import android.view.KeyEvent
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -292,20 +296,43 @@ fun PinScreen(name: String, wrong: Boolean, onSubmit: (String) -> Unit, onCancel
         withFrameNanos { }
         firstDigitFocus.requestFocus()
     }
-    Column(Modifier.fillMaxSize().padding(48.dp), Arrangement.spacedBy(16.dp), Alignment.CenterHorizontally) {
+    fun addDigit(digit: Char) {
+        if (pin.length < 8) pin += digit
+    }
+    fun deleteDigit() { pin = pin.dropLast(1) }
+    val remoteKeys = Modifier.onPreviewKeyEvent { event ->
+        val code = event.nativeKeyEvent.keyCode
+        val digit = when (code) {
+            in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> '0' + (code - KeyEvent.KEYCODE_0)
+            in KeyEvent.KEYCODE_NUMPAD_0..KeyEvent.KEYCODE_NUMPAD_9 -> '0' + (code - KeyEvent.KEYCODE_NUMPAD_0)
+            else -> null
+        }
+        when {
+            digit != null -> {
+                if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) addDigit(digit)
+                true
+            }
+            code == KeyEvent.KEYCODE_DEL || code == KeyEvent.KEYCODE_FORWARD_DEL -> {
+                if (event.type == KeyEventType.KeyDown) deleteDigit()
+                true
+            }
+            else -> false
+        }
+    }
+    Column(Modifier.fillMaxSize().then(remoteKeys).padding(48.dp), Arrangement.spacedBy(16.dp), Alignment.CenterHorizontally) {
         Text("PIN for $name", fontSize = 30.sp)
         Text("●".repeat(pin.length).ifEmpty { "Enter the PIN" }, fontSize = 28.sp, color = Color(0xFFAAAAAA))
         if (wrong) Text("Wrong PIN. Try again.", color = Color(0xFFFF8A80))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (digit in "1234567890") {
                 val focus = if (digit == '1') Modifier.focusRequester(firstDigitFocus) else Modifier
-                Button(onClick = { if (pin.length < 8) pin += digit }, modifier = focus) {
+                Button(onClick = { addDigit(digit) }, modifier = focus) {
                     Text("$digit", fontSize = 20.sp)
                 }
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { pin = pin.dropLast(1) }) { Text("Delete") }
+            Button(onClick = ::deleteDigit) { Text("Delete") }
             Button(onClick = { if (pin.length >= 4) { onSubmit(pin); pin = "" } }) { Text("OK") }
             Button(onClick = onCancel) { Text("Cancel") }
         }

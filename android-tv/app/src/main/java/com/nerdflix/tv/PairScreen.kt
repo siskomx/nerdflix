@@ -89,7 +89,7 @@ fun PairScreen(onPaired: () -> Unit, onHost: (() -> Unit)? = null) {
             Text("Nerdflix", fontSize = 36.sp)
             val p = pairing
             if (p == null) {
-                if (onHost != null) Pill("Host on this device") { onHost.invoke() }
+                if (onHost != null) Pill("Server on this device") { onHost.invoke() }
                 Text("Choose a server or enter an address such as nerdflix.local:8080", color = Color(0xFFAAAAAA))
                 Box(Modifier.background(Color(0xFF222222), RoundedCornerShape(8.dp)).padding(16.dp)) {
                     BasicTextField(address, { address = it }, singleLine = true, modifier = Modifier.onPreviewKeyEvent { if (it.type == KeyEventType.KeyDown && it.key == Key.DirectionDown) { focus.moveFocus(FocusDirection.Down); true } else false }, textStyle = TextStyle(color = Color.White, fontSize = 24.sp),

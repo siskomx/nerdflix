@@ -38,6 +38,7 @@ internal fun ProfileSettings(
     onServer: () -> Unit,
     bookmarks: TvBookmarks,
     update: TvUpdate?,
+    onHostSettings: (() -> Unit)?,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -72,6 +73,7 @@ internal fun ProfileSettings(
             Text("Version " + runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull().orEmpty())
             if (update != null) UpdateSettings(update)
             Pill("Change server", onClick = onServer)
+            if (onHostSettings != null) Pill("Server on this device", onClick = onHostSettings)
             Pill("On this device") { context.startActivity(Intent(context, DeviceLibraryActivity::class.java)) }
         }
         if (avatarProfile > 0) item {

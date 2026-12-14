@@ -37,17 +37,14 @@ import androidx.tv.material3.darkColorScheme
 import androidx.tv.material3.lightColorScheme
 
 class MainActivity : ComponentActivity() {
-    private var localSelection by mutableStateOf<LocalSelection?>(null)
+    private var hostSelection by mutableStateOf<HostEntry.Selection?>(null)
 
     @Deprecated("Activity compatibility bridge")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == HostEntry.REQUEST && resultCode == RESULT_OK) {
-            val address = data?.getStringExtra(HostEntry.ADDRESS) ?: return
-            val device = data.getStringExtra(HostEntry.DEVICE) ?: return
-            val hostId = data.getStringExtra(HostEntry.HOST_ID) ?: return
-            localSelection = LocalSelection(address, device, hostId)
+            hostSelection = HostEntry.selection(data)
         }
     }
 
@@ -65,14 +62,13 @@ class MainActivity : ComponentActivity() {
                 val background = if (light) Color(0xFFF4F4F4) else if (look.theme == "oled") Color.Black else Color(0xFF101010)
                 Surface(Modifier.fillMaxSize(), shape = RectangleShape, colors = SurfaceDefaults.colors(containerColor = background,
                     contentColor = if (light) Color.Black else Color.White)) {
-                    Root(localSelection, look, { look = it }) { localSelection = null }
+                    Root(hostSelection, look, { look = it }) { hostSelection = null }
                 }
             }
         }
     }
 }
 
-private class LocalSelection(val address: String, val device: String, val hostId: String)
 private class ReaderSelection(val kind: String, val id: String, val owner: Api.PlaybackOwner)
 private class PodcastSelection(val id: Int, val episode: Int?, val owner: Api.PlaybackOwner)
 private class CombinedSelection(val sources: List<CombinedSource>, primaryGrant: CombinedPinGrant?) {
@@ -81,7 +77,7 @@ private class CombinedSelection(val sources: List<CombinedSource>, primaryGrant:
 private class CombinedEntryPin(val label: String, val session: SourceConnection, val onVerified: (CombinedPinGrant) -> Unit)
 
 @Composable
-private fun Root(localSelection: LocalSelection?, look: TvLook, changeLook: (TvLook) -> Unit, selectionHandled: () -> Unit) {
+private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: (TvLook) -> Unit, selectionHandled: () -> Unit) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val activity = ctx as? MainActivity
     val hostSettings: (() -> Unit)? = activity?.takeIf(HostEntry::available)?.let { a -> { HostEntry.open(a, HostEntry.REQUEST) } }
@@ -284,75 +280,103 @@ private fun Root(localSelection: LocalSelection?, look: TvLook, changeLook: (TvL
         Api.switchTo(ctx, account)
         rev++
     }
-    LaunchedEffect(localSelection) {
-        if (localSelection != null) {
-            Api.enterLocal(localSelection.address, localSelection.device, localSelection.hostId)
-            resetProfileView(keepPlayback = true)
-            paired = Api.token.isNotEmpty()
-            rev++
-            selectionHandled()
+    fun enterCombined(mesh: Boolean = false) {
+        val a = activity ?: return
+        val initial = Api.selectedServer() ?: return
+        val current = initial.session() ?: return
+        fun stillSelected() = Api.selectedServer()?.session()?.let {
+            it.owner == current.owner && it.origin == current.origin
+        } == true
+        fun chooseLibraries(primaryGrant: CombinedPinGrant?) {
+            if (!stillSelected()) return
+            val choices = Api.servers().filter { it.id != current.owner.serverId && it.profiles.isNotEmpty() &&
+                (!it.local || it.origin == HostEntry.loopbackOrigin) }
+            if (choices.isEmpty()) {
+                android.widget.Toast.makeText(a, "Pair another library to use the combined view.", android.widget.Toast.LENGTH_LONG).show()
+                return
+            }
+            val picked = mutableMapOf<String, String>()
+            if (mesh) choices.forEach { server -> server.selectedProfile?.let { picked[server.id] = it } }
+            fun chooseProfiles() {
+                val active = Api.selectedServer() ?: return
+                if (!stillSelected()) return
+                val dialog = android.app.AlertDialog.Builder(a).setTitle("Choose a paired profile for each library")
+                    .setItems(choices.map { server ->
+                        val profile = server.profiles.firstOrNull { it.id == picked[server.id] }
+                        "${server.label} · ${profile?.label ?: "Excluded"}"
+                    }.toTypedArray()) { _, serverIndex ->
+                        val server = choices[serverIndex]
+                        android.app.AlertDialog.Builder(a).setTitle(server.label)
+                            .setItems((listOf("Exclude") + server.profiles.map { it.label }).toTypedArray()) { _, profileIndex ->
+                                if (profileIndex == 0) picked.remove(server.id)
+                                else picked[server.id] = server.profiles[profileIndex - 1].id
+                                chooseProfiles()
+                            }.setNegativeButton("Back") { _, _ -> chooseProfiles() }
+                            .setOnCancelListener { chooseProfiles() }.show()
+                    }
+                    .setNegativeButton("Cancel", null).setPositiveButton("Open") { _, _ ->
+                        if (!stillSelected()) return@setPositiveButton
+                        val peers = Api.servers().mapNotNull { server ->
+                            picked[server.id]?.let { server.session(it) }?.let { CombinedSource(server.label, it) }
+                        }
+                        if (peers.isNotEmpty()) {
+                            if (active.local || peers.any { it.session.origin == HostEntry.loopbackOrigin }) {
+                                HostEntry.mode = HostEntry.MESH
+                            }
+                            combined = CombinedSelection(listOf(CombinedSource(active.label, current)) + peers, primaryGrant)
+                        }
+                    }.show()
+                dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).isEnabled = picked.isNotEmpty()
+            }
+            chooseProfiles()
         }
+        scope.launch {
+            val access = combinedAccess(current)
+            if (!stillSelected()) return@launch
+            when (access) {
+                CombinedAccess.Open -> chooseLibraries(null)
+                CombinedAccess.PinRequired -> {
+                    val profile = initial.profiles.first { it.id == current.owner.profileId }
+                    combinedPin = CombinedEntryPin(profile.label, current, ::chooseLibraries)
+                }
+                CombinedAccess.Unavailable -> android.app.AlertDialog.Builder(a)
+                    .setMessage("All libraries requires a verified adult profile.").setPositiveButton("OK", null).show()
+            }
+        }
+    }
+    fun returnToClient() {
+        if (!Api.hasLocalServer()) return
+        val localPlayback = playing?.source?.owner?.serverId?.startsWith("local:") == true
+        Api.returnToClient()
+        resetProfileView(keepPlayback = !localPlayback)
+        adding = false
+        paired = Api.token.isNotEmpty()
+        rev++
+    }
+    LaunchedEffect(Unit) {
+        HostEntry.runningOrigin.collect { if (it == null) returnToClient() }
+    }
+    LaunchedEffect(hostSelection) {
+        when (val selection = hostSelection ?: return@LaunchedEffect) {
+            HostEntry.Selection.Client -> returnToClient()
+            is HostEntry.Selection.Local -> {
+                if (selection.address == HostEntry.loopbackOrigin) {
+                    Api.enterLocal(selection.address, selection.device, selection.hostId)
+                    resetProfileView(keepPlayback = true)
+                    adding = false
+                    paired = Api.token.isNotEmpty()
+                    rev++
+                    if (selection.mesh) enterCombined(mesh = true)
+                }
+            }
+        }
+        selectionHandled()
     }
 
     fun chooseServer() {
         val a = activity ?: return
         val sources = Api.servers()
         val labels = sources.map { it.label } + listOf("Add server", "Server settings", "All libraries")
-        fun enterCombined() {
-            val initial = Api.selectedServer() ?: return
-            val current = initial.session() ?: return
-            fun stillSelected() = Api.selectedServer()?.session()?.let {
-                it.owner == current.owner && it.origin == current.origin
-            } == true
-            fun chooseLibraries(primaryGrant: CombinedPinGrant?) {
-                if (!stillSelected()) return
-                val choices = Api.servers().filter { it.id != current.owner.serverId && it.profiles.isNotEmpty() }
-                if (choices.isEmpty()) return
-                val picked = mutableMapOf<String, String>()
-                fun chooseProfiles() {
-                    val active = Api.selectedServer() ?: return
-                    if (!stillSelected()) return
-                    val dialog = android.app.AlertDialog.Builder(a).setTitle("Choose a paired profile for each library")
-                        .setItems(choices.map { server ->
-                            val profile = server.profiles.firstOrNull { it.id == picked[server.id] }
-                            "${server.label} · ${profile?.label ?: "Excluded"}"
-                        }.toTypedArray()) { _, serverIndex ->
-                            val server = choices[serverIndex]
-                            android.app.AlertDialog.Builder(a).setTitle(server.label)
-                                .setItems((listOf("Exclude") + server.profiles.map { it.label }).toTypedArray()) { _, profileIndex ->
-                                    if (profileIndex == 0) picked.remove(server.id)
-                                    else picked[server.id] = server.profiles[profileIndex - 1].id
-                                    chooseProfiles()
-                                }.setNegativeButton("Back") { _, _ -> chooseProfiles() }
-                                .setOnCancelListener { chooseProfiles() }.show()
-                        }
-                        .setNegativeButton("Cancel", null).setPositiveButton("Open") { _, _ ->
-                            if (!stillSelected()) return@setPositiveButton
-                            val peers = Api.servers().mapNotNull { server ->
-                                picked[server.id]?.let { server.session(it) }?.let { CombinedSource(server.label, it) }
-                            }
-                            if (peers.isNotEmpty()) {
-                                combined = CombinedSelection(listOf(CombinedSource(active.label, current)) + peers, primaryGrant)
-                            }
-                        }.show()
-                    dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).isEnabled = picked.isNotEmpty()
-                }
-                chooseProfiles()
-            }
-            scope.launch {
-                val access = combinedAccess(current)
-                if (!stillSelected()) return@launch
-                when (access) {
-                    CombinedAccess.Open -> chooseLibraries(null)
-                    CombinedAccess.PinRequired -> {
-                        val profile = initial.profiles.first { it.id == current.owner.profileId }
-                        combinedPin = CombinedEntryPin(profile.label, current, ::chooseLibraries)
-                    }
-                    CombinedAccess.Unavailable -> android.app.AlertDialog.Builder(a)
-                        .setMessage("All libraries requires a verified adult profile.").setPositiveButton("OK", null).show()
-                }
-            }
-        }
         android.app.AlertDialog.Builder(a).setTitle("Libraries").setItems(labels.toTypedArray()) { _, index ->
             if (index < sources.size) {
                 val server = sources[index]
@@ -518,7 +542,7 @@ private fun Root(localSelection: LocalSelection?, look: TvLook, changeLook: (TvL
             androidx.compose.runtime.key(rev) { androidx.compose.animation.Crossfade(tab, animationSpec = androidx.compose.animation.core.tween(200), label = "tab") { tab -> when (tab) {
                 "Movies" -> MoviesTab({ movie = it }, playSingle)
                 "Web" -> WebCatalogue(featureOwner) { webTitle = it }
-                "Settings" -> ProfileSettings(featureOwner, look, changeLook, ::chooseServer, bookmarks, update)
+                "Settings" -> ProfileSettings(featureOwner, look, changeLook, ::chooseServer, bookmarks, update, hostSettings)
                 "Shows" -> ShowsTab { show = it }
                 "Music" -> MusicTab({ album = it }, ::startPlayback, { goTab(it) })
                 "Podcasts" -> PodcastsTab { pod = PodcastSelection(it, null, Api.mediaOwner("podcast", it.toString())) }

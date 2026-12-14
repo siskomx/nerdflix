@@ -7,12 +7,20 @@ import android.os.Handler
 import android.os.Looper
 import android.content.Context
 import android.content.Intent
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 object HostEntry {
     @Volatile private var lanAddress: String? = null
+    private val origins = MutableStateFlow<String?>(null)
+    internal val runningOrigin = origins.asStateFlow()
+    internal val loopbackOrigin: String? get() = origins.value
+    @Volatile internal var mode = LOCAL
 
-    internal fun rememberLanAddress(address: String?) {
-        lanAddress = address
+    internal fun rememberAddresses(address: String?, lan: String?) {
+        origins.value = address?.let { "http://$it" }
+        if (address == null) mode = LOCAL
+        lanAddress = lan
     }
 
     internal fun isOwnLanAddress(address: String): Boolean = address == lanAddress
@@ -31,6 +39,24 @@ object HostEntry {
     fun open(activity: Activity, requestCode: Int) {
         @Suppress("DEPRECATION")
         activity.startActivityForResult(intent(activity), requestCode)
+    }
+
+    internal sealed interface Selection {
+        data object Client : Selection
+        class Local(val address: String, val device: String, val hostId: String, val mesh: Boolean) : Selection
+    }
+
+    internal fun selection(result: Intent?): Selection? {
+        return when (result?.getStringExtra(MODE)) {
+            CLIENT -> Selection.Client
+            LOCAL, MESH -> {
+                val address = result.getStringExtra(ADDRESS)?.takeIf { it == loopbackOrigin } ?: return null
+                val device = result.getStringExtra(DEVICE)?.takeIf { it.isNotBlank() } ?: return null
+                val hostId = result.getStringExtra(HOST_ID)?.takeIf { it.isNotBlank() } ?: return null
+                Selection.Local(address, device, hostId, result.getStringExtra(MODE) == MESH)
+            }
+            else -> null
+        }
     }
 
     private var tracking = false
@@ -63,5 +89,9 @@ object HostEntry {
     const val REQUEST = 620
     const val ADDRESS = "com.nerdflix.host.ADDRESS"
     const val HOST_ID = "com.nerdflix.host.HOST_ID"
+    const val MODE = "com.nerdflix.host.MODE"
+    const val LOCAL = "local"
+    const val MESH = "mesh"
+    const val CLIENT = "client"
     const val DEVICE = "com.nerdflix.host.DEVICE"
 }

@@ -63,7 +63,6 @@ fun TvTab(favs: List<String>, favsReady: Boolean, onFav: (String) -> Unit, onPla
     var country by rememberSaveable { mutableStateOf("") }
     var countries by remember { mutableStateOf(emptyList<String>()) }
     var revision by rememberSaveable { mutableIntStateOf(0) }
-    var cached by remember(owner) { mutableStateOf<LiveGuide?>(null) }
     val at = if (shift == 0) null else (System.currentTimeMillis() + shift * 3_600_000L).let { it - it % 1_800_000L }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.padding(horizontal = 48.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -86,7 +85,7 @@ fun TvTab(favs: List<String>, favsReady: Boolean, onFav: (String) -> Unit, onPla
         }
         Box(Modifier.weight(1f)) {
             if (recs) RecordingsList(owner) else GuideBody(owner, shift, at, q.trim().lowercase(), kind,
-                favs, favsReady, language, country, revision, { cached }, { cached = it; countries = it.countries.ifEmpty { countries } },
+                favs, favsReady, language, country, revision, { countries = it.countries.ifEmpty { countries } },
                 onFav, onPlay)
         }
     }
@@ -105,8 +104,7 @@ private fun GuideBody(
     language: String,
     country: String,
     revision: Int,
-    cached: () -> LiveGuide?,
-    save: (LiveGuide) -> Unit,
+    updateFacets: (LiveGuide) -> Unit,
     onFav: (String) -> Unit,
     onPlay: (Item) -> Unit,
 ) {
@@ -116,16 +114,16 @@ private fun GuideBody(
     Load(listOf(shift, language, country, revision), {
         var offline = false
         val live = try {
-            Api.liveLineup(at, owner = owner, language = language, country = country).also(save)
+            Api.liveLineup(at, owner = owner, language = language, country = country).also(updateFacets)
         } catch (error: CancellationException) { throw error }
         catch (error: java.io.IOException) {
-            if (error.message?.startsWith("HTTP ") == true) throw error
-            val previous = cached() ?: throw error
+            if (!offlineLiveFailure(error)) throw error
+            val previous = Api.offlineLineup(owner, language = language, country = country) ?: throw error
             offline = true
-            previous.copy(channels = previous.channels.filter { it.publicUrl != null })
+            previous.also(updateFacets)
         }
         val library = try {
-            Api.libraryGuide(at, owner)
+            if (offline) emptyList() else Api.libraryGuide(at, owner)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {

@@ -9,7 +9,7 @@ import java.util.UUID
 
 data class MediaOwner(val serverId: String, val profileId: String, val mediaKind: String, val mediaId: String)
 
-class SourceConnection(val owner: MediaOwner, val origin: String, private val credential: String) {
+class SourceConnection(val owner: MediaOwner, val origin: String, internal val credential: String) {
     internal val sessionGeneration by lazy { UUID.randomUUID().toString() }
     internal fun matchesCredential(value: String) = credential == value
     fun forMedia(kind: String, id: String) = SourceConnection(owner.copy(mediaKind = kind, mediaId = id), origin, credential)
