@@ -63,7 +63,9 @@ impl Transport {
             let trailing = self.buffered.split_off(complete);
             let packets = Bytes::from(std::mem::replace(&mut self.buffered, trailing));
             if packets
-                .chunks_exact(TS_PACKET)
+                .as_chunks::<TS_PACKET>()
+                .0
+                .iter()
                 .any(|packet| packet[0] != 0x47)
             {
                 return Err("the tuner sent a damaged MPEG transport stream");

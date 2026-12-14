@@ -523,9 +523,7 @@ async fn mount(state: &Shared, id: i64) -> ApiResult<PathBuf> {
 }
 
 pub fn start(state: &Shared) -> Option<tokio::task::JoinHandle<()>> {
-    if state.mounts.dir.is_none() {
-        return None;
-    }
+    state.mounts.dir.as_ref()?;
     let state = state.clone();
     Some(tokio::spawn(async move {
         let Ok(ids) = with_db(state.clone(), |db, _| {

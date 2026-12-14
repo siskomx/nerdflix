@@ -889,7 +889,7 @@ async fn embedded_dvr_records_into_explicit_destination() -> anyhow::Result<()> 
     let tuner_url = format!("http://{}/channel.ts", tuner.local_addr()?);
     let packet = {
         let mut data = vec![0xff; TS_PACKET * 8];
-        for ts in data.chunks_exact_mut(TS_PACKET) {
+        for ts in data.as_chunks_mut::<TS_PACKET>().0 {
             ts[..4].copy_from_slice(&[0x47, 0x1f, 0xff, 0x10]);
         }
         Bytes::from(data)
@@ -965,7 +965,9 @@ async fn embedded_dvr_records_into_explicit_destination() -> anyhow::Result<()> 
     assert!(!bytes.is_empty() && bytes.len() % TS_PACKET == 0);
     assert!(
         bytes
-            .chunks_exact(TS_PACKET)
+            .as_chunks::<TS_PACKET>()
+            .0
+            .iter()
             .all(|packet| packet[0] == 0x47)
     );
     assert!(std::fs::read_dir(media)?.next().is_none());

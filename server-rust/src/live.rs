@@ -845,10 +845,9 @@ async fn channel_health(state: &Shared, row: &Value) -> Option<ChannelHealth> {
     }
     if (via_vpn || stream.plain)
         && let Some(proxy) = state.vpn.proxy()
+        && probe_stream(&stream, Some(proxy)).await
     {
-        if probe_stream(&stream, Some(proxy)).await {
-            return Some(ChannelHealth::Vpn);
-        }
+        return Some(ChannelHealth::Vpn);
     }
     if via_vpn && state.vpn.proxy().is_none() {
         return None;
@@ -1391,7 +1390,7 @@ fn m3u(text: &str) -> (Vec<Imported>, Option<String>) {
                         .filter(|s| !s.is_empty())
                         .map(String::as_str)
                         .or_else(|| id_country(epg.as_deref()?))
-                        .map(|value| nerdflix_library_core::media_decisions::country_key(value)),
+                        .map(nerdflix_library_core::media_decisions::country_key),
                     epg,
                     stream: Some(line.into()),
                     lang: attr
@@ -1952,6 +1951,28 @@ fn scan_source(state: Shared, id: i64) {
     });
 }
 
+pub fn start_refresh(state: &Shared) -> tokio::task::JoinHandle<()> {
+    let state = Arc::downgrade(state);
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+            let Some(state) = state.upgrade() else {
+                break;
+            };
+            let stale = now_ms() - 12 * 3_600_000;
+            let sources = with_db(state.clone(), move |db, _| {
+                let mut query = db.prepare(
+                    "SELECT id FROM live_sources WHERE enabled=1 AND coalesce(refreshed_at,0)<? ORDER BY id",
+                )?;
+                Ok(query.query_map([stale], |row| row.get(0))?.collect::<Result<Vec<i64>, _>>()?)
+            }).await;
+            for id in sources.unwrap_or_default() {
+                let _ = refresh_source(state.clone(), id).await;
+            }
+        }
+    })
+}
+
 #[cfg(test)]
 mod parity_tests {
     use super::*;
@@ -2052,26 +2073,4 @@ mod parity_tests {
         .unwrap();
         assert_eq!(checked, [1, 2]);
     }
-}
-
-pub fn start_refresh(state: &Shared) -> tokio::task::JoinHandle<()> {
-    let state = Arc::downgrade(state);
-    tokio::spawn(async move {
-        loop {
-            tokio::time::sleep(Duration::from_secs(3600)).await;
-            let Some(state) = state.upgrade() else {
-                break;
-            };
-            let stale = now_ms() - 12 * 3_600_000;
-            let sources = with_db(state.clone(), move |db, _| {
-                let mut query = db.prepare(
-                    "SELECT id FROM live_sources WHERE enabled=1 AND coalesce(refreshed_at,0)<? ORDER BY id",
-                )?;
-                Ok(query.query_map([stale], |row| row.get(0))?.collect::<Result<Vec<i64>, _>>()?)
-            }).await;
-            for id in sources.unwrap_or_default() {
-                let _ = refresh_source(state.clone(), id).await;
-            }
-        }
-    })
 }

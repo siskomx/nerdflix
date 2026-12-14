@@ -57,7 +57,7 @@ jobs:
       - name: Stage client and host JNI
         shell: pwsh
         run: |
-          sdkmanager "ndk;29.0.14206865"
+          & "$env:ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;29.0.14206865"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           rustup target add aarch64-linux-android x86_64-linux-android armv7-linux-androideabi
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

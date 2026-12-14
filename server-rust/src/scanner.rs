@@ -470,7 +470,7 @@ fn scan_root_transaction(
                 ],
                 |row| row.get(0),
             )?;
-            index_media(&tx, id, &key)?;
+            index_media(tx, id, &key)?;
         }
     }
     apply_edits(tx)?;
