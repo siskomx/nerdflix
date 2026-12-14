@@ -460,6 +460,8 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
                 } }
             }
         }
+        // Nothing to draw until the server answers; a web title can take most of a minute to resolve.
+        if (pb == null && cast == null && error.isEmpty() && !radio) Text(if (webVideo) "Finding the stream. This can take a minute…" else "Loading…", fontSize = 20.sp, color = Color.White, modifier = Modifier.align(Alignment.Center).background(Color(0xCC000000), androidx.compose.foundation.shape.RoundedCornerShape(8.dp)).padding(horizontal = 18.dp, vertical = 10.dp))
         cast?.let { Text("Casting to ${it.name}  (Menu: stop)", Modifier.align(Alignment.TopCenter).padding(24.dp).background(Color(0xCC000000)).padding(8.dp)) }
         if (error.isNotEmpty()) Column(Modifier.align(Alignment.Center).background(Color(0xE6101010), androidx.compose.foundation.shape.RoundedCornerShape(12.dp)).padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
             val retryFocus = remember { androidx.compose.ui.focus.FocusRequester() }

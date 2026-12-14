@@ -219,7 +219,7 @@ private fun GuideBody(
             else scope.launch { note = runCatching { Api.record(owner.forMedia("live", ch.toString()), ch, p.title, p.start, p.end); "Scheduled: ${p.title}" }.getOrElse { "Could not schedule (${it.message}; needs an admin profile)" } }
         }
         panel?.let { (r, p, index) ->
-            ProgPanel(owner, r, p, now, r.fav in favs, { panel = null },
+            ProgPanel(owner, r, p, System.currentTimeMillis(), r.fav in favs, { panel = null },
                 { panel = null; returnRow = r.key; returnProgramme = index; r.tune() }, { record(r, p) }, { onFav(r.fav) })
         }
         Column(Modifier.fillMaxSize().onPreviewKeyEvent { e ->
