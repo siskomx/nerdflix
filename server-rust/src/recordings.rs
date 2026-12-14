@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    io::ErrorKind,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
@@ -16,7 +17,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use tokio::{
     io::AsyncWriteExt,
-    sync::{Notify, oneshot},
+    process::{Child, ChildStdin},
+    sync::{Notify, oneshot, watch},
+    task::{JoinHandle, JoinSet},
 };
 
 use crate::{
@@ -33,7 +36,10 @@ use crate::{
 pub struct Recorder {
     control: Mutex<HashMap<i64, oneshot::Sender<()>>>,
     wake: Arc<Notify>,
+    stopping: watch::Sender<bool>,
 }
+
+const STOPPED: &str = "the server stopped during the recording";
 
 const ROW: &str =
     "id,channel_id channelId,channel,title,start,stop,status,error,rule_id ruleId,file";
@@ -259,28 +265,106 @@ async fn remove_rule(
     .await
 }
 
-pub fn start(state: &Shared) {
+pub fn start(state: &Shared) -> JoinHandle<()> {
     let wake = state.recorder.wake.clone();
+    let mut stopping = state.recorder.stopping.subscribe();
     let state = Arc::downgrade(state);
     tokio::spawn(async move {
-        if let Some(state) = state.upgrade() {
-            let _=with_db(state,|db,_|{
-                db.execute("UPDATE recordings SET status='failed',error='the server stopped during the recording' WHERE status='recording'",[])?;
-                Ok(())
-            }).await;
+        if let Some(state) = state.upgrade()
+            && recover_staging(state).await.is_err()
+        {
+            eprintln!("Nerdflix interrupted recording recovery failed");
         }
+        let mut workers = JoinSet::new();
         let mut interval = tokio::time::interval(Duration::from_secs(15));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
-            tokio::select! {_=interval.tick()=>{},_=wake.notified()=>{}}
+            tokio::select! {
+                biased;
+                _ = wait_for_stop(&mut stopping) => break,
+                result = workers.join_next(), if !workers.is_empty() => {
+                    if let Some(Err(error)) = result {
+                        eprintln!("Nerdflix recording worker failed: {error}");
+                    }
+                    continue;
+                }
+                _ = interval.tick() => {}
+                _ = wake.notified() => {}
+            }
             let Some(state) = state.upgrade() else {
                 break;
             };
-            if tick(state).await.is_err() {
+            if tick(state, &mut workers).await.is_err() {
                 eprintln!("Nerdflix recording scheduler failed");
             }
         }
-    });
+        while let Some(result) = workers.join_next().await {
+            if let Err(error) = result {
+                eprintln!("Nerdflix recording worker failed: {error}");
+            }
+        }
+    })
+}
+
+impl Recorder {
+    pub fn stop(&self) {
+        self.stopping.send_replace(true);
+    }
+}
+
+async fn wait_for_stop(stopping: &mut watch::Receiver<bool>) {
+    let _ = stopping.wait_for(|stopping| *stopping).await;
+}
+
+async fn recover_staging(state: Shared) -> ApiResult<()> {
+    let dir = Path::new(&state.media_root).join("Recordings");
+    let directory = dir.to_string_lossy().into_owned();
+    let names = with_db(state.clone(), |db, _| {
+        db.execute(
+            "UPDATE recordings SET status='failed',error=? WHERE status='recording'",
+            [STOPPED],
+        )?;
+        let mut select = db.prepare("SELECT name FROM recording_staging WHERE directory=?")?;
+        let names = select
+            .query_map([directory], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(names)
+    })
+    .await?;
+    if names.is_empty()
+        || !tokio::fs::metadata(&dir)
+            .await
+            .is_ok_and(|info| info.is_dir())
+    {
+        return Ok(());
+    }
+    for name in names {
+        if !name
+            .strip_prefix(".recording-")
+            .and_then(|name| name.strip_suffix(".part"))
+            .is_some_and(|id| id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit()))
+        {
+            continue;
+        }
+        let path = dir.join(&name);
+        let removed = match tokio::fs::symlink_metadata(&path).await {
+            Ok(info) if info.is_file() => tokio::fs::remove_file(path).await.is_ok(),
+            Err(error) if error.kind() == ErrorKind::NotFound => true,
+            _ => false,
+        };
+        if removed {
+            forget_staging(state.clone(), name).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn forget_staging(state: Shared, name: String) -> ApiResult<()> {
+    with_db(state, move |db, _| {
+        db.execute("DELETE FROM recording_staging WHERE name=?", [name])?;
+        Ok(())
+    })
+    .await
 }
 
 fn expand(db: &Connection, now: i64) -> ApiResult<()> {
@@ -297,7 +381,7 @@ fn expand(db: &Connection, now: i64) -> ApiResult<()> {
     Ok(())
 }
 
-async fn tick(state: Shared) -> ApiResult<()> {
+async fn tick(state: Shared, workers: &mut JoinSet<()>) -> ApiResult<()> {
     let due=with_db(state.clone(),|db,state|{
         let now=now_ms();
         let tx=db.transaction()?;
@@ -309,7 +393,10 @@ async fn tick(state: Shared) -> ApiResult<()> {
         Ok(due)
     }).await?;
     for row in due {
-        begin(state.clone(), row).await?;
+        if *state.recorder.stopping.borrow() {
+            break;
+        }
+        begin(state.clone(), row, workers).await?;
     }
     Ok(())
 }
@@ -394,11 +481,17 @@ async fn fail(state: Shared, id: i64, status: &'static str) -> ApiResult<()> {
     }).await
 }
 
-async fn begin(state: Shared, row: Value) -> ApiResult<()> {
+async fn begin(state: Shared, row: Value, workers: &mut JoinSet<()>) -> ApiResult<()> {
     let id = row["id"].as_i64().unwrap();
     let channel = row["channelId"].as_i64().unwrap();
     let stop = row["stop"].as_i64().unwrap();
-    let Ok(stream) = live::resolve(state.clone(), channel).await else {
+    let mut stopping = state.recorder.stopping.subscribe();
+    let stream = tokio::select! {
+        biased;
+        _ = wait_for_stop(&mut stopping) => return Ok(()),
+        stream = live::resolve(state.clone(), channel) => stream,
+    };
+    let Ok(stream) = stream else {
         return fail(state, id, "the channel is unavailable").await;
     };
     let Some(tuner) = state.playback.reserve_tuner(stream.source, stream.max) else {
@@ -438,6 +531,9 @@ async fn begin(state: Shared, row: Value) -> ApiResult<()> {
     let dst = dir.join(&file);
     let (send, stop_signal) = oneshot::channel();
     let staged = with_db(state.clone(), move |db, state| {
+        if *state.recorder.stopping.borrow() {
+            return Ok(false);
+        }
         let changed = db.execute(
             "UPDATE recordings SET status='recording',file=? WHERE id=? AND status='scheduled'",
             params![file, id],
@@ -451,7 +547,7 @@ async fn begin(state: Shared, row: Value) -> ApiResult<()> {
     if !staged {
         return Ok(());
     }
-    tokio::spawn(async move {
+    workers.spawn(async move {
         let _tuner = tuner;
         if record(state.clone(), id, relay, seconds, stop_signal, dst)
             .await
@@ -469,36 +565,100 @@ async fn record(
     id: i64,
     relay: Relay,
     seconds: i64,
-    mut stop: oneshot::Receiver<()>,
+    stop: oneshot::Receiver<()>,
     dst: PathBuf,
 ) -> ApiResult<()> {
+    if *state.recorder.stopping.borrow() {
+        return fail(state, id, STOPPED).await;
+    }
+    let dir = dst.parent().ok_or_else(ApiError::missing)?;
+    let name = format!(
+        ".recording-{}.part",
+        hex::encode(rand::random::<[u8; 16]>())
+    );
+    let path = dir.join(&name);
+    let directory = dir.to_string_lossy().into_owned();
+    let registered = name.clone();
+    with_db(state.clone(), move |db, _| {
+        db.execute(
+            "INSERT INTO recording_staging(name,directory) VALUES (?,?)",
+            params![registered, directory],
+        )?;
+        Ok(())
+    })
+    .await?;
+    let mut options = tokio::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    if let Err(error) = options.open(&path).await {
+        let _ = forget_staging(state, name).await;
+        return Err(ApiError::internal(error));
+    }
+    let staging = tempfile::TempPath::try_from_path(path.clone()).map_err(ApiError::internal)?;
+    let result = capture(state.clone(), id, relay, seconds, stop, dst, staging).await;
+    if tokio::fs::symlink_metadata(&path)
+        .await
+        .is_err_and(|error| error.kind() == ErrorKind::NotFound)
+    {
+        let _ = forget_staging(state, name).await;
+    }
+    result
+}
+
+async fn capture(
+    state: Shared,
+    id: i64,
+    relay: Relay,
+    seconds: i64,
+    mut stop: oneshot::Receiver<()>,
+    dst: PathBuf,
+    staging: tempfile::TempPath,
+) -> ApiResult<()> {
+    let mut stopping = state.recorder.stopping.subscribe();
+    if *stopping.borrow() {
+        return fail(state, id, STOPPED).await;
+    }
     let dir = dst.parent().ok_or_else(ApiError::missing)?.to_owned();
-    let staging = tempfile::Builder::new()
-        .prefix(".recording-")
-        .suffix(".part")
-        .tempfile_in(&dir)
-        .map_err(ApiError::internal)?
-        .into_temp_path();
     let mut child = state
         .playback
         .record(&relay, seconds, &staging)
         .map_err(ApiError::internal)?;
     let mut input = child.stdin.take();
-    tokio::select! {
-        result=tokio::time::timeout(Duration::from_secs((seconds+30) as u64),child.wait())=>{
-            if !result.is_ok_and(|result|result.is_ok()){let _=child.kill().await;}
+    let interrupted = tokio::select! {
+        biased;
+        _ = wait_for_stop(&mut stopping) => {
+            if !stop_capture(&mut child, input.take()).await {
+                return fail(state, id, STOPPED).await;
+            }
+            true
         }
-        _=&mut stop=>{
-            if let Some(mut input)=input.take(){let _=input.write_all(b"q\n").await;}
-            if tokio::time::timeout(Duration::from_secs(3),child.wait()).await.is_err(){let _=child.kill().await;}
+        result = tokio::time::timeout(Duration::from_secs((seconds+30) as u64), child.wait()) => {
+            if !result.is_ok_and(|result| result.is_ok()) {
+                let _ = child.kill().await;
+            }
+            false
         }
-    }
+        _ = &mut stop => {
+            stop_capture(&mut child, input.take()).await;
+            false
+        }
+    };
     let size = tokio::fs::metadata(&staging)
         .await
         .map_err(ApiError::internal)?
         .len();
     if size == 0 {
-        return fail(state, id, "no signal from the channel").await;
+        return fail(
+            state,
+            id,
+            if interrupted {
+                STOPPED
+            } else {
+                "no signal from the channel"
+            },
+        )
+        .await;
     }
     let output = dst.clone();
     tokio::task::spawn_blocking(move || staging.persist_noclobber(output))
@@ -509,6 +669,19 @@ async fn record(
         finish_recording(db, id, &dst, size, &dir)
     })
     .await
+}
+
+async fn stop_capture(child: &mut Child, input: Option<ChildStdin>) -> bool {
+    if let Some(mut input) = input {
+        let _ = input.write_all(b"q\n").await;
+    }
+    match tokio::time::timeout(Duration::from_secs(3), child.wait()).await {
+        Ok(Ok(status)) => status.success(),
+        _ => {
+            let _ = child.kill().await;
+            false
+        }
+    }
 }
 
 fn finish_recording(
@@ -558,5 +731,67 @@ fn cancelled_recording_skips_catalog_and_retention() {
             .get::<_, String>(0))
             .unwrap(),
         "cancelled"
+    );
+}
+
+#[test]
+fn retention_removes_old_and_watched_recordings_from_disk_and_catalog() {
+    let mut db = crate::db::open(Path::new(":memory:")).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    db.execute(
+        "INSERT INTO recording_rules (id, channel_id, title, keep, delete_watched)
+        VALUES (1, 1, 'Fixture show', 2, 1)",
+        [],
+    )
+    .unwrap();
+    for id in 1_i64..=4 {
+        let name = format!("recording {id}.mkv");
+        let file = directory.path().join(&name);
+        std::fs::write(&file, b"fixture").unwrap();
+        db.execute(
+            "INSERT INTO recordings (id, channel_id, channel, title, start, stop, status, rule_id, file)
+            VALUES (?1, 1, 'A', 'Fixture show', ?1, ?2, 'done', 1, ?3)",
+            params![id, id + 1, name],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO media (id, path, title, kind, size) VALUES (?, ?, 'Fixture show', 'video', 7)",
+            params![id, file.to_str().unwrap()],
+        )
+        .unwrap();
+    }
+    db.execute(
+        "INSERT INTO progress (profile_id, media_id, pos, duration, watched, updated)
+        VALUES (1, 3, 60, 60, 1, 1000)",
+        [],
+    )
+    .unwrap();
+
+    prune(&mut db, directory.path()).unwrap();
+    prune(&mut db, directory.path()).unwrap();
+
+    for id in 1..=4 {
+        let remaining = id == 4;
+        assert_eq!(
+            directory
+                .path()
+                .join(format!("recording {id}.mkv"))
+                .exists(),
+            remaining
+        );
+        for table in ["recordings", "media"] {
+            let sql = format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE id=?)");
+            assert_eq!(
+                db.query_row(&sql, [id], |row| row.get::<_, bool>(0))
+                    .unwrap(),
+                remaining
+            );
+        }
+    }
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM progress", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        0,
     );
 }

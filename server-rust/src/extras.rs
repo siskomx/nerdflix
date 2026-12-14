@@ -105,12 +105,20 @@ async fn handoff(
 async fn take_handoff(
     State(state): State<Shared>,
     Extension(p): Extension<Principal>,
+    method: Method,
 ) -> Json<Value> {
-    let handoff =
-        p.id.and_then(|id| state.extras.handoffs.lock().unwrap().remove(&id))
-            .filter(|(at, _)| at.elapsed() < Duration::from_secs(120))
-            .map(|(_, value)| value)
-            .unwrap_or_else(|| json!({}));
+    let handoff = p.id.and_then(|id| {
+        let mut queue = state.extras.handoffs.lock().unwrap();
+        if method == Method::HEAD {
+            queue.get(&id).cloned()
+        } else {
+            queue.remove(&id)
+        }
+    });
+    let handoff = handoff
+        .filter(|(at, _)| at.elapsed() < Duration::from_secs(120))
+        .map(|(_, value)| value)
+        .unwrap_or_else(|| json!({}));
     Json(handoff)
 }
 

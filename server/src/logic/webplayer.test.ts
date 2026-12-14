@@ -1,16 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 // @ts-ignore plain browser ES modules without types
-import { zapIndexes, channelByNumber, loadGuard } from "../../../web/zap.js";
+import { zapModes, zapIndexes, channelByNumber, loadGuard } from "../../../web/zap.js";
 
 const ids = [10, 11, 12, 13];
 const key = (i: number) => "l" + ids[i];
 
 test("zapping: all channels unless zapping favourites with at least two to go through", () => {
-  assert.deepEqual(zapIndexes(ids, 10, key, new Set(), false), [0, 1, 2, 3]);
-  assert.deepEqual(zapIndexes(ids, 10, key, undefined, true), [0, 1, 2, 3]);
-  assert.deepEqual(zapIndexes(ids, 10, key, new Set(["l12"]), true), [0, 2]); // favourite + the one you are on
-  assert.deepEqual(zapIndexes(ids, 12, key, new Set(["l12"]), true), [0, 1, 2, 3]); // only the current one is a favourite: nowhere to zap
+  assert.deepEqual(zapIndexes(ids, 10, key, new Set(), "all"), [0, 1, 2, 3]);
+  assert.deepEqual(zapIndexes(ids, 10, key, undefined, "favs"), [0, 1, 2, 3]);
+  assert.deepEqual(zapIndexes(ids, 10, key, new Set(["l12"]), "favs"), [0, 2]); // favourite + the one you are on
+  assert.deepEqual(zapIndexes(ids, 12, key, new Set(["l12"]), "favs"), [0, 1, 2, 3]); // only the current one is a favourite: nowhere to zap
 });
 
 test("number pad: matches the channel number or the digits of a label like 2.1", () => {
@@ -34,4 +34,12 @@ test("overlapping loads: only the newest is current and a stale one releases its
   assert.equal(a.stale({ sid: "a" }), true);
   assert.deepEqual(dropped, [{ sid: "a" }]);
   assert.equal(b.stale({ sid: "b" }), false);
+});
+
+test("TV group selection, fallback and last channel", () => {
+  const list = ids.map((id, i) => ({ id, group: ["News", "Sports", "Sports", "all"][i] }));
+  assert.deepEqual(zapModes(list, new Set(["l10"])), ["all", "favs", "group:News", "group:Sports", "group:all"]);
+  assert.deepEqual(zapIndexes(ids, 10, key, undefined, "group:Sports", list), [0, 1, 2]);
+  assert.deepEqual(zapIndexes(ids, 10, key, undefined, "group:News", list), [0, 1, 2, 3]);
+  assert.equal(channelByNumber(list, "0", 12), 2);
 });

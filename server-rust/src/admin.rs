@@ -93,6 +93,9 @@ async fn app_binary(state: Shared, file: &str) -> ApiResult<Response> {
 }
 
 pub fn disk(path: &Path) -> Option<(u64, u64)> {
+    // On Windows fs2 can report volume statistics for a missing path.
+    #[cfg(windows)]
+    std::fs::metadata(path).ok()?;
     let stats = fs2::statvfs(path).ok()?;
     Some((stats.total_space(), stats.available_space()))
 }
@@ -178,75 +181,96 @@ async fn run_backup(state: Shared) -> anyhow::Result<()> {
     else {
         return Ok(());
     };
-    let result = async {
-        let mut destinations = Vec::new();
-        if let Some(dir) = copied {
-            let source = path.clone();
-            tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
-                fs::create_dir_all(&dir)?;
-                let staging = tempfile::Builder::new()
-                    .prefix("snapshot-")
-                    .tempdir_in(&dir)?;
-                let file = source
-                    .file_name()
-                    .ok_or_else(|| anyhow::anyhow!("missing snapshot name"))?;
-                let temp = staging.path().join(file);
-                fs::copy(&source, &temp)?;
-                fs::rename(temp, dir.join(file))?;
-                prune_backups(&dir)
-            })
-            .await??;
-            destinations.push("dir");
-        }
-        if let Some(raw) = put {
-            use percent_encoding::percent_decode_str;
-            let mut url = url::Url::parse(&format!("{}/", raw.trim_end_matches('/')))
-                .map_err(|_| anyhow::anyhow!("invalid backup PUT URL"))?;
-            if !matches!(url.scheme(), "http" | "https") {
-                anyhow::bail!("invalid backup PUT URL");
-            }
-            let file = path
+    let copy = async {
+        let Some(dir) = copied else {
+            return Ok::<_, anyhow::Error>(false);
+        };
+        let source = path.clone();
+        tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+            fs::create_dir_all(&dir)?;
+            let staging = tempfile::Builder::new()
+                .prefix("snapshot-")
+                .tempdir_in(&dir)?;
+            let file = source
                 .file_name()
-                .and_then(|name| name.to_str())
-                .ok_or_else(|| anyhow::anyhow!("invalid snapshot filename"))?;
-            url = url
-                .join(file)
-                .map_err(|_| anyhow::anyhow!("invalid backup PUT URL"))?;
-            let user = percent_decode_str(url.username())
-                .decode_utf8_lossy()
-                .into_owned();
-            let password = percent_decode_str(url.password().unwrap_or(""))
-                .decode_utf8_lossy()
-                .into_owned();
-            let _ = url.set_username("");
-            let _ = url.set_password(None);
-            let file = tokio::fs::File::open(&path).await?;
-            let len = file.metadata().await?.len();
-            let req = CLIENT
-                .put(url)
-                .header("content-type", "application/octet-stream")
-                .header("content-length", len)
-                .timeout(Duration::from_secs(600))
-                .body(reqwest::Body::wrap_stream(
-                    tokio_util::io::ReaderStream::new(file),
-                ));
-            let req = if user.is_empty() {
-                req
-            } else {
-                req.basic_auth(user, Some(password))
-            };
-            let response = req
-                .send()
-                .await
-                .map_err(|_| anyhow::anyhow!("backup upload failed"))?;
-            if !response.status().is_success() {
-                anyhow::bail!("upload failed: HTTP {}", response.status().as_u16());
-            }
-            destinations.push("put");
+                .ok_or_else(|| anyhow::anyhow!("missing snapshot name"))?;
+            let temp = staging.path().join(file);
+            fs::copy(&source, &temp)?;
+            fs::rename(temp, dir.join(file))?;
+            prune_backups(&dir)
+        })
+        .await??;
+        Ok(true)
+    };
+    let upload = async {
+        let Some(raw) = put else {
+            return Ok::<_, anyhow::Error>(false);
+        };
+        use percent_encoding::percent_decode_str;
+        let mut url =
+            url::Url::parse(&raw).map_err(|_| anyhow::anyhow!("invalid backup PUT URL"))?;
+        if !matches!(url.scheme(), "http" | "https") {
+            anyhow::bail!("invalid backup PUT URL");
         }
-        Ok::<_, anyhow::Error>(destinations)
+        let file = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| anyhow::anyhow!("invalid snapshot filename"))?;
+        url.path_segments_mut()
+            .map_err(|_| anyhow::anyhow!("invalid backup PUT URL"))?
+            .pop_if_empty()
+            .push(file);
+        let user = percent_decode_str(url.username())
+            .decode_utf8_lossy()
+            .into_owned();
+        let password = percent_decode_str(url.password().unwrap_or(""))
+            .decode_utf8_lossy()
+            .into_owned();
+        let _ = url.set_username("");
+        let _ = url.set_password(None);
+        let file = tokio::fs::File::open(&path).await?;
+        let len = file.metadata().await?.len();
+        let req = CLIENT
+            .put(url)
+            .header("content-type", "application/octet-stream")
+            .header("content-length", len)
+            .timeout(Duration::from_secs(600))
+            .body(reqwest::Body::wrap_stream(
+                tokio_util::io::ReaderStream::new(file),
+            ));
+        let req = if user.is_empty() {
+            req
+        } else {
+            req.basic_auth(user, Some(password))
+        };
+        let response = req
+            .send()
+            .await
+            .map_err(|_| anyhow::anyhow!("backup upload failed"))?;
+        if !response.status().is_success() {
+            anyhow::bail!("upload failed: HTTP {}", response.status().as_u16());
+        }
+        Ok(true)
+    };
+    let (copy_result, upload_result) = tokio::join!(copy, upload);
+    let mut destinations = Vec::new();
+    let mut errors = Vec::new();
+    for (target, result) in [("dir", copy_result), ("put", upload_result)] {
+        match result {
+            Ok(true) => destinations.push(target),
+            Ok(false) => {}
+            Err(error) => errors.push(format!("{target}: {error}")),
+        }
     }
-    .await;
+    let result = if errors.is_empty() {
+        Ok(destinations)
+    } else {
+        let mut message = errors.join("; ");
+        if !destinations.is_empty() {
+            message.push_str(&format!("; copied offsite {}", destinations.join(",")));
+        }
+        Err(anyhow::anyhow!(message))
+    };
     let stamp = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let status = match &result {
         Ok(targets) if !targets.is_empty() => format!("ok {stamp} + offsite {}", targets.join(",")),
@@ -315,7 +339,10 @@ fn backup_db(db: &Connection, dir: &Path, destination: &Path) -> anyhow::Result<
 fn prune_backups(dir: &Path) -> anyhow::Result<()> {
     let mut backups: Vec<_> = fs::read_dir(dir)?
         .filter_map(Result::ok)
-        .filter(|entry| SNAPSHOT.is_match(&entry.file_name().to_string_lossy()))
+        .filter(|entry| {
+            SNAPSHOT.is_match(&entry.file_name().to_string_lossy())
+                && entry.file_type().is_ok_and(|kind| kind.is_file())
+        })
         .map(|entry| entry.path())
         .collect();
     backups.sort();

@@ -29,19 +29,45 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.ui.PlayerView
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Text
+import com.google.android.gms.cast.framework.CastSession
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** The viewer's last explicit picks, kept for the app session so the next episode starts the same way. */
 private object Picks { var subOff = false; var subLang: String? = null; var audioLang: String? = null }
+
+private class ReceiverPlayback(
+    val name: String,
+    val session: CastSession,
+    val sid: String?,
+    private val timeline: CastTimeline,
+) {
+    private var lastPosition = timeline.position(null)
+    fun position(): Double {
+        session.remoteMediaClient?.takeIf { it.hasMediaSession() }?.let {
+            lastPosition = timeline.position(it.approximateStreamPosition)
+        }
+        return lastPosition
+    }
+}
 
 /**
  * Asks the server how to play the file (direct or HLS), plays it, resumes from the saved position and saves progress every 10 s.
@@ -53,20 +79,22 @@ private object Picks { var subOff = false; var subLang: String? = null; var audi
 fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chans: List<LiveChannel> = emptyList(), onNumber: (String) -> Boolean = { false }, onPick: (LiveChannel) -> Unit = {}, pool: List<LiveChannel> = chans, favs: Set<String> = emptySet(), zapMode: String = "All", onFav: () -> Unit = {}, onZapMode: () -> Unit = {}, onNext: (Item) -> Unit = {}, queueNext: (Item) -> Item? = { null }, hidden: Boolean = false, onMini: () -> Unit = {}) {
     val ctx = LocalContext.current
     var error by remember { mutableStateOf("") }
+    val owner = remember { Api.playbackOwner() }
     val player = remember { ExoPlayer.Builder(ctx).setSeekBackIncrementMs(10_000).setSeekForwardIncrementMs(10_000).build() }
     var sid by remember { mutableStateOf<String?>(null) }
     var pb by remember { mutableStateOf<Playback?>(null) }
     var base by remember { mutableDoubleStateOf(0.0) } // seconds the current HLS session starts at
     var chose by remember { mutableStateOf(false) } // a subtitle choice exists (viewer's or applied); the server's suggestion is only used before that
     var subIdx by remember { mutableIntStateOf(-1) }
+    var bitmapSub by remember { mutableStateOf<Int?>(null) }
     var audioIdx by remember { mutableStateOf<Int?>(null) }
     var liveSub by remember { mutableStateOf<Int?>(null) } // live: picture subtitle stream burned into the transcode
     var menu by remember { mutableStateOf(false) }
     var fit by remember { mutableIntStateOf(androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT) }
     var zoom by remember { mutableFloatStateOf(1f) }
     var routes by remember { mutableStateOf<List<androidx.mediarouter.media.MediaRouter.RouteInfo>>(emptyList()) }
-    var castTo by remember { mutableStateOf<String?>(null) }
-    var castBase by remember { mutableDoubleStateOf(0.0) }
+    var cast by remember { mutableStateOf<ReceiverPlayback?>(null) }
+    var connectingCast by remember { mutableStateOf(false) }
     var speed by remember { mutableFloatStateOf(1f) }
     var chapters by remember { mutableStateOf<List<Chapter>>(emptyList()) }
     var sheet by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
@@ -84,7 +112,7 @@ fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chan
     LaunchedEffect(item.id) { while (radio) { heard = runCatching { Api.nowPlaying(-item.id) }.getOrNull(); delay(15_000) } }
     val scope = rememberCoroutineScope()
     val firstOption = remember { androidx.compose.ui.focus.FocusRequester() }
-    LaunchedEffect(menu, pb) { if (menu && pb != null) { delay(100); runCatching { firstOption.requestFocus() } } } // the player view holds focus otherwise
+    LaunchedEffect(menu, pb, cast) { if (menu && pb != null) { delay(100); runCatching { firstOption.requestFocus() } } } // the player view holds focus otherwise
 
     // YouTube-style: paused for a moment -> a row of "More like this" on top; Up from the controls moves into it.
     var similar by remember { mutableStateOf<List<Item>>(emptyList()) }
@@ -99,32 +127,73 @@ fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chan
     if (recs && !menu) BackHandler { recs = false }
 
     suspend fun load(pos: Double) {
+        if (cast != null) return
         try {
             var p = if (live) Api.livePlayback(-item.id, sid, audioIdx, liveSub, direct = radio && !force) else // radio: the station's own address, played straight from the internet
-                 Api.playback(item.id, pos, audioIdx, force) // live: negative id = channel id
+                 Api.playback(item.id, pos, audioIdx, force, bitmapSub) // live: negative id = channel id
             if (!live && audioIdx == null && !chose) { // same audio language as the viewer last picked, if this file has it
                 val want = Picks.audioLang?.let { l -> p.audio.firstOrNull { it.lang == l } }
-                if (want != null && want.index != p.audioIndex) { audioIdx = want.index; p = Api.playback(item.id, pos, audioIdx, force) }
+                if (want != null && want.index != p.audioIndex) { audioIdx = want.index; p = Api.playback(item.id, pos, audioIdx, force, bitmapSub) }
             }
             if (!live && !chose) { // otherwise the server's language policy suggestion, unless the viewer turned subtitles off earlier
                 subIdx = if (Picks.subOff) -1 else Picks.subLang?.let { l -> p.subtitles.firstOrNull { it.lang == l }?.index } ?: p.subtitleIndex ?: -1
                 chose = true
             }
-            sid?.let { old -> runCatching { Api.stopSession(old) } }
+            sid?.let { old -> runCatching { Api.stopSession(owner, old) } }
             sid = p.sid; pb = p
-            base = if (p.sid != null) pos else 0.0
+            base = if (p.sid != null) p.start ?: pos else 0.0
             val mi = MediaItem.Builder().setUri(Api.absolute(p.url))
-            p.subtitles.firstOrNull { it.index == subIdx }?.url?.let { u ->
-                mi.setSubtitleConfigurations(listOf(MediaItem.SubtitleConfiguration.Builder(android.net.Uri.parse(Api.absolute(u))).setMimeType(MimeTypes.TEXT_VTT).setSelectionFlags(androidx.media3.common.C.SELECTION_FLAG_DEFAULT).build()))
+            val subtitle = p.subtitles.firstOrNull { it.index == subIdx }?.url
+            if (subtitle != null) {
+                val track = MediaItem.SubtitleConfiguration.Builder(android.net.Uri.parse(Api.absolute(subtitle)))
+                    .setId(EXTERNAL_WEBVTT_ID)
+                    .setMimeType(MimeTypes.TEXT_VTT)
+                    .setSelectionFlags(androidx.media3.common.C.SELECTION_FLAG_DEFAULT)
+                    .build()
+                mi.setSubtitleConfigurations(listOf(track))
             }
-            player.setMediaItem(mi.build())
+            val mediaItem = mi.build()
+            val shiftText = subtitle != null && p.mode == "hls" && base > 0.0
+            val burnPictures = !live && p.mode == "hls" && bitmapSub != null
+            if (shiftText || burnPictures) {
+                val factory = DefaultMediaSourceFactory(ctx)
+                if (shiftText) factory.setSubtitleParserFactory(HlsSubtitleParserFactory((base * 1_000_000).toLong()))
+                if (burnPictures) {
+                    val http = DefaultHttpDataSource.Factory().setReadTimeoutMs(24_000)
+                    factory.setDataSourceFactory(DefaultDataSource.Factory(ctx, http))
+                    factory.setLoadErrorHandlingPolicy(PictureSubtitleLoadPolicy())
+                }
+                player.setMediaSource(factory.createMediaSource(mediaItem))
+            } else {
+                player.setMediaItem(mediaItem)
+            }
             player.prepare()
             if (p.mode == "direct" && pos > 1) player.seekTo((pos * 1000).toLong()) // an HLS session already starts at `pos`
             player.setPlaybackSpeed(speed)
             player.playWhenReady = true
         } catch (e: Exception) { error = "Can't play this right now (${e.message})." }
     }
-    fun absolutePos() = base + player.currentPosition / 1000.0
+    fun absolutePos() = cast?.position() ?: (base + player.currentPosition / 1000.0)
+
+    fun resumeLocal(remote: ReceiverPlayback) {
+        if (cast !== remote) return
+        val at = remote.position()
+        cast = null
+        menu = false
+        Cast.stop(ctx, remote.session)
+        scope.launch {
+            withContext(NonCancellable) {
+                remote.sid?.let { runCatching { Api.stopSession(owner, it) } }
+            }
+            load(at)
+        }
+    }
+
+    DisposableEffect(cast) {
+        val remote = cast
+        val stopWatching = remote?.let { Cast.watchEnd(ctx, it.session) { resumeLocal(it) } }
+        onDispose { stopWatching?.invoke() }
+    }
     var markers by remember { mutableStateOf<List<Marker>>(emptyList()) }
     var auto by remember { mutableStateOf(ctx.getSharedPreferences("hmp", 0).getBoolean("autoskip", false)) }
     var now by remember { mutableDoubleStateOf(0.0) }
@@ -164,18 +233,28 @@ fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chan
     LaunchedEffect(item.id) {
         while (!live) {
             delay(10_000)
-            if (player.playbackState == Player.STATE_READY && player.duration > 0) {
-                runCatching { Api.saveProgress(item.id, absolutePos(), item.duration ?: (player.duration / 1000.0)) }
+            val total = item.duration ?: (player.duration / 1000.0)
+            if (total > 0 && (cast != null || player.playbackState == Player.STATE_READY)) {
+                runCatching { Api.saveProgress(owner, item.id, absolutePos(), total) }
             }
         }
     }
     DisposableEffect(Unit) {
         onDispose {
-            if (!live && player.playbackState != Player.STATE_IDLE && player.duration > 0) { // last position, so up to 10 s of progress is not lost on exit
-                val at = base + player.currentPosition / 1000.0; val total = item.duration ?: (player.duration / 1000.0)
-                if (at > 1) Thread { runCatching { kotlinx.coroutines.runBlocking { Api.saveProgress(item.id, at, total) } } }.start()
-            }
-            player.release(); sid?.let { s -> Thread { runCatching { kotlinx.coroutines.runBlocking { Api.stopSession(s) } } }.start() } }
+            val remote = cast
+            val total = item.duration ?: (player.duration / 1000.0)
+            val at = if (!live && total > 0 && (remote != null || player.playbackState != Player.STATE_IDLE)) absolutePos() else 0.0
+            val sessions = listOfNotNull(sid, remote?.sid).distinct()
+            cast = null
+            remote?.let { Cast.stop(ctx, it.session) }
+            player.release()
+            if (at > 1 || sessions.isNotEmpty()) Thread {
+                kotlinx.coroutines.runBlocking {
+                    if (at > 1) runCatching { Api.saveProgress(owner, item.id, at, total) }
+                    for (session in sessions) runCatching { Api.stopSession(owner, session) }
+                }
+            }.start()
+        }
     }
     DisposableEffect(menu) { // discover Cast devices only while the menu is open
         val stop = if (menu && !live) Cast.watchRoutes(ctx) { routes = it } else ({})
@@ -201,7 +280,7 @@ fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chan
     LaunchedEffect(noChan) { if (noChan.isNotEmpty()) { delay(1200); noChan = "" } } // its own effect: clearing `typed` above cancels the one that set it
     val upDur = item.duration ?: if (player.duration > 0) player.duration / 1000.0 else 0.0
     val upLeft = (upDur - now).toInt() + 1
-    val upShown = !live && upNext != null && upDur > 60 && upLeft in 1..15 // the "Up next" card is on screen
+    val upShown = cast == null && !live && upNext != null && upDur > 60 && upLeft in 1..15 // the "Up next" card is on screen
     val pillFocus = remember { androidx.compose.ui.focus.FocusRequester() }
     var pillsHasFocus by remember { mutableStateOf(false) } // the bottom pill row has focus (the controller may time out meanwhile; the row stays)
     Box((if (hidden) Modifier.size(1.dp).clipToBounds() else Modifier.fillMaxSize()).onPreviewKeyEvent { e ->
@@ -223,7 +302,7 @@ fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chan
         else if (live && !menu && e.key in listOf(Key.DirectionUp, Key.DirectionDown)) true // swallow the key-down halves
         else if (!menu && e.type == KeyEventType.KeyDown && e.key in listOf(Key.DirectionCenter, Key.Enter, Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight) && view?.isControllerFullyVisible == false) { view?.showController(); true }
         else if (upShown && !menu && (e.key == Key.DirectionCenter || e.key == Key.Enter) && view?.isControllerFullyVisible == false) { if (e.type == KeyEventType.KeyUp) upNext?.let(onNext); true } // OK on the card plays it; with the controls showing OK stays pause/play
-        else if (!live && !menu && upNext != null && e.type == KeyEventType.KeyUp && e.key == Key.MediaNext) { upNext?.let(onNext); true } // Next key on the remote skips to the queued/next episode
+        else if (cast == null && !live && !menu && upNext != null && e.type == KeyEventType.KeyUp && e.key == Key.MediaNext) { upNext?.let(onNext); true } // Next key on the remote skips to the queued/next episode
         else if (e.type == KeyEventType.KeyUp && e.key == Key.Menu) { menu = !menu; true } else false
     }) {
         AndroidView(factory = { c -> PlayerView(c).apply {
@@ -240,7 +319,7 @@ fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chan
                 override fun onScrubStop(t: androidx.media3.ui.TimeBar, position: Long, canceled: Boolean) { scrub = null }
             })
         } }, modifier = Modifier.fillMaxSize(), update = {
-            it.useController = !menu && !guideOn && !hidden; it.isFocusable = !hidden; it.isFocusableInTouchMode = !hidden; it.resizeMode = fit
+            it.useController = cast == null && !menu && !guideOn && !hidden; it.isFocusable = !hidden; it.isFocusableInTouchMode = !hidden; it.resizeMode = fit
             // Audio: the visualiser lives in the player's overlay layer, between the picture and the controls, so the controls stay visible on top of it.
             it.overlayFrameLayout?.let { ov -> if (isAudio && ov.childCount == 0) ov.addView(androidx.compose.ui.platform.ComposeView(ov.context).apply { setContent { Spectrum(player, vizStyle, Modifier.fillMaxSize()) } }) else if (!isAudio && ov.childCount > 0) ov.removeAllViews() }
              it.videoSurfaceView?.let { sv -> sv.scaleX = zoom; sv.scaleY = zoom } }) // controller off while the panel is open so it cannot steal D-pad focus
@@ -290,9 +369,9 @@ fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chan
                 } }
             }
         }
-        castTo?.let { Text("Casting to $it  (Menu: stop)", Modifier.align(Alignment.TopCenter).padding(24.dp).background(Color(0xCC000000)).padding(8.dp)) }
+        cast?.let { Text("Casting to ${it.name}  (Menu: stop)", Modifier.align(Alignment.TopCenter).padding(24.dp).background(Color(0xCC000000)).padding(8.dp)) }
         if (error.isNotEmpty()) Text(error, Modifier.padding(48.dp))
-        val cur = markers.firstOrNull { now >= it.start && now < it.end - 1 }
+        val cur = if (cast != null) null else markers.firstOrNull { now >= it.start && now < it.end - 1 }
         LaunchedEffect(cur) { if (auto && cur != null) { if (pb?.mode == "direct") player.seekTo((cur.end * 1000).toLong()) else load(cur.end) } }
         cur?.let { m ->
             Button(onClick = { if (pb?.mode == "direct") player.seekTo((m.end * 1000).toLong()) else scope.launch { load(m.end) } }, modifier = Modifier.align(Alignment.BottomEnd).padding(48.dp)) {
@@ -314,26 +393,49 @@ fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chan
         }
         val p = pb
         if (menu && p != null) Column(Modifier.align(Alignment.CenterEnd).padding(32.dp).width(360.dp).heightIn(max = 600.dp).verticalScroll(rememberScrollState()).background(Color(0xE6101010)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (isAudio) Button(onClick = { vizStyle = nextVizStyle(vizStyle); vizPrefs.edit().putString("viz_style", vizStyle).apply() }, modifier = Modifier.fillMaxWidth()) { Text("Visualiser: ${vizStyle.replaceFirstChar { it.uppercase() }}") }
-            if (!live && (routes.isNotEmpty() || castTo != null)) {
+            if (cast == null && isAudio) Button(onClick = { vizStyle = nextVizStyle(vizStyle); vizPrefs.edit().putString("viz_style", vizStyle).apply() }, modifier = Modifier.fillMaxWidth()) { Text("Visualiser: ${vizStyle.replaceFirstChar { it.uppercase() }}") }
+            if (!live && (routes.isNotEmpty() || cast != null)) {
                 Text("Cast", fontSize = 16.sp, color = Color(0xFFAAAAAA))
-                if (castTo != null) Button(onClick = {
-                    val back = castBase + Cast.position(ctx); Cast.stop(ctx); castTo = null; menu = false; scope.launch { load(back) }
-                }, modifier = Modifier.fillMaxWidth()) { Text("Stop casting to $castTo", maxLines = 1) }
-                else routes.forEach { r -> Button(onClick = {
+                val remote = cast
+                if (remote != null) Button(onClick = { resumeLocal(remote) }, modifier = Modifier.fillMaxWidth().focusRequester(firstOption)) {
+                    Text("Stop casting to ${remote.name}", maxLines = 1)
+                } else routes.forEach { route -> Button(onClick = {
+                    connectingCast = true
                     menu = false
-                    Cast.connect(ctx, r) { sess ->
-                        scope.launch {
+                    scope.launch {
+                        var receiver: CastSession? = null
+                        var pendingSid: String? = null
+                        var handedOff = false
+                        try {
+                            val connected = Cast.connect(ctx, route)
+                            receiver = connected
                             val at = absolutePos()
-                            runCatching { Api.castPlayback(item.id, at) }.onSuccess { c ->
-                                castBase = if (c.mode == "hls") at else 0.0
-                                Cast.load(sess, Api.absolute(c.url), c.mode == "hls", item.title, if (c.mode == "hls") 0.0 else at)
-                                player.pause(); castTo = r.name
-                            }.onFailure { error = "Can't cast this (${it.message})." }
+                            val offer = withContext(NonCancellable) {
+                                Api.castPlayback(owner, item.id, at).also { pendingSid = it.sid }
+                            }
+                            ensureActive()
+                            val timeline = CastTimeline(offer, at)
+                            Cast.load(connected, Api.absolute(offer.url), offer.mode == "hls", item.title, timeline.receiverStartMs)
+                            cast = ReceiverPlayback(route.name, connected, pendingSid, timeline)
+                            handedOff = true
+                            player.pause()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            error = "Can't cast this (${e.message})."
+                        } finally {
+                            connectingCast = false
+                            if (!handedOff) {
+                                receiver?.let { Cast.stop(ctx, it) }
+                                withContext(NonCancellable) {
+                                    pendingSid?.let { runCatching { Api.stopSession(owner, it) } }
+                                }
+                            }
                         }
                     }
-                }, modifier = Modifier.fillMaxWidth()) { Text(r.name, maxLines = 1) } }
+                }, enabled = !connectingCast, modifier = Modifier.fillMaxWidth()) { Text(route.name, maxLines = 1) } }
             }
+            if (cast != null) return@Column
             Text("Picture", fontSize = 16.sp, color = Color(0xFFAAAAAA))
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) { listOf("Fit" to androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT, "Crop" to androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM, "Stretch" to androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FILL, "Width" to androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH, "Height" to androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIXED_HEIGHT).forEach { (l, m) -> Button(onClick = { fit = m }) { Text((if (fit == m) "✓" else "") + l, fontSize = 12.sp, maxLines = 1) } } }
             Text("Zoom", fontSize = 16.sp, color = Color(0xFFAAAAAA))
@@ -342,9 +444,30 @@ fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit = {}, chan
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) { listOf(0.75f, 1f, 1.25f, 1.5f, 2f).forEach { v -> Button(onClick = { speed = v; player.setPlaybackSpeed(v) }) { Text((if (speed == v) "✓" else "") + "${v}x", fontSize = 12.sp, maxLines = 1) } } }
             Button(onClick = { auto = !auto; ctx.getSharedPreferences("hmp", 0).edit().putBoolean("autoskip", auto).apply() }, modifier = Modifier.fillMaxWidth()) { Text((if (auto) "✓ " else "") + "Auto-skip intros and credits", maxLines = 1) }
             Text("Subtitles", fontSize = 16.sp, color = Color(0xFFAAAAAA))
-            Button(onClick = { subIdx = -1; liveSub = null; Picks.subOff = true; chose = true; menu = false; scope.launch { load(absolutePos()) } }, modifier = Modifier.fillMaxWidth().focusRequester(firstOption)) { Text((if (subIdx < 0 && liveSub == null) "✓ " else "") + "Off", maxLines = 1) }
+            Button(onClick = {
+                subIdx = -1
+                bitmapSub = null
+                liveSub = null
+                Picks.subOff = true
+                chose = true
+                menu = false
+                scope.launch { load(absolutePos()) }
+            }, modifier = Modifier.fillMaxWidth().focusRequester(firstOption)) {
+                Text((if (subIdx < 0 && bitmapSub == null && liveSub == null) "✓ " else "") + "Off", maxLines = 1)
+            }
             p.subTracks.forEachIndexed { n, lt -> val t = lt.asTrack(n, "Subtitle"); Button(onClick = { liveSub = t.index; menu = false; scope.launch { load(0.0) } }, modifier = Modifier.fillMaxWidth()) { Text((if (liveSub == t.index) "✓ " else "") + tname(t) + " (burned in)", maxLines = 1) } }
-            p.subtitles.forEach { t -> Button(onClick = { subIdx = t.index; Picks.subOff = false; Picks.subLang = t.lang; chose = true; menu = false; scope.launch { load(absolutePos()) } }, modifier = Modifier.fillMaxWidth()) { Text((if (subIdx == t.index) "✓ " else "") + tname(t), maxLines = 1) } }
+            p.subtitles.forEach { t -> Button(onClick = { subIdx = t.index; bitmapSub = null; Picks.subOff = false; Picks.subLang = t.lang; chose = true; menu = false; scope.launch { load(absolutePos()) } }, modifier = Modifier.fillMaxWidth()) { Text((if (subIdx == t.index) "✓ " else "") + tname(t), maxLines = 1) } }
+            p.bitmapSubtitles.forEach { track ->
+                Button(onClick = {
+                    subIdx = -1
+                    bitmapSub = track.index
+                    chose = true
+                    menu = false
+                    scope.launch { load(absolutePos()) }
+                }, modifier = Modifier.fillMaxWidth()) {
+                    Text((if (bitmapSub == track.index) "✓ " else "") + tname(track) + " (burned in)", maxLines = 1)
+                }
+            }
             if (chapters.isNotEmpty()) {
                 Text("Chapters", fontSize = 16.sp, color = Color(0xFFAAAAAA), modifier = Modifier.padding(top = 8.dp))
                 chapters.forEach { c -> Button(onClick = { menu = false; if (p.mode == "direct") player.seekTo((c.start * 1000).toLong()) else scope.launch { load(c.start) } }, modifier = Modifier.fillMaxWidth()) { Text(c.title.ifEmpty { "Chapter" } + "  ·  " + "%d:%02d".format((c.start / 60).toInt(), (c.start % 60).toInt()), maxLines = 1) } }
@@ -423,5 +546,20 @@ private fun ChannelList(chans: List<LiveChannel>, currentId: Int, modifier: Modi
                 }
             }
         }
+    }
+}
+
+/** Give the pending playlist time to finish in the same server session. */
+private class PictureSubtitleLoadPolicy : DefaultLoadErrorHandlingPolicy() {
+    override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+        val response = info.exception as? HttpDataSource.InvalidResponseCodeException
+        if (response?.responseCode == 503 && response.headerFields.entries.any { header ->
+                // HttpURLConnection uses a null key for the HTTP status line.
+                val name: String? = header.key
+                name.equals("Retry-After", ignoreCase = true) && "1" in header.value
+            }) {
+            return if (info.errorCount < 3) 1_000 else C.TIME_UNSET
+        }
+        return super.getRetryDelayMsFor(info)
     }
 }

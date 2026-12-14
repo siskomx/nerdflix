@@ -18,7 +18,6 @@ use axum::{
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
 use tokio_util::io::ReaderStream;
-use tower_http::services::ServeDir;
 
 use crate::{
     account,
@@ -298,10 +297,10 @@ impl Api {
     }
 }
 
-pub fn start_background(state: &Shared) {
+pub fn start_background(state: &Shared) -> tokio::task::JoinHandle<()> {
     crate::admin::start_backups(state);
     crate::live::start_refresh(state);
-    crate::recordings::start(state);
+    let recorder = crate::recordings::start(state);
     crate::remotes::start(state);
     crate::remote_access::start(state);
     crate::direct::start(state);
@@ -317,6 +316,7 @@ pub fn start_background(state: &Shared) {
             crate::webhooks::expired(&state).await;
         }
     });
+    recorder
 }
 
 pub fn router(state: Shared, web: PathBuf) -> Router {
@@ -346,7 +346,10 @@ pub fn router(state: Shared, web: PathBuf) -> Router {
         Method::GET,
         Access::Profile,
         get(|State(state): State<Shared>| async move {
-            Json(json!({ "lan": state.lan_url(), "direct": state.direct.endpoint() }))
+            Json(nerdflix_client::Endpoints {
+                lan: state.lan_url(),
+                direct: state.direct.endpoint(),
+            })
         }),
     );
     account::routes(&mut api);
@@ -388,7 +391,7 @@ pub fn router(state: Shared, web: PathBuf) -> Router {
         )
         .nest("/api", api.clone())
         .nest("/api/v1", api)
-        .fallback_service(ServeDir::new(web))
+        .fallback_service(crate::static_web::router(web))
         .layer(middleware::from_fn_with_state(state.clone(), authorize))
         .layer(axum::Extension(policy))
         .layer(middleware::from_fn(headers))
@@ -580,7 +583,10 @@ async fn headers(req: Request, next: Next) -> Response {
             .headers()
             .get("x-forwarded-proto")
             .is_some_and(|value| value == "https");
-    let is_static = api_path(req.uri().path()).is_none();
+    let relay = req
+        .extensions()
+        .get::<MatchedPath>()
+        .is_some_and(|path| path.as_str() == "/agent-relay/{key}/{id}/{*asset}");
     let mut response = next.run(req).await;
     let headers = response.headers_mut();
     headers.insert(
@@ -595,7 +601,7 @@ async fn headers(req: Request, next: Next) -> Response {
             HeaderValue::from_static("max-age=15552000"),
         );
     }
-    if is_static {
+    if relay {
         headers.insert("cache-control", HeaderValue::from_static("no-cache"));
     }
     response

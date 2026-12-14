@@ -19,6 +19,13 @@ use crate::{
 };
 
 fn app(work: &TempDir) -> Router {
+    http::router(
+        app_state(work),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../web"),
+    )
+}
+
+pub(crate) fn app_state(work: &TempDir) -> http::Shared {
     let mut connection = db::open(&work.path().join("library.db")).unwrap();
     let (auth, _) = Auth::init(&mut connection, Some("test-admin".into())).unwrap();
     let media = work.path().join("test.mp4");
@@ -28,33 +35,30 @@ fn app(work: &TempDir) -> Router {
          VALUES (1, ?, 'The Fixture', 'video', 10, 100, 1, 1920, 1080, 'h264', 'aac', 'R')",
         params![media.to_str().unwrap()],
     ).unwrap();
-    http::router(
-        std::sync::Arc::new(AppState {
-            db: Mutex::new(connection),
-            auth,
-            public_url: None,
-            port: 8080,
-            trust_proxy: false,
-            limits: Mutex::new(Limits::default()),
-            media_root: work.path().to_str().unwrap().into(),
-            data_dir: work.path().into(),
-            scan_lock: tokio::sync::Mutex::new(()),
-            scans: Default::default(),
-            metadata_lock: tokio::sync::Mutex::new(()),
-            recorder: crate::recordings::Recorder::default(),
-            extras: crate::extras::Runtime::default(),
-            assets: crate::assets::Builder::default(),
-            agents: crate::agents::Hub::default(),
-            mounts: crate::remotes::Mounts::default(),
-            remote: crate::remote_access::Runtime::default(),
-            rip: crate::ripping::Rip::default(),
-            direct: crate::direct::Runtime::new(
-                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../web"),
-            ),
-            playback: Playback::new("ffmpeg".into(), "ffprobe".into(), work.path().into()).unwrap(),
-        }),
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../web"),
-    )
+    std::sync::Arc::new(AppState {
+        db: Mutex::new(connection),
+        auth,
+        public_url: None,
+        port: 8080,
+        trust_proxy: false,
+        limits: Mutex::new(Limits::default()),
+        media_root: work.path().to_str().unwrap().into(),
+        data_dir: work.path().into(),
+        scan_lock: tokio::sync::Mutex::new(()),
+        scans: Default::default(),
+        metadata_lock: tokio::sync::Mutex::new(()),
+        recorder: crate::recordings::Recorder::default(),
+        extras: crate::extras::Runtime::default(),
+        assets: crate::assets::Builder::default(),
+        agents: crate::agents::Hub::default(),
+        mounts: crate::remotes::Mounts::default(),
+        remote: crate::remote_access::Runtime::default(),
+        rip: crate::ripping::Rip::default(),
+        direct: crate::direct::Runtime::new(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../web"),
+        ),
+        playback: Playback::new("ffmpeg".into(), "ffprobe".into(), work.path().into()).unwrap(),
+    })
 }
 
 async fn request(
@@ -318,7 +322,45 @@ async fn pairing_enforces_poll_secret_and_persists_a_restricted_device() {
             .status(),
         StatusCode::NOT_FOUND
     );
+    let admin_progress = request(
+        &router,
+        "PUT",
+        "/api/media/1/progress",
+        Some("test-admin"),
+        Some(json!({"pos": 20, "duration": 100})),
+    )
+    .await;
+    assert_eq!(admin_progress.status(), StatusCode::OK);
+    for prefix in ["/api", "/api/v1"] {
+        let home = json_body(
+            request(&router, "GET", &format!("{prefix}/home"), Some(token), None).await,
+            StatusCode::OK,
+        )
+        .await;
+        let asset = json_body(
+            request(&router, "GET", "/shared/home.json", None, None).await,
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(home["layout"], asset);
+        assert_eq!(home["stats"]["items"], 0);
+        assert_eq!(home["continueWatching"], json!([]));
+
+        let hidden = request(
+            &router,
+            "DELETE",
+            &format!("{prefix}/history"),
+            Some(token),
+            None,
+        )
+        .await;
+        assert_eq!(hidden.status(), StatusCode::FORBIDDEN);
+    }
     let db = Connection::open(work.path().join("library.db")).unwrap();
+    let saved_progress: i64 = db
+        .query_row("SELECT count(*) FROM progress", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(saved_progress, 1);
     let stored: String = db
         .query_row("SELECT token_hash FROM devices", [], |row| row.get(0))
         .unwrap();
@@ -457,4 +499,102 @@ fn pre_profile_installations_keep_history_and_device_credentials() {
         .unwrap(),
         history
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn live_refresh_revisits_only_stale_enabled_sources_after_an_hour() {
+    use std::{
+        sync::Arc,
+        time::{Duration, Instant},
+    };
+
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let observed = requests.clone();
+    let stream_url = format!("{origin}/stream.ts");
+    let provider = Router::new().route(
+        "/{source}",
+        axum::routing::get(
+            move |axum::extract::Path(source): axum::extract::Path<String>| {
+                let observed = observed.clone();
+                let stream_url = stream_url.clone();
+                async move {
+                    let failing = source == "unavailable";
+                    observed.lock().unwrap().push(source);
+                    if failing {
+                        (StatusCode::SERVICE_UNAVAILABLE, String::new())
+                    } else {
+                        (
+                            StatusCode::OK,
+                            format!("#EXTM3U\n#EXTINF:-1,Fixture Channel\n{stream_url}\n"),
+                        )
+                    }
+                }
+            },
+        ),
+    );
+    let provider = tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
+    let work = TempDir::new().unwrap();
+    let state = app_state(&work);
+    let now = crate::auth::now_ms();
+    {
+        let db = state.db.lock().unwrap();
+        for (name, enabled, refreshed_at) in [
+            ("unavailable", true, None),
+            ("stale", true, Some(now - 13 * 3_600_000)),
+            ("fresh", true, Some(now)),
+            ("disabled", false, None),
+        ] {
+            db.execute(
+                "INSERT INTO live_sources(type,name,url,enabled,refreshed_at) VALUES ('m3u',?,?,?,?)",
+                params![name, format!("{origin}/{name}"), enabled, refreshed_at],
+            ).unwrap();
+        }
+    }
+
+    crate::live::start_refresh(&state);
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_secs(3_599)).await;
+    assert!(requests.lock().unwrap().is_empty());
+    tokio::time::advance(Duration::from_secs(1)).await;
+
+    // Keep virtual time at the first tick while real loopback and SQLite work finishes.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let imported = state.db.lock().unwrap().query_row(
+            "SELECT EXISTS(SELECT 1 FROM live_channels WHERE source_id=2 AND name='Fixture Channel')",
+            [], |row| row.get::<_, bool>(0),
+        ).unwrap();
+        if imported {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "refresh worker did not import the stale provider"
+        );
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(*requests.lock().unwrap(), ["unavailable", "stale"]);
+    let db = state.db.lock().unwrap();
+    let timestamps: Vec<Option<i64>> = db
+        .prepare("SELECT refreshed_at FROM live_sources ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        timestamps[0], None,
+        "failure must remain eligible for retry"
+    );
+    assert!(timestamps[1].is_some_and(|value| value >= now));
+    assert_eq!(
+        timestamps[2..],
+        [Some(now), None],
+        "fresh and disabled sources kept their timestamps"
+    );
+    provider.abort();
 }

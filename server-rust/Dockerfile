@@ -8,6 +8,9 @@ RUN if [ "$BUILDARCH" != "$TARGETARCH" ]; then \
     fi
 COPY server-rust/Cargo.toml server-rust/Cargo.lock ./
 COPY server-rust/src/ src/
+COPY rust-client/Cargo.toml /rust-client/Cargo.toml
+COPY rust-client/src/ /rust-client/src/
+COPY web/shared/home.json /web/shared/home.json
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build/target,id=nerdflix-rust-${TARGETARCH} \
     if [ "$BUILDARCH" = "$TARGETARCH" ]; then \

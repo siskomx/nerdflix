@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, VecDeque},
+    io,
     net::{IpAddr, SocketAddr},
     sync::{LazyLock, Mutex},
     time::{Duration, Instant},
@@ -13,12 +14,12 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{delete, get, post},
 };
+use nerdflix_client::AgentJob;
 use regex::Regex;
 use rusqlite::{OptionalExtension, params};
-use serde::Serialize;
 use serde_json::{Value, json};
 use subtle::ConstantTimeEq;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 use crate::{
     account::admin_only,
@@ -32,19 +33,10 @@ static PATH: LazyLock<Regex> =
 static RANGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^bytes=[0-9]*-[0-9]*$").unwrap());
 const ONLINE: Duration = Duration::from_secs(45);
 
-#[derive(Serialize)]
-struct Job {
-    id: String,
-    path: String,
-    method: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    range: Option<String>,
-}
-
 #[derive(Default)]
 struct Queues {
-    work: HashMap<i64, VecDeque<Job>>,
-    waiting: HashMap<i64, oneshot::Sender<Job>>,
+    work: HashMap<i64, VecDeque<AgentJob>>,
+    waiting: HashMap<i64, oneshot::Sender<AgentJob>>,
     replies: HashMap<String, (i64, oneshot::Sender<Response>)>,
     seen: HashMap<i64, Instant>,
 }
@@ -52,9 +44,16 @@ struct Queues {
 #[derive(Default)]
 pub struct Hub {
     queues: Mutex<Queues>,
+    stopping: watch::Sender<bool>,
 }
 
 impl Hub {
+    pub fn shutdown(&self) {
+        let mut queues = self.queues.lock().unwrap();
+        self.stopping.send_replace(true);
+        *queues = Queues::default();
+    }
+
     fn online(&self, id: i64) -> bool {
         self.queues
             .lock()
@@ -64,9 +63,12 @@ impl Hub {
             .is_some_and(|seen| seen.elapsed() < ONLINE)
     }
 
-    async fn poll(&self, id: i64) -> Option<Job> {
+    async fn poll(&self, id: i64) -> Option<AgentJob> {
         let wait = {
             let mut queue = self.queues.lock().unwrap();
+            if *self.stopping.borrow() {
+                return None;
+            }
             queue.seen.insert(id, Instant::now());
             if let Some(job) = queue.work.get_mut(&id).and_then(VecDeque::pop_front) {
                 return Some(job);
@@ -91,6 +93,9 @@ impl Hub {
         let key = hex::encode(rand::random::<[u8; 12]>());
         let wait = {
             let mut queue = self.queues.lock().unwrap();
+            if *self.stopping.borrow() {
+                return Err(ApiError::upstream("the sharing request was interrupted"));
+            }
             if queue
                 .seen
                 .get(&id)
@@ -108,7 +113,7 @@ impl Hub {
             {
                 return Err(ApiError::upstream("the sharing app is busy"));
             }
-            let job = Job {
+            let job = AgentJob {
                 id: key.clone(),
                 path,
                 method: method.to_string(),
@@ -194,7 +199,7 @@ pub fn routes(api: &mut Api) {
     );
 }
 
-async fn agent(state: Shared, ip: IpAddr, headers: &HeaderMap) -> ApiResult<i64> {
+async fn agent(state: Shared, ip: IpAddr, headers: &HeaderMap, mark_seen: bool) -> ApiResult<i64> {
     if state.limits.lock().unwrap().blocked(Limit::BadAuth, ip) {
         return Err(ApiError::rate("too many requests, slow down"));
     }
@@ -206,7 +211,7 @@ async fn agent(state: Shared, ip: IpAddr, headers: &HeaderMap) -> ApiResult<i64>
                 r.get(0)
             })
             .optional()?;
-        if let Some(id) = id {
+        if let Some(id) = id.filter(|_| mark_seen) {
             db.execute(
                 "UPDATE agents SET last_seen=? WHERE id=?",
                 params![now_ms(), id],
@@ -226,9 +231,15 @@ async fn agent(state: Shared, ip: IpAddr, headers: &HeaderMap) -> ApiResult<i64>
 async fn poll(
     State(state): State<Shared>,
     Extension(ip): Extension<IpAddr>,
+    method: Method,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
-    let id = agent(state.clone(), ip, &headers).await?;
+    let head = method == Method::HEAD;
+    let id = agent(state.clone(), ip, &headers, !head).await?;
+    // A HEAD probe must not take a job or replace the waiting GET poll.
+    if head {
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    }
     Ok(state.agents.poll(id).await.map_or_else(
         || StatusCode::NO_CONTENT.into_response(),
         |job| Json(job).into_response(),
@@ -242,7 +253,7 @@ async fn answer(
     headers: HeaderMap,
     body: Body,
 ) -> ApiResult<Response> {
-    let id = agent(state.clone(), ip, &headers).await?;
+    let id = agent(state.clone(), ip, &headers, true).await?;
     let status = headers
         .get("x-status")
         .and_then(|value| value.to_str().ok()?.parse::<u16>().ok())
@@ -294,12 +305,25 @@ async fn answer(
         }
     }
     let (finished, done) = oneshot::channel::<()>();
+    let mut stopping = state.agents.stopping.subscribe();
     let stream = async_stream::stream! {
-        let _finished=finished;
-        let mut body=body;
+        let _finished = finished;
+        let mut body = body;
         use axum::body::HttpBody;
-        while let Some(frame)=std::future::poll_fn(|cx|std::pin::Pin::new(&mut body).poll_frame(cx)).await {
-            match frame{
+        loop {
+            let frame = tokio::select! {
+                biased;
+                _ = async { let _ = stopping.wait_for(|stopping| *stopping).await; } => {
+                    yield Err(axum::Error::new(io::Error::new(
+                        io::ErrorKind::Interrupted,
+                        "server shutdown interrupted the sharing upload",
+                    )));
+                    break;
+                }
+                frame = std::future::poll_fn(|cx| std::pin::Pin::new(&mut body).poll_frame(cx)) => frame,
+            };
+            let Some(frame) = frame else { break; };
+            match frame {
                 Ok(frame)=>{if let Ok(data)=frame.into_data(){yield Ok(data);}},
                 Err(err)=>{yield Err(err);break;},
             }
@@ -312,6 +336,9 @@ async fn answer(
         return Ok((StatusCode::GONE, Json(json!({"error":"no such request"}))).into_response());
     }
     let _ = done.await;
+    if *state.agents.stopping.borrow() {
+        return Err(ApiError::upstream("the sharing upload was interrupted"));
+    }
     Ok(ok().into_response())
 }
 

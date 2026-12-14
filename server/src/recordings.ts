@@ -47,7 +47,8 @@ function tuners(d: DatabaseSync, channelId: number, dflt: number): number | unde
 }
 
 export type AddResult = Recording | "no channel" | "no tuners" | "duplicate";
-export function addRecording(d: DatabaseSync, o: { channelId: number; title: string; start: number; stop: number; ruleId?: number; padBefore?: number; padAfter?: number }, dflt: number): AddResult {
+type Booking = Pick<Recording, "channelId" | "title" | "start" | "stop">;
+export function addRecording(d: DatabaseSync, o: Booking & { ruleId?: number; padBefore?: number; padAfter?: number }, dflt: number): AddResult {
   o = { ...o, start: o.start - (o.padBefore ?? 0) * 1000, stop: o.stop + (o.padAfter ?? 0) * 1000 };
   const n = tuners(d, o.channelId, dflt);
   if (n === undefined) return "no channel";
@@ -58,6 +59,20 @@ export function addRecording(d: DatabaseSync, o: { channelId: number; title: str
   const name = (d.prepare("SELECT name FROM live_channels WHERE id = ?").get(o.channelId) as { name: string }).name;
   const id = Number(d.prepare("INSERT INTO recordings (channel_id, channel, title, start, stop, rule_id) VALUES (?, ?, ?, ?, ?, ?)").run(o.channelId, name, o.title, o.start, o.stop, o.ruleId ?? null).lastInsertRowid);
   return rec(d.prepare("SELECT * FROM recordings WHERE id = ?").get(id) as Record<string, unknown>);
+}
+
+/** A rejected initial booking must leave the series configuration unchanged. */
+export function addSeriesRecording(d: DatabaseSync, booking: Booking, options: RuleOpts, dflt: number): AddResult {
+  d.exec("BEGIN IMMEDIATE");
+  try {
+    const ruleId = addRule(d, booking.channelId, booking.title, options);
+    const result = addRecording(d, { ...booking, ruleId, padBefore: options.padBefore, padAfter: options.padAfter }, dflt);
+    d.exec(typeof result === "object" ? "COMMIT" : "ROLLBACK");
+    return result;
+  } catch (error) {
+    d.exec("ROLLBACK");
+    throw error;
+  }
 }
 
 /** Series rule: schedules every upcoming guide entry (next 7 days) on the rule's channel with the same title. Conflicts are skipped, not errors. */

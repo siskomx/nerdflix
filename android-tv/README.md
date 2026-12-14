@@ -2,8 +2,7 @@
 
 Native Kotlin, Jetpack Compose for TV (`androidx.tv:tv-material`), Media3/ExoPlayer, D-pad focus.
 
-What works: pair by code, home rails (continue watching, recently added, movies), playback (direct or HLS as the server decides), resume and progress saving.
-Layout follows the web header: logo + Home, Movies, Shows, Music, Watchlist, History tabs (focus opens a tab), hero on Home, poster grids, album track list. Not yet: books, TV guide/channels, search, subtitles/audio picker.
+TV uses the [shared Home layout](../docs/shared-clients.md) with native Compose controls, D-pad focus and Media3 playback. The APK bundles the same layout for servers that predate the layout field. Build from a checkout that includes `web/shared`.
 
 ## Pair
 1. Open the app, enter the server address (`192.168.1.20:8080`, or the tailnet name), choose *Pair this TV*.

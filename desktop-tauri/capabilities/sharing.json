@@ -1,0 +1,7 @@
+{
+  "identifier": "sharing",
+  "description": "Start and stop the outbound sharing agent from its local window.",
+  "webviews": ["sharing"],
+  "local": true,
+  "permissions": ["allow-helper-status", "allow-install-helper", "allow-share-start", "allow-share-status", "allow-share-stop", "allow-share-find-tuners", "allow-share-pick", "allow-share-remove"]
+}

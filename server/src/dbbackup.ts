@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, rmSync, statfsSync, existsSync } from "node:fs";
+import { mkdirSync, readdirSync, rmSync, statfsSync, existsSync, mkdtempSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
@@ -6,9 +6,17 @@ import type { DatabaseSync } from "node:sqlite";
 export function backupDb(db: DatabaseSync, dir: string, keep = 7, now = new Date()): string {
   mkdirSync(dir, { recursive: true });
   const file = join(dir, `library-${now.toISOString().slice(0, 10)}.db`);
-  rmSync(file, { force: true }); // VACUUM INTO refuses to overwrite
-  db.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`);
-  const old = readdirSync(dir).filter((n) => /^library-\d{4}-\d{2}-\d{2}\.db$/.test(n)).sort().slice(0, -keep);
+  const stage = mkdtempSync(join(dir, ".snapshot-"));
+  try {
+    const pending = join(stage, "library.db");
+    db.prepare("VACUUM INTO ?").run(pending);
+    renameSync(pending, file);
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
+  }
+  const old = readdirSync(dir, { withFileTypes: true })
+    .filter(entry => entry.isFile() && /^library-\d{4}-\d{2}-\d{2}\.db$/.test(entry.name))
+    .map(entry => entry.name).sort().slice(0, -keep);
   for (const n of old) rmSync(join(dir, n), { force: true });
   return file;
 }

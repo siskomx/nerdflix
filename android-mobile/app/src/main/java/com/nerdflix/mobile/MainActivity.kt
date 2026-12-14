@@ -1,7 +1,6 @@
 package com.nerdflix.mobile
 
 import android.annotation.SuppressLint
-import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
@@ -11,6 +10,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -21,9 +21,13 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
+import androidx.core.content.pm.PackageInfoCompat
+import org.json.JSONObject
 
 /** The phone app is the web UI in a WebView: ask for the server address once, then load it. Pairing and everything else happens in the page. */
-class MainActivity : Activity() {
+class MainActivity : ComponentActivity() {
     private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
     private var web: WebView? = null
     private var fullscreen: View? = null
@@ -31,9 +35,26 @@ class MainActivity : Activity() {
     private var browser: View? = null // the built-in browser overlay, when open
     private var browserWeb: WebView? = null
     private var rootView: FrameLayout? = null
+    private val backCallback = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            val overlay = browserWeb
+            val main = web
+            when {
+                fullscreen != null -> hideFullscreen?.invoke()
+                overlay?.canGoBack() == true -> overlay.goBack()
+                browser != null -> closeBrowser()
+                main?.canGoBack() == true -> main.goBack()
+                else -> {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                }
+            }
+        }
+    }
 
-    override fun onCreate(b: Bundle?) {
-        super.onCreate(b)
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        onBackPressedDispatcher.addCallback(this, backCallback)
         if (android.os.Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1) // so the "Playing" notification shows
         val url = prefs.getString("url", null)
         if (url == null) askAddress() else openWeb(url)
@@ -106,9 +127,16 @@ class MainActivity : Activity() {
                     return true
                 }
                 override fun onReceivedError(v: WebView, r: WebResourceRequest, e: WebResourceError) {
-                    if (r.isForMainFrame) { web = null; failover(url) }
+                    if (r.isForMainFrame) {
+                        web = null
+                        updateBackCallback()
+                        failover(url)
+                    }
                 }
                 override fun onPageFinished(v: WebView, u: String) { if (u.startsWith(url)) learnAddresses(v) }
+                override fun doUpdateVisitedHistory(v: WebView, url: String, isReload: Boolean) {
+                    if (v === web) updateBackCallback()
+                }
             }
             webChromeClient = object : WebChromeClient() {
                 override fun onShowCustomView(v: View, cb: CustomViewCallback) {
@@ -116,20 +144,26 @@ class MainActivity : Activity() {
                     hideFullscreen = { cb.onCustomViewHidden() }
                     root.addView(v, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                    @Suppress("DEPRECATION") v.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    updateBackCallback()
+                    @Suppress("DEPRECATION")
+                    val immersive = View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    @Suppress("DEPRECATION")
+                    v.setSystemUiVisibility(immersive)
                 }
                 override fun onHideCustomView() {
                     fullscreen?.let { root.removeView(it) }
                     fullscreen = null; hideFullscreen = null
                     window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    updateBackCallback()
                 }
             }
             loadUrl(url)
         }
         web = w; rootView = root
-        checkUpdate(url)
+        checkUpdate(url, w)
         root.addView(w, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         setContentView(root)
+        updateBackCallback()
     }
 
     /** A plain browser over the app: address bar, its own pages and players (video fullscreen works through the same chrome client). Back walks history, then closes it. */
@@ -148,7 +182,16 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             setOnEditorActionListener { _, _, _ ->
                 val t = text.toString().trim()
-                if (t.isNotEmpty()) bw.loadUrl(if (t.contains(' ') || !t.contains('.')) "https://duckduckgo.com/?q=" + Uri.encode(t) else if (t.startsWith("http")) t else "https://$t")
+                if (t.isNotEmpty()) {
+                    val target = when {
+                        t.startsWith("http://", ignoreCase = true) || t.startsWith("https://", ignoreCase = true) -> t
+                        t.contains(' ') || !t.contains('.') -> "https://duckduckgo.com/?q=" + Uri.encode(t)
+                        else -> "https://$t"
+                    }
+                    bw.loadUrl(target)
+                    getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(windowToken, 0)
+                    bw.requestFocus()
+                }
                 true
             }
         }
@@ -160,36 +203,49 @@ class MainActivity : Activity() {
         }
         root.addView(col, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         browser = col; browserWeb = bw
+        updateBackCallback()
         addr.requestFocus()
     }
 
     private fun closeBrowser() {
-        browserWeb?.destroy(); browserWeb = null
         browser?.let { rootView?.removeView(it) }; browser = null
+        browserWeb?.destroy(); browserWeb = null
+        updateBackCallback()
     }
 
     /** Asks the server for the newest phone build; if it is newer than this one, offers to download it in the browser. */
-    private fun checkUpdate(url: String) = Thread {
+    private fun checkUpdate(url: String, source: WebView) = Thread {
         try {
-            val k = java.net.URL("$url/api/app/phone").openConnection() as java.net.HttpURLConnection
-            k.connectTimeout = 5000; k.readTimeout = 5000
-            if (k.responseCode != 200) return@Thread
-            val code = Regex("\"versionCode\":(\\d+)").find(k.inputStream.bufferedReader().readText())?.groupValues?.get(1)?.toLong() ?: return@Thread
-            val mine = if (android.os.Build.VERSION.SDK_INT >= 28) packageManager.getPackageInfo(packageName, 0).longVersionCode else 0L
-            if (code > mine) runOnUiThread { android.app.AlertDialog.Builder(this).setTitle("Update available").setMessage("A newer version of the app is ready.")
-                .setPositiveButton("Download") { _, _ -> startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$url/api/app/phone.apk"))) }.setNegativeButton("Later", null).show() }
+            val connection = java.net.URL("$url/api/app/phone").openConnection() as java.net.HttpURLConnection
+            connection.connectTimeout = 5000
+            connection.readTimeout = 5000
+            val manifest = try {
+                if (connection.responseCode != 200) return@Thread
+                connection.inputStream.bufferedReader().use { JSONObject(it.readText()) }
+            } finally {
+                connection.disconnect()
+            }
+            val code = when (val value = manifest.opt("versionCode")) {
+                is Int -> value.toLong()
+                is Long -> value
+                else -> return@Thread
+            }
+            val installed = PackageInfoCompat.getLongVersionCode(packageManager.getPackageInfo(packageName, 0))
+            if (code <= installed) return@Thread
+            runOnUiThread {
+                if (isFinishing || isDestroyed || web !== source) return@runOnUiThread
+                android.app.AlertDialog.Builder(this).setTitle("Update available")
+                    .setMessage("A newer version of the app is ready.")
+                    .setPositiveButton("Download") { _, _ ->
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$url/api/app/phone.apk")))
+                    }
+                    .setNegativeButton("Later", null).show()
+            }
         } catch (_: Exception) { /* offline or no build published: stay quiet */ }
     }.start()
 
-    @Deprecated("Deprecated in Java")
-    override fun onBackPressed() {
-        val w = web
-        when {
-            fullscreen != null -> hideFullscreen?.invoke()
-            browserWeb?.canGoBack() == true -> browserWeb!!.goBack()
-            browser != null -> closeBrowser()
-            w != null && w.canGoBack() -> w.goBack()
-            else -> super.onBackPressed()
-        }
+    private fun updateBackCallback() {
+        // At the root, leave Back to the platform so its normal task behavior still applies.
+        backCallback.isEnabled = fullscreen != null || browser != null || web?.canGoBack() == true
     }
 }

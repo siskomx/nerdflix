@@ -5,9 +5,28 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
+import { setImmediate } from "node:timers/promises";
 import { buildApp } from "./app.js";
+import { startDirectListener } from "./directtls.js";
 import { openDb } from "./library.js";
 import { HlsManager } from "./hls.js";
+
+it("ignores a certificate result that arrives after direct access stops", async (t) => {
+  const errors = t.mock.method(console, "error", () => {});
+  const issueCertificate = t.mock.fn(async () => {
+    await setImmediate();
+    return { key: "fixture", cert: "fixture", renewed: true };
+  });
+  const stop = startDirectListener({ routing() {} } as never, {
+    f: async () => { throw new Error("fixture disallows provider requests"); },
+    token: "fixture-only", hostname: "media.example.invalid", dir: tmpdir(), port: 0, issueCertificate,
+  });
+  stop();
+  await setImmediate();
+  assert.equal(issueCertificate.mock.callCount(), 1);
+  const certificateErrors = errors.mock.calls.filter(({ arguments: args }) => args[0] === "direct access certificate failed:");
+  assert.deepEqual(certificateErrors.map(({ arguments: args }) => args), [], "the stale certificate must not be passed to the TLS server");
+});
 
 describe("direct listener rules", () => {
   let base = "", directBase = "";

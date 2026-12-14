@@ -1,4 +1,5 @@
 // Views + router. Hash routes: #/ #/movies #/shows #/show/:key #/music #/album/:key #/title/:id #/search/:q #/watchlist #/settings
+import { featured, homeItems, homeRows } from "./home.js";
 import { eqState, levelingOn, setEq, setLeveling } from "./audiofx.js";
 import { BANDS, PRESETS, simpleToBands } from "./eq.js";
 import { api, bus, getToken, setToken, getProfile, setProfile, img, fmtDur, fmtBytes, fmtClock, epLabel, langName } from "./api.js";
@@ -26,6 +27,21 @@ const player = createPlayer(document.getElementById("player"));
 let heroTimer = 0;
 let chooseProfile = async () => {}; // set by profileSwitcher: the PIN-aware profile change, also used by the Who's watching page
 let leave = null; // set by a view that holds a resource (the TV preview stream) to release when the route changes
+
+// Image elements don't expose the HTTP status. Try a renewed URL once, while the same view and profile still own the request.
+function showSignedImage(image, url, refresh) {
+  const revision = routeRevision, profile = getProfile(), token = getToken();
+  let retried = false;
+  const current = () => image.onerror === retry && revision === routeRevision && profile === getProfile() && token === getToken();
+  const retry = async () => {
+    if (retried || !current()) return;
+    retried = true;
+    const fresh = await refresh().catch(() => null);
+    if (current() && fresh && fresh !== url) image.src = fresh;
+  };
+  image.onerror = retry;
+  image.src = url;
+}
 
 const play = (item, opts) => player.start(item, opts);
 // Sub-sections of Music (keeps the top menu short).
@@ -132,7 +148,7 @@ function watchlistBtn(item) {
 }
 
 // Per-device display settings (localStorage; this device only).
-const DISPLAY_DEFAULT = { continue: true, recent: true, movies: true, shows: true, history: true, grouped: true, zoom: 100, thumbs: "m", autoskip: false, theme: "default", accent: "" };
+const DISPLAY_DEFAULT = { continue: true, recent: true, movies: true, shows: true, history: true, homeCovers: false, grouped: true, zoom: 100, thumbs: "m", autoskip: false, theme: "default", accent: "" };
 const display = () => { try { return { ...DISPLAY_DEFAULT, ...JSON.parse(localStorage.getItem("hmp_display") || "{}") }; } catch { return { ...DISPLAY_DEFAULT }; } };
 const saveDisplay = (d) => { try { localStorage.setItem("hmp_display", JSON.stringify(d)); } catch {} applyZoom(); };
 function applyZoom() { const d = display(); document.body.style.zoom = d.zoom / 100; document.body.dataset.thumbs = d.thumbs; document.documentElement.dataset.theme = d.theme; document.documentElement.style.setProperty("--acc", /^#[0-9a-f]{6}$/i.test(d.accent) ? d.accent : ""); }
@@ -154,6 +170,8 @@ function displayPanel() {
   return h("section", { class: "panel" }, secHead("Display (this device)"),
     h("div", { class: "setrow wrap" }, h("div", null, h("strong", null, "Theme"), h("p", { class: "note" }, "Pick how the app looks on this device.")), themes),
     h("div", { class: "setrow wrap" }, h("div", null, h("strong", null, "Accent colour"), h("p", { class: "note" }, "Buttons, highlights and the focus ring.")), swatches),
+    h("div", { class: "setrow" }, h("div", null, h("strong", null, "TV cover carousel"), h("p", { class: "note" }, "Browse and play titles from Home. Swipe or use the arrow keys.")),
+      h("div", { class: "actions" }, check("homeCovers", "On"))),
     h("div", { class: "setrow" }, h("div", null, h("strong", null, "Home rows"), h("p", { class: "note" }, "Choose which rows show on Home.")),
       h("div", { class: "actions" }, check("continue", "Continue watching"), check("recent", "Recently added"), check("movies", "Movies"), check("shows", "Shows"), check("history", "History"))),
     h("div", { class: "setrow" }, h("div", null, h("strong", null, "Group into rows"), h("p", { class: "note" }, "Off shows everything in one list.")), h("div", { class: "actions" }, check("grouped", "Rows"))),
@@ -201,35 +219,57 @@ async function editDialog(d) {
   document.body.append(dlg); dlg.showModal();
 }
 
+function videoCovers(items) {
+  return coverflow(items.map((i) => ({
+    art: img(i.poster) || i.art,
+    title: [i.title, epLabel(i)].filter(Boolean).join(" · "),
+    sub: [i.year, i.rating > 0 && "★ " + Number(i.rating).toFixed(1), fmtDur(i.duration)].filter(Boolean).join(" · "),
+    href: i.type === "movie" ? "#/title/" + i.id : undefined,
+    play: () => play(i),
+  })), { playLabel: "Play selected title" });
+}
+
+async function playAlbum(key) {
+  try {
+    const tracks = await api("/api/music/albums/" + encodeURIComponent(key));
+    if (tracks.length) await play(tracks[0], { queue: tracks, index: 0 });
+    else toast("No tracks available.");
+  } catch (error) { toast(error.message); }
+}
+
 const views = {
   async home() {
-    const [d, cols] = await Promise.all([api("/api/home"), api("/api/collections").catch(() => [])]);
+    const d = await api("/api/home");
     const s = d.stats;
-    const hero = [...d.recentlyAdded, ...d.movies].filter((i) => i.backdrop).slice(0, 5);
+    const movies = homeItems(d.movies), recent = homeItems(d.recentlyAdded);
+    const hero = [...recent, ...movies].filter((i) => i.backdrop).slice(0, 5);
     const root = h("div", null);
-    if (!s.items) { root.append(empty("Library is empty. Open Settings and run a scan.")); return root; }
-    if (hero.length) root.append(heroBlock(hero));
-    if (s.missing) root.append(h("p", { class: "banner" }, `${s.missing} item(s) are offline (share unreachable or files removed).`));
+    if (!s.items) root.append(empty("Library is empty. Open Settings and run a scan."));
     const o = display();
+    const layout = Array.isArray(d.layout) ? d.layout : await api("/shared/home.json");
+    const carousel = o.homeCovers && videoCovers(featured(layout, d));
+    if (carousel) root.append(carousel);
+    else if (hero.length) root.append(heroBlock(hero));
+    if (s.missing) root.append(h("p", { class: "banner" }, `${s.missing} item(s) are offline (share unreachable or files removed).`));
     if (!o.grouped) {
-      const seen = new Set(), all = [...d.recentlyAdded, ...d.movies, ...d.shows].filter((i) => !seen.has(i.id) && seen.add(i.id));
+      const seen = new Set(), all = [...recent, ...movies, ...homeItems(d.shows)].filter((i) => !seen.has(i.id) && seen.add(i.id));
       root.append(h("div", { class: "grid" }, all.map((i) => card(i))));
       return root;
     }
     // Continue row: media (movies, episodes, audiobooks/tracks) + in-progress podcasts and books; each has a remove button
     const dismiss = (url) => async (e) => { e.preventDefault(); e.stopPropagation(); try { await api(url, { method: "DELETE" }); route(); } catch (x) { toast(x.message); } };
-    const contRow = [...(d.continueWatching ?? []).map((i) => h("div", { class: "cont" }, card(i, { onclick: (e) => { e.preventDefault(); play(i); } }),
+    const contRow = [...homeItems(d.continueWatching).map((i) => h("div", { class: "cont" }, card(i, { onclick: (e) => { e.preventDefault(); play(i); } }),
         i.nextUp ? null : h("button", { class: "ib cx", title: "Remove from Continue", "aria-label": "Remove from Continue", onclick: dismiss("/api/history/" + i.id) }, icon("close", 14)))),
-      ...(d.continueExtras ?? []).map((x) => h("div", { class: "cont" }, h("a", { class: "card", href: x.href },
+      ...homeItems(d.continueExtras).map((x) => h("div", { class: "cont" }, h("a", { class: "card", href: x.href },
         h("div", { class: "poster ph" }, h("div", { class: "bar" }, h("i", { style: { width: Math.round(x.pct * 100) + "%" } }))), h("div", { class: "ct" }, x.title), h("div", { class: "cs" }, x.sub)),
         h("button", { class: "ib cx", title: "Remove from Continue", "aria-label": "Remove from Continue", onclick: dismiss(`/api/continue/${x.type}/${x.id}`) }, icon("close", 14))))];
-    root.append(...[o.continue && rail("Continue", contRow, { render: (n) => n }),
-      ...(o.recent ? (d.because ?? []).map((b) => rail("Because you watched " + b.because, b.items, { render: (i) => card(i) })) : []),
-      o.recent && rail("Recently added", d.recentlyAdded, { render: (i) => card(i) }),
-      o.movies && rail("Movies", d.movies, { seeAll: "#/movies" }),
-      o.shows && rail("Shows", d.shows, { seeAll: "#/shows" }),
-      ...cols.map((c) => rail(c.name, c.items, { seeAll: "#/collection/" + c.id, render: (i) => card(i) })),
-      o.history && rail("History", d.history, { seeAll: "#/history" })].filter(Boolean));
+    const cols = layout.some(({ source }) => source === "collections")
+      ? await api("/api/collections", { signal: AbortSignal.timeout(2500) }).catch(() => [])
+      : [];
+    for (const row of homeRows(layout, d, cols, contRow, o)) {
+      const render = row.source === "continueWatching" ? (node) => node : (item) => card(item);
+      root.append(rail(row.title, row.items, { seeAll: row.seeAll, render }));
+    }
     return root;
   },
 
@@ -237,15 +277,35 @@ const views = {
     const [facets] = await Promise.all([api("/api/movies/facets")]);
     const f = JSON.parse(sessionStorage.getItem("hmp_filters") || "{}");
     const grid = h("div", null);
+    const covers = h("div");
     const bar = h("div", { class: "filters" });
     const save = () => { try { sessionStorage.setItem("hmp_filters", JSON.stringify(f)); } catch { /* ignore */ } };
     const reload = async () => {
       save(); drawBar();
+      covers.replaceChildren();
       grid.replaceChildren(skeleton(8));
       const q = new URLSearchParams();
       for (const [k, v] of Object.entries(f)) if (v != null && v !== "" && !(Array.isArray(v) && !v.length)) q.set(k, Array.isArray(v) ? v.join(",") : v);
       const r = await api("/api/movies?" + q);
       grid.replaceChildren();
+      if (!r.groups) {
+        const carousel = videoCovers(r.items);
+        if (carousel) {
+          const toggle = h("button", { class: "btn pill" });
+          const update = (on) => {
+            carousel.hidden = !on;
+            toggle.textContent = on ? "Hide covers" : "Show covers";
+            toggle.setAttribute("aria-expanded", String(on));
+          };
+          toggle.onclick = () => {
+            update(carousel.hidden);
+            saveDisplay({ ...display(), movieCovers: !carousel.hidden });
+          };
+          update(display().movieCovers ?? display().homeCovers);
+          bar.prepend(toggle);
+          covers.append(carousel);
+        }
+      }
       if (r.groups) for (const g of r.groups) grid.append(h("h2", { class: "sec" }, g.name), h("div", { class: "grid" }, g.items.map((i) => card(i))));
       else grid.append(r.items.length ? h("div", { class: "grid" }, r.items.map((i) => card(i))) : empty("No movies match these filters."));
     };
@@ -270,7 +330,7 @@ const views = {
     }
     const studios = facets.studios.length ? h("div", { class: "studios" }, facets.studios.slice(0, 30).map((s) =>
       h("button", { class: "studio" + (f.studio === s.name ? " on" : ""), title: s.name, onclick: () => { f.studio = f.studio === s.name ? undefined : s.name; reload(); } }, s.logo ? h("img", { src: img(s.logo, "w92"), alt: s.name, loading: "lazy" }) : s.name))) : null;
-    const root = h("div", null, h("h1", null, "Video"), videoTabs("movies"), catChips("video", f.cat, (v) => { f.cat = v; reload(); }), studios, bar, grid);
+    const root = h("div", null, h("h1", null, "Video"), videoTabs("movies"), catChips("video", f.cat, (v) => { f.cat = v; reload(); }), studios, bar, covers, grid);
     reload();
     return root;
   },
@@ -293,8 +353,7 @@ const views = {
       !d.movies.length && !d.shows.length ? empty("Nothing in your library yet.", "Add a library in Settings → Library (admins), or ask whoever runs the server.") : null, tmdbNote());
   },
 
-  // Phones only: the bottom bar keeps four main tabs; everything else is listed here.
-  // YouTube without an account: server-side search, played in YouTube's own embed (sign-in feeds are TV-only).
+  // Open personal feeds in YouTube so account credentials stay with the provider.
   async youtube() {
     const q = h("input", { type: "search", placeholder: "Search YouTube", "aria-label": "Search YouTube", value: sessionStorage.getItem("hmp_yt_q") || "" });
     const stage = h("div"), res = h("div", { class: "grid" });
@@ -310,7 +369,13 @@ const views = {
     };
     q.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
     if (q.value) go();
-    return h("div", null, h("h1", null, "YouTube"), h("div", { class: "actions" }, q, btn("Search", "primary", go)), stage, res);
+    const feeds = [["Subscriptions", "feed/subscriptions"], ["Home", ""], ["History", "feed/history"]];
+    return h("div", null, h("h1", null, "YouTube"),
+      h("div", { class: "actions" }, q, btn("Search", "primary", go)),
+      h("div", { class: "actions" }, h("span", { class: "note" }, "Open in YouTube"),
+        feeds.map(([label, path]) => h("a", { class: "btn pill", href: "https://www.youtube.com/" + path,
+          target: window.HmpAndroid ? "_self" : "_blank", rel: "noopener noreferrer" }, label + " ↗"))),
+      stage, res);
   },
 
   async more() {
@@ -366,7 +431,7 @@ const views = {
   async music() {
     const cat = sessionStorage.getItem("hmp_cat_music") || "";
     const albums = await api("/api/music/albums" + (cat ? "?cat=" + cat : ""));
-    return h("div", null, h("h1", null, "Music"), musicTabs("music"), catChips("audio", cat, (v) => { try { sessionStorage.setItem("hmp_cat_music", v || ""); } catch { /* ignore */ } route(); }), coverflow(albums.map((a) => ({ art: a.art, title: a.album, sub: a.artist, href: "#/album/" + encodeURIComponent(a.key) })), { square: true }), albums.length ? h("div", { class: "grid" }, albums.map((a) =>
+    return h("div", null, h("h1", null, "Music"), musicTabs("music"), catChips("audio", cat, (v) => { try { sessionStorage.setItem("hmp_cat_music", v || ""); } catch { /* ignore */ } route(); }), coverflow(albums.map((a) => ({ art: a.art, title: a.album, sub: a.artist, href: "#/album/" + encodeURIComponent(a.key), play: () => playAlbum(a.key) })), { square: true, playLabel: "Play selected album" }), albums.length ? h("div", { class: "grid" }, albums.map((a) =>
       h("a", { class: "card", href: "#/album/" + encodeURIComponent(a.key) }, h("div", { class: "poster sq" }, h("span", { class: "ph" }, icon("music", 40)), artImg(a.art)), h("div", { class: "ct" }, a.album), h("div", { class: "cs" }, `${a.artist} · ${a.tracks} track${a.tracks === 1 ? "" : "s"}`)))) : empty("No music yet.", "Albums appear here once a music library is added and scanned.", "music"));
   },
 
@@ -495,21 +560,83 @@ const views = {
   },
 
   async podcast(id) {
-    const p = await api("/api/podcasts/" + id);
+    const revision = routeRevision, profile = getProfile(), token = getToken();
+    const path = "/api/podcasts/" + id;
+    const p = await api(path);
     const audio = h("audio", { controls: true, preload: "none", style: { width: "100%" } });
     const now = h("div", { class: "cs" }, "Pick an episode");
-    let cur = null, last = 0;
-    const save = () => { if (cur && audio.currentTime > 1) api(`/api/podcasts/episodes/${cur.id}/progress`, { method: "PUT", body: { pos: audio.currentTime, duration: audio.duration || cur.duration || 0 }, keepalive: true }).catch(() => {}); };
-    audio.addEventListener("timeupdate", () => { if (Date.now() - last > 15000) { last = Date.now(); save(); } });
-    audio.addEventListener("pause", save);
+    let selected = null;
+    let links = new Map(p.episodes.map((episode) => [episode.id, episode.src]));
+    const owns = () => profile === getProfile() && token === getToken();
+    const isCurrent = (episode) => episode && selected === episode && revision === routeRevision && owns();
+    const save = () => {
+      if (!owns() || !selected?.loaded || audio.currentSrc !== selected.url || audio.currentTime <= 1) return;
+      const duration = Number.isFinite(audio.duration) ? audio.duration : selected.episode.duration || 0;
+      api(`/api/podcasts/episodes/${selected.episode.id}/progress`, { method: "PUT", body: { pos: audio.currentTime, duration }, keepalive: true }).catch(() => {});
+    };
     const speed = h("select", { "aria-label": "Speed", onchange: () => { audio.playbackRate = Number(speed.value); } }, [0.75, 1, 1.25, 1.5, 2].map((v) => h("option", { value: v, selected: v === 1 }, v + "×")));
-    leave = () => { save(); audio.pause(); };
-    const play = (e) => {
-      save(); cur = e; now.textContent = e.title;
-      audio.src = e.src; // signed URL: <audio> cannot send the token header
+    const open = (entry, src, position) => {
+      entry.url = new URL(src, location.href).href;
+      entry.position = position;
+      entry.loaded = false;
+      audio.src = entry.url; // signed URL: <audio> cannot send the token header
       audio.playbackRate = Number(speed.value);
-      if (e.pos > 5 && (!e.pdur || e.pos < e.pdur - 30)) audio.addEventListener("loadedmetadata", () => { audio.currentTime = e.pos; }, { once: true });
-      audio.play().catch(() => {});
+      if (entry.wantsPlay) audio.play().catch(() => {});
+    };
+    audio.addEventListener("loadedmetadata", () => {
+      const entry = selected;
+      if (!isCurrent(entry) || audio.currentSrc !== entry.url) return;
+      if (entry.position > 0) audio.currentTime = entry.position;
+      entry.loaded = true;
+    });
+    audio.addEventListener("timeupdate", () => {
+      const entry = selected;
+      if (!isCurrent(entry) || !entry.loaded || audio.currentSrc !== entry.url) return;
+      entry.position = audio.currentTime;
+      if (Date.now() - entry.savedAt > 15000) { entry.savedAt = Date.now(); save(); }
+    });
+    audio.addEventListener("play", () => { if (isCurrent(selected)) selected.wantsPlay = true; });
+    audio.addEventListener("pause", () => {
+      if (!isCurrent(selected) || !selected.loaded || audio.currentSrc !== selected.url) return;
+      if (!audio.error) selected.wantsPlay = false;
+      save();
+    });
+    audio.addEventListener("error", async () => {
+      const entry = selected;
+      if (!isCurrent(entry) || audio.src !== entry.url || !audio.error || entry.renewal) return;
+      if (!entry.renewed) {
+        entry.renewed = true;
+        const position = entry.loaded ? audio.currentTime || entry.position : entry.position;
+        entry.renewal = new AbortController();
+        try {
+          const samePodcast = await api(path, { signal: entry.renewal.signal });
+          if (!isCurrent(entry)) return;
+          links = new Map(samePodcast.episodes.map((episode) => [episode.id, episode.src]));
+          const src = links.get(entry.episode.id);
+          if (src) { open(entry, src, position); return; }
+        } catch { /* Leaving or switching episodes cancels the renewal. */ }
+        finally { entry.renewal = null; }
+      }
+      if (isCurrent(entry)) toast("Could not play this episode");
+    });
+    if (revision === routeRevision) leave = () => {
+      save();
+      selected?.renewal?.abort();
+      selected = null;
+      audio.pause();
+      audio.removeAttribute("src");
+      audio.load();
+    };
+    const play = (episode) => {
+      if (revision !== routeRevision || !owns()) return;
+      const src = links.get(episode.id);
+      if (!src) { toast("This episode is no longer available"); return; }
+      save();
+      selected?.renewal?.abort();
+      selected = { episode, wantsPlay: true, savedAt: 0 };
+      now.textContent = episode.title;
+      const resume = episode.pos > 5 && (!episode.pdur || episode.pos < episode.pdur - 30) ? episode.pos : 0;
+      open(selected, src, resume);
     };
     return h("div", null, h("a", { class: "btn pill", href: "#/podcasts" }, "Podcasts"), h("h1", null, p.title),
       h("div", { class: "row" },
@@ -560,6 +687,7 @@ const views = {
 
   // Photos: albums are folders; an album opens as a date-ordered grid, and any photo opens a viewer with arrow keys and a slideshow.
   async photos(album) {
+    const revision = routeRevision;
     const cat = sessionStorage.getItem("hmp_cat_photos") || "", q = cat ? "cat=" + cat : "";
     const chips = catChips("photos", cat, (v) => { try { sessionStorage.setItem("hmp_cat_photos", v || ""); } catch { /* ignore */ } route(); });
     const day = (t) => new Date(t).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" });
@@ -569,17 +697,41 @@ const views = {
         h("a", { class: "card", href: "#/photos/" + encodeURIComponent(a.album) }, h("div", { class: "poster sq", style: { backgroundImage: `url(${a.cover})` } }),
           h("div", { class: "ct" }, a.album), h("div", { class: "cs" }, `${a.count} photo${a.count === 1 ? "" : "s"} · ${day(a.last)}`)))) : empty("No photos yet. Add a library with the Photos category in Settings, then scan."));
     }
-    const list = await api("/api/photos?album=" + encodeURIComponent(album) + (q ? "&" + q : ""));
+    const path = "/api/photos?album=" + encodeURIComponent(album) + (q ? "&" + q : "");
+    const list = await api(path);
+    let links = new Map(list.map((photo) => [photo.id, photo.full])), renewal;
+    const renew = async (id, failedUrl) => {
+      if (links.get(id) !== failedUrl) return links.get(id);
+      renewal ??= api(path).then((photos) => {
+        links = new Map(photos.map((photo) => [photo.id, photo.full]));
+        return links;
+      }).finally(() => { renewal = null; });
+      return (await renewal).get(id);
+    };
     const open = (start) => {
+      if (routeRevision !== revision) return;
       let i = start, timer = null;
       const img = h("img", { alt: "" }), cap = h("div", { class: "pcap" }), play = btn("Slideshow", "", () => toggle());
       const where = (p) => p.lat != null ? ` · ${p.lat.toFixed(4)}, ${p.lon.toFixed(4)}` : "";
-      const show = (n) => { i = (n + list.length) % list.length; const p = list[i]; img.src = p.full; cap.textContent = `${p.title} · ${day(p.taken)}${where(p)} · ${i + 1}/${list.length}`; };
+      const show = (n) => {
+        i = (n + list.length) % list.length;
+        const p = list[i], url = links.get(p.id);
+        if (url) showSignedImage(img, url, () => renew(p.id, url));
+        else { img.onerror = null; img.removeAttribute("src"); }
+        cap.textContent = `${p.title} · ${day(p.taken)}${where(p)} · ${i + 1}/${list.length}`;
+      };
       const toggle = () => { if (timer) { clearInterval(timer); timer = null; play.textContent = "Slideshow"; } else { timer = setInterval(() => show(i + 1), 4000); play.textContent = "Pause"; } };
-      const close = () => { clearInterval(timer); document.removeEventListener("keydown", key); ov.remove(); };
+      const close = () => {
+        clearInterval(timer);
+        img.onerror = null;
+        document.removeEventListener("keydown", key);
+        ov.remove();
+        if (leave === close) leave = null;
+      };
       const key = (e) => { if (e.key === "Escape") close(); else if (e.key === "ArrowRight") show(i + 1); else if (e.key === "ArrowLeft") show(i - 1); else if (e.key === " ") { e.preventDefault(); toggle(); } };
       const ov = h("div", { class: "lightbox", role: "dialog", "aria-label": "Photo viewer" }, img, cap,
         h("div", { class: "pbar" }, btn("Previous", "", () => show(i - 1)), play, btn("Next", "", () => show(i + 1)), btn("Close", "", close)));
+      leave = close;
       document.addEventListener("keydown", key); document.body.append(ov); show(i);
     };
     return h("div", null, h("a", { class: "btn pill", href: "#/photos" }, "Albums"), h("h1", null, album),
@@ -665,19 +817,39 @@ const views = {
 
   // Comic reader: one page at a time; click the right/left half or use the arrow keys. The page is saved per profile.
   async comic(id) {
-    const c = await api("/api/comics/" + id);
-    let n = c.page, timer = 0;
+    const revision = routeRevision, profile = getProfile(), token = getToken();
+    const path = "/api/comics/" + id;
+    const c = await api(path);
+    let n = c.page, timer = 0, latest = c, renewal;
     const img = h("img", { class: "cpage", alt: "" }), label = h("span", { class: "note" });
+    const renew = async (page, failedBase) => {
+      if (latest.base === failedBase) {
+        renewal ??= api(path).then((fresh) => { latest = fresh; }).finally(() => { renewal = null; });
+        await renewal;
+      }
+      return page < latest.pages ? latest.base + page : null;
+    };
     const show = (to) => {
-      n = Math.max(0, Math.min(c.pages - 1, to)); img.src = c.base + n; label.textContent = `Page ${n + 1} of ${c.pages}`;
-      clearTimeout(timer); timer = setTimeout(() => api(`/api/comics/${c.id}/progress`, { method: "PUT", body: { page: n } }).catch(() => {}), 800);
-      if (n + 1 < c.pages) new Image().src = c.base + (n + 1);
+      n = Math.max(0, Math.min(c.pages - 1, to));
+      const page = n, base = latest.base;
+      showSignedImage(img, base + page, () => renew(page, base));
+      label.textContent = `Page ${page + 1} of ${c.pages}`;
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (profile === getProfile() && token === getToken()) api(path + "/progress", { method: "PUT", body: { page } }).catch(() => {});
+      }, 800);
+      if (page + 1 < c.pages) new Image().src = base + (page + 1);
     };
     const key = (e) => { if (e.key === "ArrowRight") show(n + 1); else if (e.key === "ArrowLeft") show(n - 1); };
-    document.addEventListener("keydown", key);
-    window.addEventListener("hashchange", () => document.removeEventListener("keydown", key), { once: true });
     img.addEventListener("click", (e) => show(e.offsetX > img.clientWidth / 2 ? n + 1 : n - 1));
-    show(n);
+    if (revision === routeRevision) {
+      leave = () => {
+        img.onerror = null;
+        document.removeEventListener("keydown", key);
+      };
+      document.addEventListener("keydown", key);
+      show(n);
+    }
     return h("div", { class: "reader" }, h("div", { class: "rbar" }, h("a", { class: "btn pill", href: "#/comics" }, "Comics"), h("strong", { class: "rtitle" }, c.title),
       h("button", { class: "btn pill", onclick: () => show(n - 1) }, "Previous"), label, h("button", { class: "btn pill", onclick: () => show(n + 1) }, "Next")), h("div", { class: "cwrap" }, img));
   },
@@ -693,9 +865,34 @@ const views = {
 
   // EPUB: one chapter at a time in a script-free iframe (the server also forbids scripts); position is saved per profile as "chapter:fraction".
   async book(id) {
-    const b = await api("/api/books/" + id);
+    const path = "/api/books/" + id;
+    const revision = routeRevision, profile = getProfile(), token = getToken();
+    const isCurrent = () => revision === routeRevision && profile === getProfile() && token === getToken();
+    const b = await api(path);
     const back = h("a", { class: "btn pill", href: "#/books" }, "Books");
-    if (b.format === "pdf") return h("div", { class: "reader" }, h("div", { class: "rbar" }, back, h("strong", null, b.title)), h("iframe", { class: "rframe", src: b.file, title: b.title }));
+    if (b.format === "pdf") {
+      const frame = h("iframe", { class: "rframe", title: b.title });
+      const lifetime = new AbortController();
+      if (isCurrent()) {
+        leave = () => lifetime.abort();
+        void (async () => {
+          try {
+            const { signal } = lifetime;
+            let file = b.file;
+            if (file) {
+              const probe = await fetch(file, { method: "HEAD", cache: "no-store", signal });
+              if (!isCurrent()) return;
+              if (probe.status === 401) file = (await api(path, { signal })).file;
+            }
+            if (file && isCurrent()) frame.src = file;
+            else if (isCurrent()) toast("Could not open this PDF.");
+          } catch {
+            if (isCurrent()) toast("Could not open this PDF.");
+          }
+        })();
+      }
+      return h("div", { class: "reader" }, h("div", { class: "rbar" }, back, h("strong", null, b.title)), frame);
+    }
     const prefs = (() => { try { return { size: 110, theme: "dark", ...JSON.parse(localStorage.getItem("hmp_reader") || "{}") }; } catch { return { size: 110, theme: "dark" }; } })();
     const save = () => { try { localStorage.setItem("hmp_reader", JSON.stringify(prefs)); } catch { /* ignore */ } };
     const THEMES = { dark: ["#121212", "#e6e6e6", "#8ab4ff"], sepia: ["#f4ecd8", "#3b3224", "#8a4b08"], light: ["#ffffff", "#1a1a1a", "#0b57d0"] };
@@ -706,25 +903,76 @@ const views = {
     const label = h("span", { class: "note" });
     const style = () => { const [bg, fg, link] = THEMES[prefs.theme] || THEMES.dark; frame.style.background = bg;
       return `html{background:${bg}}body{background:${bg};color:${fg};font:${prefs.size}%/1.6 Georgia,serif;max-width:40em;margin:0 auto;padding:24px 18px 80px}a{color:${link}}img,svg,video{max-width:100%;height:auto}`; };
-    let timer = 0;
+    const lifetime = new AbortController();
+    let timer = 0, bookBase = b.base, chapter, displayed, renewal;
+    if (isCurrent()) leave = () => {
+      clearTimeout(timer);
+      lifetime.abort();
+    };
     const doc = () => frame.contentDocument;
     // The chapter may be XHTML without a <head>, so the style goes on the root element.
     const applyStyle = () => { const d = doc(); if (!d?.documentElement) return; d.getElementById("hmp-style")?.remove(); d.documentElement.append(h("style", { id: "hmp-style" }, style())); };
     const scroller = () => doc()?.scrollingElement;
     const where = () => { const e = scroller(); return e && e.scrollHeight > e.clientHeight ? e.scrollTop / (e.scrollHeight - e.clientHeight) : 0; };
-    const persist = () => api(`/api/books/${b.id}/progress`, { method: "PUT", body: { loc: `${ch}:${where().toFixed(4)}`, pct: (ch + where()) / b.spine.length } }).catch(() => {});
-    const open = (i, f = 0) => { ch = Math.max(0, Math.min(b.spine.length - 1, i)); frac = f; frame.src = b.base + b.spine[ch].split("/").map(encodeURIComponent).join("/"); label.textContent = `Chapter ${ch + 1} of ${b.spine.length}`; toc.value = String(tocIndex(ch)); };
+    const persist = () => {
+      if (!isCurrent()) return;
+      const position = chapter === displayed ? where() : chapter.fraction;
+      api(path + "/progress", { method: "PUT", body: { loc: `${ch}:${position.toFixed(4)}`, pct: (ch + position) / b.spine.length } }).catch(() => {});
+    };
+    const open = (i, fraction = 0) => {
+      clearTimeout(timer);
+      ch = Math.max(0, Math.min(b.spine.length - 1, i));
+      const member = b.spine[ch]?.split("/").map(encodeURIComponent).join("/");
+      if (member) {
+        chapter = { base: bookBase, member, fraction, probed: false };
+        frame.src = bookBase + member;
+      }
+      label.textContent = `Chapter ${ch + 1} of ${b.spine.length}`;
+      toc.value = String(tocIndex(ch));
+    };
     const tocIndex = (i) => { let best = 0; b.toc.forEach((t, k) => { const at = b.spine.indexOf(t.href); if (at >= 0 && at <= i) best = k; }); return best; };
     const toc = h("select", { "aria-label": "Chapters", onchange: () => { const at = b.spine.indexOf(b.toc[+toc.value]?.href); if (at >= 0) open(at); } }, b.toc.map((t, i) => h("option", { value: i }, t.title || "Chapter " + (i + 1))));
+    const renew = async (entry) => {
+      if (entry.probed) return;
+      entry.probed = true;
+      try {
+        // A rejected iframe can render JSON or a browser error page.
+        const { signal } = lifetime;
+        const probe = await fetch(entry.base + entry.member, { method: "HEAD", cache: "no-store", signal });
+        if (probe.status !== 401 || !isCurrent() || chapter !== entry) return;
+        if (bookBase === entry.base) {
+          renewal ??= api(path, { signal }).then(fresh => {
+            if (fresh.base) bookBase = fresh.base;
+          }).finally(() => { renewal = null; });
+          await renewal;
+        }
+        if (isCurrent() && chapter === entry && bookBase !== entry.base) frame.src = bookBase + entry.member;
+      } catch {
+        if (isCurrent() && chapter === entry) toast("Could not reload this chapter.");
+      }
+    };
+    const go = (d) => () => { open(ch + d); if (chapter) persist(); };
     frame.addEventListener("load", () => {
-      const d = doc(); if (!d) return;
+      if (!chapter || !isCurrent()) return;
+      const entry = chapter, d = doc();
+      if (!d || d.contentType === "application/json") { void renew(entry); return; }
+      if (d.URL === "about:blank") return;
+      displayed = entry;
       applyStyle();
-      const e = scroller(); if (e && frac) e.scrollTop = frac * (e.scrollHeight - e.clientHeight);
-      frac = 0;
-      d.addEventListener("scroll", () => { clearTimeout(timer); timer = setTimeout(persist, 1500); });
-      d.addEventListener("keydown", (ev) => { if (ev.key === "ArrowRight") { open(ch + 1); persist(); } else if (ev.key === "ArrowLeft") { open(ch - 1); persist(); } });
+      const e = scroller();
+      if (e && entry.fraction) e.scrollTop = entry.fraction * (e.scrollHeight - e.clientHeight);
+      entry.fraction = 0;
+      d.addEventListener("scroll", () => {
+        if (chapter !== entry || !isCurrent()) return;
+        clearTimeout(timer);
+        timer = setTimeout(persist, 1500);
+      });
+      d.addEventListener("keydown", (ev) => {
+        if (chapter !== entry || !isCurrent()) return;
+        if (ev.key === "ArrowRight") go(1)();
+        else if (ev.key === "ArrowLeft") go(-1)();
+      });
     });
-    const go = (d) => () => { open(ch + d); persist(); };
     const sizeBtn = (label, d) => h("button", { class: "btn pill", "aria-label": label === "A+" ? "Larger text" : "Smaller text", onclick: () => { prefs.size = Math.max(70, Math.min(220, prefs.size + d)); save(); applyStyle(); } }, label);
     const theme = h("select", { "aria-label": "Theme", onchange: () => { prefs.theme = theme.value; save(); applyStyle(); } }, ["dark", "sepia", "light"].map((t) => h("option", { value: t }, t[0].toUpperCase() + t.slice(1))));
     theme.value = prefs.theme;
@@ -811,7 +1059,7 @@ const views = {
       devices && h("section", { class: "panel" }, secHead("Devices"),
         devices.length ? h("div", { class: "eps" }, devices.map((d) => h("div", { class: "ep" }, h("span", { class: "et" }, d.name + (d.admin === 1 ? " (admin)" : d.admin === 2 ? " (manager)" : "")), h("span", { class: "ed" }, d.last_seen ? "seen " + new Date(d.last_seen).toLocaleDateString() : ""),
           admin ? devProfile(d, profiles) : null, admin && me.root ? h("select", { "aria-label": "Role of " + d.name, onchange: async (e) => { const r = e.target.value; if (r !== "admin" || confirm(`Give “${d.name}” full admin rights? It can manage the server like you.`)) { await api("/api/devices/" + d.id, { method: "PUT", body: { role: r } }); } route(); } }, [["device", "Device"], ["manager", "Manager"], ["admin", "Admin"]].map(([v, t]) => h("option", { value: v, selected: (d.admin === 1 ? "admin" : d.admin === 2 ? "manager" : "device") === v }, t))) : d.admin ? h("span", { class: "ed" }, d.admin === 2 ? "manager" : "admin") : null, admin ? btn("Revoke", "", async () => { await api("/api/devices/" + d.id, { method: "DELETE" }); route(); }) : null))) : h("p", { class: "note" }, "No paired devices."),
-        btn("Reload app (clear cache)", "", async () => { try { for (const r of await navigator.serviceWorker?.getRegistrations() ?? []) await r.unregister(); for (const k of await caches?.keys() ?? []) await caches.delete(k); } catch { /* ignore */ } location.reload(); }), btn("Sign out this browser", "", () => { setToken(null); location.reload(); })),
+        btn("Reload app (clear cache)", "", async () => { try { for (const r of await navigator.serviceWorker?.getRegistrations() ?? []) await r.unregister(); for (const k of await caches?.keys() ?? []) if (k.startsWith("hmp-shell-")) await caches.delete(k); } catch { /* ignore */ } location.reload(); }), btn("Sign out this browser", "", () => { setToken(null); location.reload(); })),
       h("section", { class: "panel" }, secHead("Casting"),
         h("p", { class: "note" }, "Cast uses Chrome's cast button on the player. The server must be reachable from the TV: set BIND=0.0.0.0 (and PUBLIC_URL when running in Docker). Casts are limited to H.264/AAC at up to 1080p.")),
       tmdbNote()),
@@ -1528,7 +1776,9 @@ let audible = false;
 function syncNow() { const id = String(player.item?.id ?? ""); for (const b of document.querySelectorAll(".ep[data-tid]")) { const on = b.dataset.tid === id; b.classList.toggle("now", on); b.classList.toggle("paused", on && !audible); } }
 for (const ev of ["play", "playing", "pause", "ended", "loadstart"]) document.addEventListener(ev, (e) => { audible = ev === "play" || ev === "playing" || (ev === "loadstart" && audible); syncNow(); }, true);
 
+let routeRevision = 0;
 async function route() {
+  const revision = ++routeRevision;
   clearInterval(heroTimer);
   leave?.(); leave = null;
   const [, name = "home", arg] = location.hash.replace(/^#/, "").split("/");
@@ -1540,16 +1790,28 @@ async function route() {
   const nav = document.querySelector("nav");
   nav.querySelector("a.more")?.classList.toggle("on", name === "more" || !!nav.querySelector("a.sec.on"));
   // Keep the old page (and its clicked poster) on screen for fast loads so the shared "hero" View Transition has something to morph from; slow loads get the skeleton.
-  const wait = setTimeout(() => view.replaceChildren(skeleton(8)), 250);
+  const wait = setTimeout(() => {
+    if (revision === routeRevision) view.replaceChildren(skeleton(8));
+  }, 250);
   try {
     const el = await fn(arg ? decodeURIComponent(arg) : arg);
     clearTimeout(wait);
-    const swap = () => { view.replaceChildren(el); window.scrollTo(0, 0); syncNow(); };
-    if (document.startViewTransition && !matchMedia("(prefers-reduced-motion: reduce)").matches) await document.startViewTransition(swap).updateCallbackDone;
-    else swap();
+    if (revision !== routeRevision) return;
+    const swap = () => {
+      if (revision !== routeRevision) return;
+      view.replaceChildren(el);
+      window.scrollTo(0, 0);
+      syncNow();
+    };
+    if (document.startViewTransition && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      const transition = document.startViewTransition(swap);
+      // A newer navigation may skip the animation. The DOM update is still observable.
+      void Promise.allSettled([transition.ready, transition.finished]);
+      await transition.updateCallbackDone;
+    } else swap();
   } catch (e) {
     clearTimeout(wait);
-    if (e.message !== "Signed out") view.replaceChildren(h("div", { class: "perr static" }, h("strong", null, "Something went wrong."), h("details", null, h("summary", null, "Technical details"), h("code", null, e.message)), btn("Retry", "", route)));
+    if (revision === routeRevision && e.message !== "Signed out") view.replaceChildren(h("div", { class: "perr static" }, h("strong", null, "Something went wrong."), h("details", null, h("summary", null, "Technical details"), h("code", null, e.message)), btn("Retry", "", route)));
   }
 }
 

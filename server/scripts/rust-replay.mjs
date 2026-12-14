@@ -15,11 +15,13 @@ const exe = process.platform === "win32" ? "candidate.exe" : "candidate";
 const binary = resolve(process.env.NERDFLIX_RUST_BIN || join(root, "server-rust/target/debug/nerdflix-server" +
   (process.platform === "win32" ? ".exe" : "")));
 const work = mkdtempSync(join(tmpdir(), "nerdflix-replay-"));
+// An absent media root keeps Home disk statistics deterministic across runtimes.
+const offlineMedia = "/nerdflix-fixture-offline-" + randomUUID();
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
   /^(path|pathext|systemroot|windir|temp|tmp|tmpdir|home|userprofile|localappdata|appdata|comspec)$/i.test(key)));
 Object.assign(env, {
   BIND: "127.0.0.1", DB_PATH: join(work, "rust.db"), HW_ENCODER: "off",
-  WEB_DIR: join(root, "web"), MEDIA_ROOT: join(work, "media"), DATA_DIR: join(work, "data"),
+  WEB_DIR: join(root, "web"), MEDIA_ROOT: offlineMedia, DATA_DIR: join(work, "data"),
   HLS_DIR: join(work, "hls"), PUBLIC_URL: "http://nerdflix.test:8080",
 });
 
@@ -34,7 +36,6 @@ function run(...args) {
 
 try {
   assert.match(run("--version"), /rust-anything 5\.3\.1\b/);
-  mkdirSync(env.MEDIA_ROOT);
   const fixture = new DatabaseSync(env.DB_PATH);
   fixture.exec("CREATE TABLE settings(k TEXT PRIMARY KEY, v TEXT NOT NULL)");
   fixture.prepare("INSERT INTO settings VALUES ('admin_token_hash', ?)").run(
@@ -43,7 +44,7 @@ try {
   // Fresh server per prefix keeps the anonymous cases below the IP limit.
   for (const prefix of ["/api", "/api/v1"]) {
     const cases = [];
-    for (const route of ["health", "me", "settings", "movies", "shows", "search?q=test", "history", "watchlist",
+    for (const route of ["health", "me", "home", "settings", "movies", "shows", "search?q=test", "history", "watchlist",
       "continue", "collections", "playlists", "music/albums", "photos", "books", "games", "comics", "podcasts",
       "live/channels", "tv/favs", "recordings", "libraries", "agents", "remotes", "webhooks", "media/999"]) {
       const path = prefix + "/" + route;
@@ -65,7 +66,7 @@ try {
       "--no-traps", "--error-bodies", "exact", "--normalize", "key-order", "--", "node", "reference.cjs");
     assert.ok(existsSync(join(env.DATA_DIR, "authenticated")), "recording did not exercise authenticated access");
     const name = "nerdflix-replay-" + randomUUID();
-    const build = image ? "docker run --rm --name " + name + " -p 127.0.0.1:{port}:8080 -e HW_ENCODER=off -e ADMIN_TOKEN=fixture-only " + image : "./" + exe;
+    const build = image ? "docker run --rm --name " + name + " -p 127.0.0.1:{port}:8080 -e HW_ENCODER=off -e ADMIN_TOKEN=fixture-only -e MEDIA_ROOT=" + offlineMedia + " " + image : "./" + exe;
     try {
       for (const args of [[], ["--build", build]]) {
         const log = run("app", "replay", suite, ...args, "--redact");

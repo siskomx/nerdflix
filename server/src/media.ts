@@ -91,8 +91,11 @@ const all = (d: DatabaseSync, sql: string, ...p: (string | number)[]) => d.prepa
 
 // ---- progress & watchlist --------------------------------------------------------------------
 
+const mediaVisible = (d: DatabaseSync, id: number, pid: number) =>
+  Boolean(d.prepare("SELECT 1 FROM media m WHERE m.id = ?" + visibleSql(restrictionsOf(d, pid))).get(id));
+
 export function saveProgress(d: DatabaseSync, id: number, pos: number, duration: number, now = Date.now(), pid = 1): boolean {
-  if (!d.prepare("SELECT 1 FROM media WHERE id = ?").get(id)) return false;
+  if (!mediaVisible(d, id, pid)) return false;
   d.prepare(
     `INSERT INTO progress (profile_id, media_id, pos, duration, watched, updated) VALUES (?, ?, ?, ?, ?, ?)
      ON CONFLICT(profile_id, media_id) DO UPDATE SET pos = excluded.pos, duration = excluded.duration, watched = excluded.watched, updated = excluded.updated`,
@@ -102,7 +105,7 @@ export function saveProgress(d: DatabaseSync, id: number, pos: number, duration:
 
 /** Manual "mark watched / unwatched". Unwatched forgets the position entirely. */
 export function setWatched(d: DatabaseSync, id: number, watched: boolean, now = Date.now(), pid = 1): boolean {
-  const m = d.prepare("SELECT duration FROM media WHERE id = ?").get(id) as { duration: number | null } | undefined;
+  const m = d.prepare("SELECT m.duration FROM media m WHERE m.id = ?" + visibleSql(restrictionsOf(d, pid))).get(id) as { duration: number | null } | undefined;
   if (!m) return false;
   if (!watched) { d.prepare("DELETE FROM progress WHERE profile_id = ? AND media_id = ?").run(pid, id); return true; }
   const dur = m.duration ?? 1;
@@ -114,7 +117,7 @@ export function setWatched(d: DatabaseSync, id: number, watched: boolean, now = 
 }
 
 export function setWatchlist(d: DatabaseSync, id: number, on: boolean, now = Date.now(), pid = 1): boolean {
-  if (!d.prepare("SELECT 1 FROM media WHERE id = ?").get(id)) return false;
+  if (!mediaVisible(d, id, pid)) return false;
   if (on) d.prepare("INSERT OR IGNORE INTO watchlist (profile_id, media_id, added) VALUES (?, ?, ?)").run(pid, id, now);
   else d.prepare("DELETE FROM watchlist WHERE profile_id = ? AND media_id = ?").run(pid, id);
   return true;
@@ -378,7 +381,7 @@ export function listAlbums(d: DatabaseSync, pid = 1, cat?: number): Album[] {
 export function albumTracks(d: DatabaseSync, key: string, pid = 1): Item[] {
   const [artist, album] = key.split("\u0001");
   return all(d, `SELECT ${ITEM_SQL} ${from(pid)} WHERE m.missing = 0${vis(d, pid)} AND m.kind = 'audio' AND coalesce(m.artist, 'Unknown artist') = ? AND coalesce(m.album, 'Unknown album') = ?
-    ORDER BY m.track, m.title`, artist ?? "", album ?? "").map(itemOf);
+    ORDER BY m.track, m.title, m.id`, artist ?? "", album ?? "").map(itemOf);
 }
 
 /** Items for a list of ids, in the given order (missing/hidden ids dropped). */
@@ -387,6 +390,12 @@ export function itemsByIds(d: DatabaseSync, ids: number[], pid = 1): Item[] {
   const rows = all(d, `SELECT ${ITEM_SQL} ${from(pid)} WHERE m.missing = 0${vis(d, pid)} AND m.id IN (${ids.map(() => "?").join(",")})`, ...ids);
   const byId = new Map(rows.map((r) => [r.id as number, itemOf(r)]));
   return ids.flatMap((id) => byId.get(id) ?? []);
+}
+
+/** Path available to the profile, including titles in home-video or music-video libraries. */
+export function visibleMediaPath(d: DatabaseSync, id: number, pid: number) {
+  return (d.prepare("SELECT m.path FROM media m WHERE m.id = ? AND m.missing = 0" + visibleSql(restrictionsOf(d, pid)))
+    .get(id) as { path: string } | undefined)?.path;
 }
 
 /** Row needed to plan playback of one file. */

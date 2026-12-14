@@ -4,10 +4,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -48,11 +52,11 @@ private fun clock(ms: Long) = java.text.SimpleDateFormat("HH:mm", java.util.Loca
  */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-fun TvTab(onPlay: (Item) -> Unit) {
-    var shift by remember { mutableIntStateOf(0) }
-    var recs by remember { mutableStateOf(false) }
-    var q by remember { mutableStateOf("") }
-    var kind by remember { mutableStateOf("All") } // All, Favourites, Live TV, My channels
+fun TvTab(favs: List<String>, favsReady: Boolean, onFav: (String) -> Unit, onPlay: (Item) -> Unit) {
+    var shift by rememberSaveable { mutableIntStateOf(0) }
+    var recs by rememberSaveable { mutableStateOf(false) }
+    var q by rememberSaveable { mutableStateOf("") }
+    var kind by rememberSaveable { mutableStateOf("All") } // All, Favourites, Live TV, My channels
     val at = if (shift == 0) null else (System.currentTimeMillis() + shift * 3_600_000L).let { it - it % 1_800_000L }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.padding(horizontal = 48.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -65,17 +69,31 @@ fun TvTab(onPlay: (Item) -> Unit) {
                 decorationBox = { inner -> if (q.isEmpty()) Text("Search channels / shows…", color = DIM, fontSize = 16.sp); inner() })
             Button(onClick = { recs = true }) { Text((if (recs) "✓ " else "") + "Recordings", fontSize = 14.sp) }
         }
-        Box(Modifier.weight(1f)) { if (recs) RecordingsList() else GuideBody(shift, at, q.trim().lowercase(), kind, onPlay) }
+        Box(Modifier.weight(1f)) { if (recs) RecordingsList() else GuideBody(shift, at, q.trim().lowercase(), kind, favs, favsReady, onFav, onPlay) }
     }
 }
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun GuideBody(shift: Int, at: Long?, q: String, kind: String, onPlay: (Item) -> Unit) {
+private fun GuideBody(
+    shift: Int,
+    at: Long?,
+    q: String,
+    kind: String,
+    favs: List<String>,
+    favsReady: Boolean,
+    onFav: (String) -> Unit,
+    onPlay: (Item) -> Unit,
+) {
     val scope = rememberCoroutineScope()
-    Load("tv$shift", { Triple(Api.liveGuide(at), runCatching { Api.libraryGuide(at) }.getOrDefault(emptyList()), runCatching { Api.favs() }.getOrDefault(emptyList())) }) { (live, lib, saved) ->
+    var returnRow by rememberSaveable(shift, q, kind) { mutableStateOf<String?>(null) }
+    var returnProgramme by rememberSaveable(shift, q, kind) { mutableIntStateOf(0) }
+    Load("tv$shift", { Api.liveGuide(at) to runCatching { Api.libraryGuide(at) }.getOrDefault(emptyList()) }) { (live, lib) ->
+        if (!favsReady) {
+            Text("Loading…", Modifier.padding(48.dp), color = DIM)
+            return@Load
+        }
         val now = at ?: System.currentTimeMillis()
-        val favs = remember { mutableStateListOf<String>().also { it.addAll(saved) } }
         val rows = remember {
             (lib.map { c ->
                 val progs = c.slots.mapNotNull { s -> s.item?.let { Prog(it.label, s.start, s.end, it.overview ?: "", it.backdrop ?: it.poster) } }
@@ -83,13 +101,28 @@ private fun GuideBody(shift: Int, at: Long?, q: String, kind: String, onPlay: (I
                 Row("l${c.id}", "${c.number}", c.name, progs.ifEmpty { listOf(Prog(c.now.item.label, c.now.start, c.now.end, c.now.item.overview ?: "", c.now.item.backdrop ?: c.now.item.poster)) }) { onPlay(join) }
             } + live.map { c ->
                 Row("v${c.id}", c.label.ifEmpty { "${c.number}" }, c.name, c.slots.map { Prog(it.title, it.start, it.stop, it.desc) }) { onPlay(c.asItem()) }
-            }).sortedByDescending { it.fav in saved } // sorted once, so a row does not move while it has focus
+            }).sortedByDescending { it.fav in favs } // sorted once, so a row does not move while it has focus
         }
         if (rows.isEmpty()) { Text("No channels yet. Add a live source or build a channel in the web app.", Modifier.padding(48.dp), color = DIM); return@Load }
-        var sel by remember { mutableStateOf(rows.first()) }
+        var sel by remember { mutableStateOf(rows.firstOrNull { it.key == returnRow } ?: rows.first()) }
         val shown = rows.filter { r ->
             (when (kind) { "Favourites" -> r.fav in favs; "Live TV" -> r.key.startsWith("v"); "My channels" -> r.key.startsWith("l"); else -> true }) &&
                 (q.isEmpty() || r.name.lowercase().contains(q) || r.label.lowercase() == q || r.progs.any { it.end > now && it.title.lowercase().contains(q) })
+        }
+        val listState = rememberLazyListState()
+        val returnFocus = remember { FocusRequester() }
+        LaunchedEffect(returnRow, shown) {
+            val row = returnRow ?: return@LaunchedEffect
+            val index = shown.indexOfFirst { it.key == row }
+            if (index >= 0) {
+                withFrameNanos { }
+                if (listState.layoutInfo.visibleItemsInfo.none { it.key == row }) {
+                    listState.scrollToItem(index)
+                    withFrameNanos { }
+                }
+                runCatching { returnFocus.requestFocus() }
+            }
+            returnRow = null
         }
         val cur = sel.progs.firstOrNull { it.start <= now && now < it.end }
         var note by remember { mutableStateOf("") }
@@ -100,21 +133,20 @@ private fun GuideBody(shift: Int, at: Long?, q: String, kind: String, onPlay: (I
                 else scope.launch { note = runCatching { Api.record(ch, p.title, p.start, p.end); "Scheduled: ${p.title}" }.getOrElse { "Could not schedule (${it.message}; needs an admin profile)" } }
                 true
             } else if (e.type == KeyEventType.KeyUp && e.key == Key.Menu) {
-                val k = sel.fav
-                if (k in favs) favs.remove(k) else favs.add(k)
-                scope.launch { runCatching { Api.saveFavs(favs.toList()) } }
+                onFav(sel.fav)
                 true
             } else false
         }) {
             val ctx = LocalContext.current
+            val owner = remember { Api.playbackOwner() }
             val pv = remember { ExoPlayer.Builder(ctx).build().also { it.volume = 0f } }
             var pvOn by remember { mutableStateOf(false) }
             var pvSid by remember { mutableStateOf<String?>(null) }
-            DisposableEffect(Unit) { onDispose { pv.release(); pvSid?.let { s -> Thread { runCatching { kotlinx.coroutines.runBlocking { Api.stopSession(s) } } }.start() } } }
+            DisposableEffect(Unit) { onDispose { pv.release(); pvSid?.let { s -> Thread { runCatching { kotlinx.coroutines.runBlocking { Api.stopSession(owner, s) } } }.start() } } }
             // Live preview follows the channel you rest on (after a pause, so a quick sweep does not churn tuners); muted.
             LaunchedEffect(sel.key) {
                 val ch = sel.chId
-                if (!sel.key.startsWith("v") || ch == null || at != null) { pv.stop(); pvOn = false; pvSid?.let { s -> pvSid = null; runCatching { Api.stopSession(s) } }; return@LaunchedEffect }
+                if (!sel.key.startsWith("v") || ch == null || at != null) { pv.stop(); pvOn = false; pvSid?.let { s -> pvSid = null; runCatching { Api.stopSession(owner, s) } }; return@LaunchedEffect }
                 delay(1500)
                 runCatching {
                     val p = Api.livePlayback(ch, pvSid)
@@ -136,16 +168,26 @@ private fun GuideBody(shift: Int, at: Long?, q: String, kind: String, onPlay: (I
             if (pvOn) AndroidView(factory = { c -> PlayerView(c).apply { player = pv; useController = false } }, modifier = Modifier.width(256.dp).height(144.dp))
             }
             }
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 48.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(horizontal = 48.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (shown.isEmpty()) item { Text("No channel matches.", color = DIM) }
                 items(shown, key = { it.key }) { r ->
                     val ps = r.progs.filter { it.end > now }.take(2)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text((if (r.fav in favs) "★ " else "") + "${r.label}  ${r.name}", Modifier.width(220.dp), fontSize = 15.sp, maxLines = 1, color = DIM)
-                        if (ps.isEmpty()) Button(onClick = r.tune, modifier = Modifier.weight(1f).onFocusChanged { if (it.isFocused) sel = r }) { Text("Watch live", fontSize = 15.sp) }
-                        ps.forEachIndexed { i, p ->
-                            Button(onClick = r.tune, modifier = Modifier.weight(if (i == 0) 1.4f else 1f).onFocusChanged { if (it.isFocused) sel = r }) {
-                                Text("${clock(p.start)}  ${p.title}", fontSize = 15.sp, maxLines = 1)
+                        val programmes: List<Prog?> = if (ps.isEmpty()) listOf(null) else ps
+                        programmes.forEachIndexed { index, programme ->
+                            val restore = r.key == returnRow && index == returnProgramme.coerceAtMost(programmes.lastIndex)
+                            val focus = if (restore) Modifier.focusRequester(returnFocus) else Modifier
+                            Button(
+                                onClick = {
+                                    returnRow = r.key
+                                    returnProgramme = index
+                                    r.tune()
+                                },
+                                modifier = focus.weight(if (programme != null && index == 0) 1.4f else 1f)
+                                    .onFocusChanged { if (it.isFocused) sel = r },
+                            ) {
+                                Text(programme?.let { "${clock(it.start)}  ${it.title}" } ?: "Watch live", fontSize = 15.sp, maxLines = 1)
                             }
                         }
                     }

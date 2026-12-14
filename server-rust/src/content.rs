@@ -683,6 +683,9 @@ async fn game_state(
     RoutePath(id): RoutePath<i64>,
 ) -> ApiResult {
     with_db(state, move |db, _| {
+        if game_rows(db, p, "", Some(id))?.is_empty() {
+            return Err(ApiError::missing());
+        }
         let data: Vec<u8> = db
             .query_row(
                 "SELECT data FROM game_states WHERE profile_id = ? AND game_id = ?",

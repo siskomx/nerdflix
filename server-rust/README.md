@@ -4,6 +4,8 @@ See the [release checklist](../docs/rust-port/release.md) for the packaged check
 
 The Rust binary serves the existing web client and API and opens the existing Nerdflix SQLite database. The compatibility suite runs both servers against copies of the same SQLite fixture. The published image and default Compose file still select the TypeScript server. The Rust Compose override selects the native binary.
 
+The server has its own Cargo manifest and lockfile. Its path dependency on the [shared wire and endpoint crate](../rust-client/Cargo.toml) requires a repository checkout or a Docker build from the repository root. The existing server target paths are used by the verification scripts.
+
 ## Run locally
 
 Install a stable Rust toolchain with a C linker, FFmpeg, and FFprobe. From the repository root, choose a scratch database and media directory.
@@ -77,4 +79,8 @@ cd server
 node --import tsx scripts/rust-bench.ts
 ```
 
-This compares three fresh processes per server, using identical copies of a pre-indexed library with 1,000 empty media entries and one generated video. Each trial measures launch through health, idle server process memory, 50 sequential searches after five warmups, one rescan and time through the first downloaded HLS segment. The TypeScript fixture starts buildApp with software encoding. Rust starts the production binary with hardware encoding disabled. Memory excludes child processes. The test covers local metadata and basic playback. It cannot predict GPU throughput, cold probing, network storage or concurrent viewer capacity.
+This compares three fresh processes per server using identical pre-indexed fixtures with 1,000 empty entries and one generated video. Each trial measures startup through health, idle server memory, 50 searches after five warmups, one standalone rescan and three concurrent HLS sessions with a rescan. The playback metric includes decoding the first frame with FFmpeg.
+
+For sampled process-tree peak RSS and cumulative CPU during the workload, install Python with \`psutil\` and set \`NERDFLIX_BENCH_PYTHON\` to that Python executable. Very short processes can fall between samples. Startup includes tsx for the reference, and the two runtimes have different startup jobs. Sampled CPU subtracts the first sample's CPU totals for processes already running.
+
+Set `NERDFLIX_BENCH_HIGH_BITRATE=1` before running the same command to generate a 30-second 1080p clip above 20 Mbit/s. Each trial decodes a frame from three successive segments in each of three concurrent software transcodes, starts another scan after the first frame, and checks that closed sessions are unavailable. The high-bitrate run exercises the local synthetic workload. Production media, GPUs and stalled network storage require separate staging measurements.

@@ -140,6 +140,10 @@ CREATE TABLE IF NOT EXISTS recordings (
     file TEXT,
     UNIQUE(channel_id,start)
 );
+CREATE TABLE IF NOT EXISTS recording_staging (
+    name TEXT PRIMARY KEY NOT NULL,
+    directory TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS recording_rules (
     id INTEGER PRIMARY KEY,
     channel_id INTEGER NOT NULL,

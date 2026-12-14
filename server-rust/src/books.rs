@@ -428,6 +428,15 @@ fn member_type(name: &str) -> &'static str {
         "ttf" => "font/ttf",
         "otf" => "font/otf",
         "pdf" => "application/pdf",
+        "mp3" => "audio/mpeg",
+        "aac" => "audio/aac",
+        "m4a" => "audio/mp4",
+        "wav" => "audio/wav",
+        "oga" | "ogg" | "opus" => "audio/ogg",
+        "weba" => "audio/webm",
+        "mp4" | "m4v" => "video/mp4",
+        "ogv" => "video/ogg",
+        "webm" => "video/webm",
         _ => "application/octet-stream",
     }
 }
@@ -483,8 +492,15 @@ async fn dismiss(
     RoutePath((kind, id)): RoutePath<(String, i64)>,
 ) -> ApiResult {
     with_db(state, move |db, _| {
-        let sql = match kind.as_str() {
-            "book" => "DELETE FROM book_progress WHERE profile_id=? AND book_id=?",
+        let removed = match kind.as_str() {
+            "book" => {
+                let visible = private_libraries("b.path", p.profile);
+                db.execute(
+                    &format!("DELETE FROM book_progress WHERE profile_id=? AND book_id=?
+                        AND EXISTS (SELECT 1 FROM books b WHERE b.id=book_progress.book_id AND {visible})"),
+                    params![p.profile, id],
+                )?
+            }
             "podcast"
                 if db.query_row(
                     "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='podcast_progress')",
@@ -492,11 +508,14 @@ async fn dismiss(
                     |row| row.get::<_, bool>(0),
                 )? =>
             {
-                "DELETE FROM podcast_progress WHERE profile_id=? AND episode_id=?"
+                db.execute(
+                    "DELETE FROM podcast_progress WHERE profile_id=? AND episode_id=?",
+                    params![p.profile, id],
+                )?
             }
             _ => return Err(ApiError::missing()),
         };
-        if db.execute(sql, params![p.profile, id])? == 0 {
+        if removed == 0 {
             return Err(ApiError::missing());
         }
         Ok(ok())
@@ -505,9 +524,10 @@ async fn dismiss(
 }
 
 pub fn continue_extras(db: &Connection, pid: i64) -> ApiResult<Vec<Value>> {
-    let mut extras = rows(db, "SELECT 'book' type,b.id,b.title,coalesce(b.author,'Book') sub,'#/book/' || b.id href,p.pct,p.updated at
-        FROM book_progress p JOIN books b ON b.id=p.book_id WHERE p.profile_id=? AND b.missing=0 AND p.pct>0 AND p.pct<0.98
-        ORDER BY p.updated DESC LIMIT 10", [pid])?;
+    let visible = private_libraries("b.path", pid);
+    let mut extras = rows(db, &format!("SELECT 'book' type,b.id,b.title,coalesce(b.author,'Book') sub,'#/book/' || b.id href,p.pct,p.updated at
+        FROM book_progress p JOIN books b ON b.id=p.book_id WHERE p.profile_id=? AND b.missing=0 AND p.pct>0 AND p.pct<0.98 AND {visible}
+        ORDER BY p.updated DESC LIMIT 10"), [pid])?;
     let has_podcasts: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='podcast_progress')",
         [],

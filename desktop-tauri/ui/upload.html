@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Add to library</title>
+<link rel="stylesheet" href="setup.css">
+<script defer src="upload.js"></script>
+<script defer src="helper-tools.js"></script>
+</head>
+<body>
+<main>
+  <h1>Add to library</h1>
+  <form>
+    <label for="token">Library admin token</label>
+    <input id="token" type="password" autocomplete="off" required>
+    <button type="submit">Load libraries</button>
+  </form>
+  <div id="destination" hidden>
+    <label for="library">Library</label>
+    <select id="library"></select>
+    <button id="upload" type="button">Choose files and upload</button>
+    <button id="disc-scan" type="button">Find optical discs</button>
+    <section id="disc-import" hidden aria-label="Disc import">
+      <label for="disc-source">Disc drive</label>
+      <select id="disc-source"></select>
+      <label id="eject-option" hidden><input type="checkbox" id="eject-disc" checked> Eject when reading finishes</label>
+      <div id="video-options" hidden>
+        <fieldset id="disc-titles"><legend>Video titles</legend></fieldset>
+        <label for="disc-name">Name</label>
+        <input id="disc-name">
+        <label for="disc-season">Season</label>
+        <input id="disc-season" type="number" min="1" value="1">
+        <label for="disc-episode">First episode</label>
+        <input id="disc-episode" type="number" min="1" value="1">
+      </div>
+      <button id="disc-start" type="button">Import disc</button>
+    </section>
+    <button id="cancel" type="button" hidden>Cancel</button>
+  </div>
+  <details id="helper-tools">
+    <summary>Media helpers</summary>
+    <ul aria-label="Media helpers"></ul>
+    <p role="status" aria-label="Helper installation"></p>
+  </details>
+  <p id="status" role="status" aria-label="Activity"></p>
+</main>
+</body>
+</html>

@@ -3,6 +3,7 @@ import { setupPangolin } from "./pangolinctl.js";
 import { demuxer } from "./logic/demuxer.js";
 import fastifyStatic from "@fastify/static";
 import { execFile } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import { promises as fsp, accessSync, constants, createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { networkInterfaces, tmpdir } from "node:os";
@@ -20,7 +21,7 @@ import { getSetting, libraryIssues, nextFor, search, setSetting } from "./librar
 import {
   albumTracks, personTitles, sideVideos, continueWatching, details, historyItems, home, itemsByIds, listAlbums, listMovies, listShows, movieFacets,
   playbackRow, saveProgress, setWatched, setWatchlist, showDetail, watchlistItems, type MovieQuery,
-  restrictionsOf,
+  restrictionsOf, visibleMediaPath,
 } from "./media.js";
 import { DEFAULT_PREFS, parsePrefsUpdate, pickAudio, pickSubtitle, type LangPrefs } from "./logic/langpolicy.js";
 import { pickLanAddress } from "./logic/net.js";
@@ -30,7 +31,7 @@ import { parseLrc } from "./logic/lrc.js";
 import { getEdit, mergeInto, parseEdit, setEdit, split } from "./edits.js";
 import { createInvite, initInvites, listInvites, redeemInvite, revokeInvite } from "./invites.js";
 import { continueExtras, dismissExtra } from "./continue.js";
-import { Recorder, addRecording, addRule, deleteRule, initRecordings, listRecordings, listRules, parseRuleOpts } from "./recordings.js";
+import { Recorder, addRecording, addSeriesRecording, deleteRule, initRecordings, listRecordings, listRules, parseRuleOpts } from "./recordings.js";
 import { FileBuilder } from "./trickplay.js";
 import { scanAsync } from "./scan.js";
 import { detectMarkers } from "./detect.js";
@@ -97,6 +98,7 @@ export interface AppOpts {
   rip?: { device: string; dir: string };
   tmdb?: TmdbFetcher;
   imageFetch?: (url: string) => Promise<Buffer | undefined>;
+  podcastAudioFetch?: typeof guardedGet;
   /** Submit a listen to ListenBrainz (injected in tests). */
   listenBrainz?: (token: string, body: unknown) => Promise<void>;
   /** Base URL a TV on the LAN can reach (cast). Defaults to http://<lan ip>:<port>. */
@@ -241,6 +243,23 @@ export async function buildApp(o: AppOpts) {
   initCollections(db);
   initLibraries(db);
   initRemotes(db);
+  const sendAssetFile = async (method: string, reply: FastifyReply, path: string, type: string, cache?: string) => {
+    const file = await fsp.open(path, "r").catch(() => undefined);
+    if (!file) return reply.code(404).send();
+    const metadata = await file.stat().catch(() => undefined);
+    if (!metadata?.isFile() || method === "HEAD") await file.close();
+    if (!metadata?.isFile()) return reply.code(404).send();
+    if (cache) reply.header("cache-control", cache);
+    return reply.header("content-length", metadata.size).type(type)
+      .send(method === "HEAD" ? undefined : file.createReadStream());
+  };
+  type SignedAssetRequest = FastifyRequest<{ Params: { id: string }; Querystring: { exp?: string; sig?: string } }>;
+  const serveDerivedFile = (offset: number, pathFor: (id: number) => string, type: string, cache?: string) =>
+    async (req: SignedAssetRequest, reply: FastifyReply) => {
+      const id = Number(req.params.id), { exp, sig } = req.query;
+      if (!(sig && auth.verifyStream(offset + id, Number(exp), sig))) return reply.code(401).send({ error: "unauthorized" });
+      return sendAssetFile(req.method, reply, pathFor(id), type, cache);
+    };
   // --- trickplay: seek-bar preview sheet, built on first request. Status is polled; the image itself loads through a signed URL (an <img>/CSS background cannot send the token) ---
   const trickplay = new FileBuilder<TrickPlan>(join(o.dataDir, "trickplay"), "jpg", trickplayArgs);
   const TP_SIGN = 3_000_000_000;
@@ -250,17 +269,14 @@ export async function buildApp(o: AppOpts) {
     const plan = row.kind === "video" ? planTrickplay(row.duration ?? 0, row.width ?? 0, row.height ?? 0) : undefined;
     if (!plan) return { status: "none" };
     if (req.query.peek && !trickplay.ready(id)) return { status: "none" }; // poster hover previews only use sheets that already exist; they never start an ffmpeg build
-    const st = trickplay.request(id, row.path, plan);
+    const st = req.method === "HEAD" ? trickplay.status(id) : trickplay.request(id, row.path, plan);
     if (st !== "ready") return { status: st === "failed" ? "none" : "pending" };
     const { exp, sig } = auth.signStream(TP_SIGN + id, 6 * 3600);
     return { status: "ready", url: `/api/trickplay/${id}?exp=${exp}&sig=${sig}`, ...plan };
   });
-  app.get<{ Params: { id: string }; Querystring: { exp?: string; sig?: string } }>("/api/trickplay/:id", async (req, reply) => {
-    const id = Number(req.params.id), { exp, sig } = req.query;
-    if (!(sig && auth.verifyStream(TP_SIGN + id, Number(exp), sig))) return reply.code(401).send({ error: "unauthorized" });
-    if (!trickplay.ready(id)) return reply.code(404).send();
-    return reply.header("cache-control", "private, max-age=86400").type("image/jpeg").send(createReadStream(trickplay.file(id)));
-  });
+  const serveTrickplay = serveDerivedFile(TP_SIGN, trickplay.file, "image/jpeg", "private, max-age=86400");
+  app.head("/api/trickplay/:id", serveTrickplay);
+  app.get("/api/trickplay/:id", serveTrickplay);
 
   // --- offline downloads: the client stores the file itself. Audio is the original file; video is a small 720p copy made on first ask (poll until ready).
   const downloads = new FileBuilder<null>(join(o.dataDir, "downloads"), "mp4", downloadArgs, 6 * 3600_000);
@@ -278,12 +294,9 @@ export async function buildApp(o: AppOpts) {
     const { exp, sig } = auth.signStream(DL_SIGN + id, 6 * 3600);
     return { status: "ready", url: `/api/download/${id}?exp=${exp}&sig=${sig}`, size: statSync(downloads.file(id)).size, type: "mp4" };
   });
-  app.get<{ Params: { id: string }; Querystring: { exp?: string; sig?: string } }>("/api/download/:id", async (req, reply) => {
-    const id = Number(req.params.id), { exp, sig } = req.query;
-    if (!(sig && auth.verifyStream(DL_SIGN + id, Number(exp), sig))) return reply.code(401).send({ error: "unauthorized" });
-    if (!downloads.ready(id)) return reply.code(404).send();
-    return reply.header("content-length", statSync(downloads.file(id)).size).type("video/mp4").send(createReadStream(downloads.file(id)));
-  });
+  const serveDownload = serveDerivedFile(DL_SIGN, downloads.file, "video/mp4");
+  app.head("/api/download/:id", serveDownload);
+  app.get("/api/download/:id", serveDownload);
 
   // --- collections: shared, hand-picked groups; everyone reads (filtered by profile), only the admin edits ---
   app.get("/api/collections", async (req) => listCollections(db, req.principal!.profile));
@@ -394,15 +407,19 @@ export async function buildApp(o: AppOpts) {
     const e = db.prepare("SELECT url FROM podcast_episodes WHERE id = ?").get(Number(req.params.id)) as { url: string } | undefined;
     if (!e) return reply.code(404).send();
     try {
-      const r = await guardedGet(e.url, req.headers.range ? { range: req.headers.range } : {}, 30_000);
-      if (!r.body || r.status >= 400) return reply.code(502).send({ error: "episode unavailable" });
+      const r = await (o.podcastAudioFetch ?? guardedGet)(e.url, req.headers.range ? { range: req.headers.range } : {}, 30_000);
+      if (!r.body || r.status >= 400) {
+        void r.body?.cancel().catch(() => {});
+        return reply.code(502).send({ error: "episode unavailable" });
+      }
       // upstream is untrusted: only audio types pass through, anything else is an opaque download that is never sniffed into HTML
       const ct = r.headers.get("content-type") ?? "";
       reply.header("content-type", /^audio\/[\w.+-]+$/i.test(ct.split(";")[0].trim()) ? ct : "application/octet-stream");
       reply.header("x-content-type-options", "nosniff");
       reply.header("content-security-policy", "sandbox; default-src 'none'");
       for (const k of ["content-length", "content-range", "accept-ranges"]) { const v = r.headers.get(k); if (v) reply.header(k, v); }
-      return reply.code(r.status === 206 ? 206 : 200).send(Readable.fromWeb(r.body as never));
+      // Fastify cancels Web streams on implicit HEAD, but drains Node streams.
+      return reply.code(r.status === 206 ? 206 : 200).send(req.method === "HEAD" ? r.body : Readable.fromWeb(r.body as never));
     } catch (err) { return reply.code(502).send({ error: (err as Error).message }); }
   });
 
@@ -482,7 +499,7 @@ export async function buildApp(o: AppOpts) {
   });
   app.get("/api/handoff", async (req) => {
     const id = req.principal?.id, h = id === undefined ? undefined : handoffs.get(id);
-    if (id !== undefined) handoffs.delete(id);
+    if (req.method !== "HEAD" && id !== undefined) handoffs.delete(id);
     return h && Date.now() - h.at < 120_000 ? { itemId: h.itemId, pos: h.pos } : {};
   });
   app.get("/api/devices", async (req) => req.principal!.kind === "admin" ? auth.devices() : (auth.devices() as { profile_id: number }[]).filter((d) => d.profile_id === req.principal!.profile));
@@ -621,16 +638,19 @@ export async function buildApp(o: AppOpts) {
   let relayKey = getSetting(db, "agent_relay_key");
   if (!relayKey) setSetting(db, "agent_relay_key", (relayKey = newRelayKey()));
   const agentMeta = (v: unknown) => { try { const m = JSON.parse(String(v)) as Record<string, unknown>; return { length: typeof m.length === "number" && Number.isSafeInteger(m.length) && m.length >= 0 ? m.length : undefined, range: typeof m.range === "string" ? m.range.slice(0, 80) : undefined, modified: typeof m.modified === "string" ? m.modified.slice(0, 40) : undefined }; } catch { return {}; } };
-  const agentOf = (req: { ip: string; headers: { authorization?: string } }, reply: { code: (n: number) => { send: (x: unknown) => unknown } }) => {
+  const agentOf = (req: { ip: string; headers: { authorization?: string } }, reply: { code: (n: number) => { send: (x: unknown) => unknown } }, markSeen = true) => {
     if (badAuth.blocked(req.ip)) return void tooMany(reply);
     const a = agentByToken(db, bearer(req.headers.authorization));
     if (!a) { badAuth.hit(req.ip); return void reply.code(401).send({ error: "unauthorized" }); }
-    db.prepare("UPDATE agents SET last_seen = ? WHERE id = ?").run(Date.now(), a.id);
+    if (markSeen) db.prepare("UPDATE agents SET last_seen = ? WHERE id = ?").run(Date.now(), a.id);
     return a;
   };
   app.get("/api/agent/poll", async (req, reply) => {
-    const a = agentOf(req, reply);
+    const head = req.method === "HEAD";
+    const a = agentOf(req, reply, !head);
     if (!a) return reply;
+    // HEAD cannot deliver a queued job and must leave the waiting GET alone.
+    if (head) return reply.code(204).send();
     const gone = new AbortController();
     req.raw.on("close", () => gone.abort());
     return (await agents.poll(a.id, 25_000, gone.signal)) ?? reply.code(204).send();
@@ -764,8 +784,10 @@ export async function buildApp(o: AppOpts) {
     const start = Math.floor(b.start!), stop = Math.floor(b.stop!);
     if (stop <= start || stop - start > 12 * 3_600_000 || stop <= now) return reply.code(400).send({ error: "the programme must end in the future and last at most 12 hours" });
     const opts = parseRuleOpts(b as Record<string, unknown>);
-    const ruleId = b.series ? addRule(db, b.channelId!, title, opts) : undefined;
-    const r = addRecording(db, { channelId: b.channelId!, title, start, stop, ruleId, padBefore: opts.padBefore, padAfter: opts.padAfter }, LIVE_MAX);
+    const booking = { channelId: b.channelId!, title, start, stop };
+    const r = b.series
+      ? addSeriesRecording(db, booking, opts, LIVE_MAX)
+      : addRecording(db, { ...booking, padBefore: opts.padBefore, padAfter: opts.padAfter }, LIVE_MAX);
     if (r === "no channel") return reply.code(404).send({ error: "unknown channel" });
     if (r === "no tuners") return reply.code(409).send({ error: "not enough tuners free at that time" });
     if (r === "duplicate") return reply.code(409).send({ error: "already scheduled" });
@@ -1100,7 +1122,7 @@ export async function buildApp(o: AppOpts) {
     try { det = await tmdb()!.details(row.season != null, tmdbId as number); } catch (e) { return reply.code(502).send({ error: (e as Error).message }); }
     const year = Number((det.release_date ?? det.first_air_date ?? "").slice(0, 4)) || null;
     const steps = renamePreview(db, id, det.title ?? det.name ?? "", year) ?? [];
-    return req.body?.apply ? applyRename(db, steps) : { steps: steps.map((s) => ({ id: s.id, from: s.from, to: s.to, problem: s.problem })) };
+    return req.body?.apply === true ? applyRename(db, steps) : { steps: steps.map((s) => ({ id: s.id, from: s.from, to: s.to, problem: s.problem })) };
   });
 
   // --- books (epub, pdf) --------------------------------------------------
@@ -1108,7 +1130,14 @@ export async function buildApp(o: AppOpts) {
   // (ids are offset so a media stream signature never validates a book). Kids profiles get no books (hook above).
   const BOOK_SIGN = 1_000_000_000;
   const bookBase = (id: number) => { const { exp, sig } = auth.signStream(BOOK_SIGN + id, 6 * 3600); return `/api/bookfile/${id}/${exp}/${sig}/`; };
-  const BOOK_TYPES: Record<string, string> = { xhtml: "application/xhtml+xml; charset=utf-8", html: "text/html; charset=utf-8", htm: "text/html; charset=utf-8", css: "text/css; charset=utf-8", svg: "image/svg+xml", jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", gif: "image/gif", webp: "image/webp", woff: "font/woff", woff2: "font/woff2", ttf: "font/ttf", otf: "font/otf", pdf: "application/pdf" };
+  const BOOK_TYPES: Record<string, string> = {
+    xhtml: "application/xhtml+xml; charset=utf-8", html: "text/html; charset=utf-8", htm: "text/html; charset=utf-8", css: "text/css; charset=utf-8",
+    svg: "image/svg+xml", jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", gif: "image/gif", webp: "image/webp",
+    woff: "font/woff", woff2: "font/woff2", ttf: "font/ttf", otf: "font/otf", pdf: "application/pdf",
+    mp3: "audio/mpeg", aac: "audio/aac", m4a: "audio/mp4", wav: "audio/wav", oga: "audio/ogg", ogg: "audio/ogg", opus: "audio/ogg", weba: "audio/webm",
+    mp4: "video/mp4", m4v: "video/mp4", ogv: "video/ogg", webm: "video/webm",
+  };
+  const bookPolicy = "default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; media-src 'self'; base-uri 'none'; form-action 'none'; sandbox allow-same-origin";
   const encPath = (p: string) => p.split("/").map(encodeURIComponent).join("/");
   app.get<{ Querystring: { cat?: string } }>("/api/books", async (req) => listBooks(db, req.principal!.profile, num(req.query.cat)).map((b) => ({
     id: b.id, title: b.title, author: b.author, format: b.format, pct: b.pct ?? 0, cover: b.cover ? bookBase(b.id) + encPath(b.cover) : null })));
@@ -1127,15 +1156,14 @@ export async function buildApp(o: AppOpts) {
     if (typeof loc !== "string" || typeof pct !== "number" || !Number.isFinite(pct)) return reply.code(400).send({ error: "loc and pct required" });
     return saveBookProgress(db, req.principal!.profile, Number(req.params.id), loc, pct) ? { ok: true } : reply.code(404).send();
   });
-  app.get<{ Params: { id: string; exp: string; sig: string; "*": string } }>("/api/bookfile/:id/:exp/:sig/*", async (req, reply) => {
+  const serveBook = async (req: FastifyRequest<{ Params: { id: string; exp: string; sig: string; "*": string } }>, reply: FastifyReply) => {
     const id = Number(req.params.id);
     if (!auth.verifyStream(BOOK_SIGN + id, Number(req.params.exp), req.params.sig)) return reply.code(401).send({ error: "unauthorized" });
     const row = db.prepare("SELECT path, format FROM books WHERE id = ? AND missing = 0").get(id) as { path: string; format: string } | undefined;
     if (!row || !(await present(row.path))) return reply.code(404).send();
-    reply.header("x-content-type-options", "nosniff").header("cache-control", "private, max-age=3600");
-    if (row.format === "pdf") return reply.type("application/pdf").send(createReadStream(row.path));
-    let name: string;
-    try { name = decodeURIComponent(req.params["*"]); } catch { return reply.code(400).send(); }
+    if (row.format === "pdf") return sendAssetFile(req.method, reply, row.path, "application/pdf", "private, max-age=3600");
+    const name = req.params["*"];
+    if (name.split("/").some(part => !part || part === "." || part === ".." || part.includes("\\") || part.includes("\0"))) return reply.code(404).send();
     let z;
     try { z = openZip(row.path); } catch { return reply.code(422).send(); }
     let data: Buffer | undefined;
@@ -1143,8 +1171,11 @@ export async function buildApp(o: AppOpts) {
     if (!data) return reply.code(404).send();
     // Book markup is untrusted: no scripts or outside requests, only the book's own files.
     return reply.type(BOOK_TYPES[extname(name).slice(1).toLowerCase()] ?? "application/octet-stream")
-      .header("content-security-policy", "default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; media-src 'self'").send(data);
-  });
+      .header("cache-control", "private, max-age=3600").header("content-security-policy", bookPolicy)
+      .header("content-length", data.length).send(req.method === "HEAD" ? undefined : data);
+  };
+  app.head("/api/bookfile/:id/:exp/:sig/*", serveBook);
+  app.get("/api/bookfile/:id/:exp/:sig/*", serveBook);
   // --- photos: albums are folders, newest first; thumbnails are made on first request and cached. Images load through signed URLs (<img> cannot send a token).
   const PHOTO_SIGN = 2_000_000_000;
   mkdirSync(join(o.dataDir, "photothumbs"), { recursive: true });
@@ -1152,20 +1183,33 @@ export async function buildApp(o: AppOpts) {
   app.get<{ Querystring: { cat?: string } }>("/api/photos/albums", async (req) => listPhotoAlbums(db, req.principal!.profile, num(req.query.cat)).map((a) => ({ ...a, cover: photoUrl(a.cover, "thumb") })));
   app.get<{ Querystring: { album?: string; cat?: string } }>("/api/photos", async (req) => listPhotos(db, req.principal!.profile, req.query.album, num(req.query.cat)).map((p) => ({
     id: p.id, title: p.title, album: p.album, taken: p.taken, lat: p.lat, lon: p.lon, thumb: photoUrl(p.id, "thumb"), full: photoUrl(p.id, "full") })));
-  app.get<{ Params: { id: string; exp: string; sig: string; size: string } }>("/api/photofile/:id/:exp/:sig/:size", async (req, reply) => {
+  const servePhoto = async (req: FastifyRequest<{ Params: { id: string; exp: string; sig: string; size: string } }>, reply: FastifyReply) => {
     const id = Number(req.params.id);
     if (!auth.verifyStream(PHOTO_SIGN + id, Number(req.params.exp), req.params.sig)) return reply.code(401).send({ error: "unauthorized" });
     const path = photoPath(db, id);
-    if (!path || !(await present(path))) return reply.code(404).send();
-    reply.header("x-content-type-options", "nosniff").header("cache-control", "private, max-age=3600");
-    if (req.params.size !== "thumb") return reply.type(IMG_TYPES[extname(path).toLowerCase()] ?? "application/octet-stream").send(createReadStream(path));
-    const thumb = join(o.dataDir, "photothumbs", `${id}-${Math.round((await stat(path)).mtimeMs)}.jpg`);
+    if (!path) return reply.code(404).send();
+    const source = await stat(path).catch(() => undefined);
+    if (!source?.isFile()) return reply.code(404).send();
+    const cache = "private, max-age=3600";
+    const type = IMG_TYPES[extname(path).toLowerCase()] ?? "application/octet-stream";
+    if (req.params.size !== "thumb") return sendAssetFile(req.method, reply, path, type, cache);
+    const thumb = join(o.dataDir, "photothumbs", `${id}-${Math.round(source.mtimeMs)}.jpg`);
     if (!existsSync(thumb)) {
-      try { await run(ffmpeg, ["-v", "error", "-nostdin", "-y", ...demuxer(path), "-i", path, "-vf", "scale='min(480,iw)':-2", "-frames:v", "1", "-q:v", "5", thumb], { timeout: 30_000 }); }
-      catch { return reply.type(IMG_TYPES[extname(path).toLowerCase()] ?? "application/octet-stream").send(createReadStream(path)); } // no ffmpeg or odd file: the original
+      const pending = join(dirname(thumb), randomUUID() + ".jpg");
+      try {
+        await run(ffmpeg, ["-v", "error", "-nostdin", "-y", ...demuxer(path), "-i", path, "-vf", "scale='min(480,iw)':-2", "-frames:v", "1", "-q:v", "5", pending], { timeout: 30_000 });
+        await fsp.rename(pending, thumb);
+      } catch {
+        // An overlapping request may already have published the thumbnail.
+        if (!existsSync(thumb)) return sendAssetFile(req.method, reply, path, type, cache);
+      } finally {
+        await fsp.rm(pending, { force: true }).catch(() => {});
+      }
     }
-    return reply.type("image/jpeg").send(createReadStream(thumb));
-  });
+    return sendAssetFile(req.method, reply, thumb, "image/jpeg", cache);
+  };
+  app.head("/api/photofile/:id/:exp/:sig/:size", servePhoto);
+  app.get("/api/photofile/:id/:exp/:sig/:size", servePhoto);
   // --- retro games: the browser runs the emulator (EmulatorJS cores, installed by the user); the server holds ROMs and one save state per profile and game.
   const GAME_SIGN = 4_000_000_000;
   const gameOut = (g: { id: number; title: string; ext: string; has_state: number }) => {
@@ -1189,14 +1233,16 @@ export async function buildApp(o: AppOpts) {
     return saveState(db, req.principal!.profile, Number(req.params.id), buf) ? { ok: true } : reply.code(404).send();
   });
   // The ROM name ends in the file extension because the emulator picks the system from it. The signature covers the id only.
-  app.get<{ Params: { id: string; exp: string; sig: string } }>("/api/gamefile/:id/:exp/:sig", async (req, reply) => {
+  const serveRom = async (req: FastifyRequest<{ Params: { id: string; exp: string; sig: string } }>, reply: FastifyReply) => {
     const m = /^([\w-]+)(\.[a-z0-9]+)$/.exec(req.params.sig);
     const id = Number(req.params.id);
-    if (!m || !auth.verifyStream(GAME_SIGN + id, Number(req.params.exp), m[1])) return reply.code(401).send({ error: "unauthorized" });
+    if (!m || !(m[2] in SYSTEMS) || !auth.verifyStream(GAME_SIGN + id, Number(req.params.exp), m[1])) return reply.code(401).send({ error: "unauthorized" });
     const row = db.prepare("SELECT path FROM games WHERE id = ? AND missing = 0").get(id) as { path: string } | undefined;
     if (!row || !(await present(row.path))) return reply.code(404).send();
-    return reply.type("application/octet-stream").header("content-length", (await stat(row.path)).size).header("cache-control", "private, max-age=3600").send(createReadStream(row.path));
-  });
+    return sendAssetFile(req.method, reply, row.path, "application/octet-stream", "private, max-age=3600");
+  };
+  app.head("/api/gamefile/:id/:exp/:sig", serveRom);
+  app.get("/api/gamefile/:id/:exp/:sig", serveRom);
   // Music videos and home videos (libraries of that category type); played through the normal playback routes.
   app.get<{ Params: { kind: string }; Querystring: { cat?: string } }>("/api/videos/:kind", async (req, reply) => {
     const kind = req.params.kind === "music" ? "musicvideos" : req.params.kind === "home" ? "homevideos" : undefined;
@@ -1369,7 +1415,8 @@ export async function buildApp(o: AppOpts) {
     catch (e) { return reply.code(502).send({ error: (e as Error).message }); }
   });
 
-  app.get("/api/home", async (req) => ({ ...home(db, o.mediaRoot, req.principal!.profile), continueExtras: continueExtras(db, req.principal!.profile) }));
+  const layout = JSON.parse(readFileSync(new URL("../../web/shared/home.json", import.meta.url), "utf8"));
+  app.get("/api/home", async (req) => ({ layout, ...home(db, o.mediaRoot, req.principal!.profile), continueExtras: continueExtras(db, req.principal!.profile) }));
   app.delete<{ Params: { type: string; id: string } }>("/api/continue/:type/:id", async (req, reply) => dismissExtra(db, req.principal!.profile, req.params.type, Number(req.params.id)) ? { ok: true } : reply.code(404).send());
   app.get("/api/continue", async (req) => continueWatching(db, 20, req.principal!.profile));
   app.get("/api/history", async (req) => historyItems(db, 100, req.principal!.profile));
@@ -1390,7 +1437,14 @@ export async function buildApp(o: AppOpts) {
     const u = parsePrefsUpdate(req.body);
     if (typeof u === "string") return reply.code(400).send({ error: u });
     const pid = req.principal!.profile;
-    for (const [k, v] of Object.entries(u)) setSetting(db, `pref_${pid}_${k}`, v);
+    db.exec("BEGIN");
+    try {
+      for (const [k, v] of Object.entries(u)) setSetting(db, `pref_${pid}_${k}`, v);
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
     return loadPrefs(pid);
   });
 
@@ -1432,14 +1486,25 @@ export async function buildApp(o: AppOpts) {
   const artUrl = (id: number) => { const { exp, sig } = auth.signStream(id, 7 * 86400); return `/api/art/${id}?exp=${exp}&sig=${sig}`; };
   app.get<{ Querystring: { cat?: string } }>("/api/music/albums", async (req) => listAlbums(db, req.principal!.profile, num(req.query.cat)).map((a) => ({ ...a, art: artUrl(a.firstId) })));
   app.get<{ Params: { key: string } }>("/api/music/albums/:key", async (req) => albumTracks(db, req.params.key, req.principal!.profile).map((t) => ({ ...t, art: artUrl(t.id) })));
-  app.get<{ Params: { id: string }; Querystring: { exp?: string; sig?: string } }>("/api/art/:id", async (req, reply) => {
+  const serveArt = async (req: FastifyRequest<{ Params: { id: string }; Querystring: { exp?: string; sig?: string } }>, reply: FastifyReply) => {
     const id = Number(req.params.id), { exp, sig } = req.query;
-    if (!(sig && auth.verifyStream(id, Number(exp), sig)) && !auth.authenticate(bearer(req.headers.authorization))) return reply.code(401).send({ error: "unauthorized" });
-    const row = playbackRow(db, id);
-    const file = row && row.kind === "audio" ? await coverFor(join(o.dataDir, "art"), id, row.path) : undefined;
+    let row: { kind: string; path: string } | undefined;
+    if (sig && auth.verifyStream(id, Number(exp), sig)) {
+      row = db.prepare("SELECT kind,path FROM media WHERE id = ? AND missing = 0").get(id) as typeof row;
+    } else {
+      const principal = auth.authenticate(bearer(req.headers.authorization));
+      if (!principal) return reply.code(401).send({ error: "unauthorized" });
+      row = playbackRow(db, id, principal.profile);
+    }
+    const file = row && row.kind === "audio" ? await coverFor(join(o.dataDir, "art"), id, row.path, ffmpeg) : undefined;
     if (!file) return reply.code(404).send();
-    return reply.header("cache-control", "private, max-age=86400").type("image/jpeg").send(createReadStream(file));
-  });
+    const metadata = await fsp.stat(file).catch(() => undefined);
+    if (!metadata?.isFile()) return reply.code(404).send();
+    return reply.header("cache-control", "private, max-age=86400").header("content-length", metadata.size)
+      .type("image/jpeg").send(req.method === "HEAD" ? undefined : createReadStream(file));
+  };
+  app.head("/api/art/:id", serveArt);
+  app.get("/api/art/:id", serveArt);
 
   app.get<{ Querystring: { q?: string } }>("/api/search", async (req) => {
     const hits = search(String(req.query.q ?? ""), db);
@@ -1450,27 +1515,34 @@ export async function buildApp(o: AppOpts) {
 
   app.get<{ Params: { id: string } }>("/api/media/:id", async (req, reply) => details(db, Number(req.params.id), req.principal!.profile) ?? reply.code(404).send());
   app.get<{ Params: { id: string } }>("/api/media/:id/next", async (req, reply) => {
-    const n = nextFor(Number(req.params.id), db);
-    return n ? itemsByIds(db, [n.id], req.principal!.profile)[0] : reply.code(404).send();
+    const id = Number(req.params.id), profile = req.principal!.profile;
+    if (visibleMediaPath(db, id, profile) === undefined) return reply.code(404).send();
+    const next = nextFor(id, db);
+    return (next && itemsByIds(db, [next.id], profile)[0]) ?? reply.code(404).send();
   });
 
   app.put<{ Params: { id: string }; Body: { pos?: number; duration?: number } }>("/api/media/:id/progress", async (req, reply) => {
     const c = cleanProgress(req.body?.pos, req.body?.duration);
     if (!c) return reply.code(400).send({ error: "expected {pos, duration} in seconds" });
-    playing.beat(req.principal!.kind === "device" ? `d${req.principal!.id}` : "admin", Number(req.params.id));
-    return saveProgress(db, Number(req.params.id), c.pos, c.duration, Date.now(), req.principal!.profile) ? { ok: true } : reply.code(404).send();
+    const id = Number(req.params.id), principal = req.principal!;
+    if (!saveProgress(db, id, c.pos, c.duration, Date.now(), principal.profile)) return reply.code(404).send();
+    playing.beat(principal.kind === "device" ? `d${principal.id}` : "admin", id);
+    return { ok: true };
   });
   app.post<{ Params: { id: string }; Body: { watched?: boolean } }>("/api/media/:id/watched", async (req, reply) =>
     setWatched(db, Number(req.params.id), req.body?.watched !== false, Date.now(), req.principal!.profile) ? { ok: true } : reply.code(404).send());
 
-  app.get<{ Params: { id: string } }>("/api/media/:id/markers", async (req) =>
-    db.prepare("SELECT kind, start, end FROM markers WHERE media_id = ? ORDER BY start").all(Number(req.params.id)));
+  app.get<{ Params: { id: string } }>("/api/media/:id/markers", async (req, reply) => {
+    const id = Number(req.params.id);
+    if (visibleMediaPath(db, id, req.principal!.profile) === undefined) return reply.code(404).send();
+    return db.prepare("SELECT kind, start, end FROM markers WHERE media_id = ? ORDER BY start").all(id);
+  });
   // Embedded chapters (audiobooks, long videos), read from the file on demand; empty when ffprobe is missing or there are none.
   app.get<{ Params: { id: string } }>("/api/media/:id/chapters", async (req, reply) => {
-    const r = db.prepare("SELECT path FROM media WHERE id = ? AND missing = 0").get(Number(req.params.id)) as { path: string } | undefined;
-    if (!r) return reply.code(404).send();
+    const path = visibleMediaPath(db, Number(req.params.id), req.principal!.profile);
+    if (path === undefined) return reply.code(404).send();
     try {
-      const { stdout } = await run("ffprobe", ["-v", "quiet", "-print_format", "json", "-show_chapters", r.path], { timeout: 15_000, maxBuffer: 4 << 20 });
+      const { stdout } = await run("ffprobe", ["-v", "quiet", "-print_format", "json", "-show_chapters", path], { timeout: 15_000, maxBuffer: 4 << 20 });
       return parseFfprobeChapters(stdout);
     } catch { return []; }
   });
@@ -1493,14 +1565,19 @@ export async function buildApp(o: AppOpts) {
     if (!adminOnly(req, reply)) return reply;
     const id = Number(req.params.id);
     const list = req.body;
-    const ok = Array.isArray(list) && list.every((m) => (m.kind === "intro" || m.kind === "credits") && Number.isFinite(m.start) && Number.isFinite(m.end) && m.start >= 0 && m.end > m.start);
+    const ok = Array.isArray(list) && list.every((m) => m != null && (m.kind === "intro" || m.kind === "credits") && Number.isFinite(m.start) && Number.isFinite(m.end) && m.start >= 0 && m.end > m.start);
     if (!ok) return reply.code(400).send({ error: "expected [{kind: intro|credits, start, end}] with end > start" });
     if (!db.prepare("SELECT 1 FROM media WHERE id = ?").get(id)) return reply.code(404).send();
     db.exec("BEGIN");
-    db.prepare("DELETE FROM markers WHERE media_id = ?").run(id);
-    const ins = db.prepare("INSERT OR REPLACE INTO markers (media_id, kind, start, end) VALUES (?, ?, ?, ?)");
-    for (const m of list) ins.run(id, m.kind, m.start, m.end);
-    db.exec("COMMIT");
+    try {
+      db.prepare("DELETE FROM markers WHERE media_id = ?").run(id);
+      const ins = db.prepare("INSERT OR REPLACE INTO markers (media_id, kind, start, end) VALUES (?, ?, ?, ?)");
+      for (const m of list) ins.run(id, m.kind, m.start, m.end);
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
     return { ok: true };
   });
 
@@ -1588,29 +1665,48 @@ export async function buildApp(o: AppOpts) {
     const row = db.prepare("SELECT path FROM media WHERE id = ? AND missing = 0").get(id) as { path: string } | undefined;
     if (!row || !(await present(row.path))) return reply.code(404).send();
     const size = (await stat(row.path)).size;
-    const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? "");
-    const start = m?.[1] ? Number(m[1]) : 0;
-    const end = m?.[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
+    const match = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? "");
+    const range = match?.[1] || match?.[2] ? match : null;
+    let start = 0;
+    if (range) start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]));
+    const end = range?.[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
     if (start > end || start >= size) return reply.code(416).header("Content-Range", `bytes */${size}`).send();
     reply.header("Accept-Ranges", "bytes").header("Content-Length", end - start + 1).header("Access-Control-Allow-Origin", "*");
     const ct = { mp4: "video/mp4", m4v: "video/mp4", webm: "video/webm", mkv: "video/x-matroska", mp3: "audio/mpeg", flac: "audio/flac", m4a: "audio/mp4", ogg: "audio/ogg", opus: "audio/ogg", wav: "audio/wav", aac: "audio/aac" }[extname(row.path).slice(1).toLowerCase()];
     if (ct) reply.type(ct);
-    if (m) reply.code(206).header("Content-Range", `bytes ${start}-${end}/${size}`);
+    if (range) reply.code(206).header("Content-Range", `bytes ${start}-${end}/${size}`);
     return reply.send(createReadStream(row.path, { start, end }));
   });
 
   // HLS playlist + segments. The unguessable session id is the credential (needed for Cast receivers that cannot send headers).
-  app.get<{ Params: { sid: string; name: string } }>("/api/hls/:sid/:name", async (req, reply) => {
+  const serveHls = async (req: FastifyRequest<{ Params: { sid: string; name: string } }>, reply: FastifyReply) => {
     const { sid, name } = req.params;
     if (!/^[0-9a-f]{32}$/.test(sid) || !/^(index\.m3u8|seg\d{5}\.ts)$/.test(name)) return reply.code(400).send();
-    const s = hls.get(sid);
+    const head = req.method === "HEAD";
+    const s = hls.get(sid, !head);
     if (!s) return reply.code(404).send();
     const path = await hls.waitFor(s, name);
-    if (!path) return reply.code(s.failed ? 500 : 404).send(s.failed ? { error: s.failed } : undefined);
+    if (!path) {
+      if (name === "index.m3u8" && !s.tag && !s.done && hls.get(sid, !head) === s) {
+        return reply.header("Retry-After", "1").header("Cache-Control", "no-store")
+          .header("Access-Control-Allow-Origin", "*").code(503).send();
+      }
+      return reply.code(s.failed ? 500 : 404).send(s.failed ? { error: s.failed } : undefined);
+    }
+    if (head) {
+      const file = await fsp.stat(path).catch(() => undefined);
+      if (!file?.isFile()) return reply.code(404).send();
+      reply.header("content-length", file.size);
+    }
     reply.header("Access-Control-Allow-Origin", "*");
-    if (name.endsWith(".m3u8")) return reply.type("application/vnd.apple.mpegurl").header("cache-control", "no-store").send(readFileSync(path));
-    return reply.type("video/mp2t").send(createReadStream(path));
-  });
+    if (name === "index.m3u8") {
+      return reply.type("application/vnd.apple.mpegurl").header("cache-control", "no-store").send(head ? undefined : readFileSync(path));
+    }
+    return reply.type("video/mp2t").send(head ? undefined : createReadStream(path));
+  };
+  // Register HEAD first so Fastify preserves the file's length on the bodyless response.
+  app.head<{ Params: { sid: string; name: string } }>("/api/hls/:sid/:name", serveHls);
+  app.get<{ Params: { sid: string; name: string } }>("/api/hls/:sid/:name", serveHls);
   app.delete<{ Params: { sid: string } }>("/api/hls/:sid", async (req, reply) => {
     if (!/^[0-9a-f]{32}$/.test(req.params.sid)) return reply.code(400).send();
     hls.stop(req.params.sid);
@@ -1628,14 +1724,32 @@ export async function buildApp(o: AppOpts) {
     const idx = Number(m[1]);
     const track = row && infoOf(row).subs.find((s) => s.index === idx && s.text);
     if (!row || !track) return reply.code(404).send();
-    const cached = join(o.dataDir, "subs", `${id}-${idx}-${row.duration ?? 0}.vtt`);
-    if (!existsSync(cached)) {
+    const cache = join(o.dataDir, "subs", `${id}-${idx}.cache`);
+    const stamp = async () => {
+      const source = await fsp.stat(row.path, { bigint: true }).catch(() => undefined);
+      if (!source?.isFile()) return undefined;
+      return createHash("sha256").update(`${row.path}\0${source.size}\0${source.mtimeNs}`).digest("hex") + "\n";
+    };
+    const revision = await stamp();
+    const saved = revision && await fsp.readFile(cache).catch(() => undefined);
+    let bytes: Buffer;
+    if (revision && saved && saved.toString("ascii", 0, revision.length) === revision) {
+      bytes = saved.subarray(revision.length);
+    } else {
       try {
-        const { stdout } = await run(ffmpeg, ["-hide_banner", "-loglevel", "error", ...demuxer(row.path), "-i", row.path, "-map", `0:${idx}`, "-f", "webvtt", "-"], { timeout: 60_000, maxBuffer: 32 << 20 });
-        writeFileSync(cached, stdout);
+        const { stdout } = await run(ffmpeg, ["-hide_banner", "-loglevel", "error", ...demuxer(row.path), "-i", row.path, "-map", `0:${idx}`, "-f", "webvtt", "-"], { timeout: 60_000, maxBuffer: 32 << 20, encoding: "buffer" });
+        bytes = stdout;
       } catch { return reply.code(500).send({ error: "subtitle extraction failed" }); }
+      if (revision && revision === await stamp()) {
+        const pending = join(dirname(cache), `${randomUUID()}.tmp`);
+        try {
+          await fsp.writeFile(pending, Buffer.concat([Buffer.from(revision), bytes]));
+          await fsp.rename(pending, cache);
+        } catch { /* A cache write failure does not affect a successful extraction. */ }
+        finally { await fsp.rm(pending, { force: true }).catch(() => {}); }
+      }
     }
-    return reply.header("Access-Control-Allow-Origin", "*").type("text/vtt; charset=utf-8").send(readFileSync(cached));
+    return reply.header("Access-Control-Allow-Origin", "*").type("text/vtt; charset=utf-8").send(bytes);
   });
 
   return { app, auth };

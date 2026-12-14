@@ -238,6 +238,16 @@ async fn rename(
         .unwrap_or("")
         .to_owned();
     let year = metadata::year(&source);
+    rename_after_match(state, id, title, year, body["apply"] == true).await
+}
+
+async fn rename_after_match(
+    state: Shared,
+    id: i64,
+    title: String,
+    year: Option<i64>,
+    apply: bool,
+) -> ApiResult {
     let _guard = state.scan_lock.lock().await;
     let steps=with_db(state.clone(),move|db,_|{
         let members=rows(db,"SELECT m.id,m.path,m.season,m.episode FROM media m JOIN media anchor ON anchor.id=?
@@ -245,7 +255,7 @@ async fn rename(
             AND m.year IS anchor.year",[id])?;
         Ok(plan(&members,&title,year))
     }).await?;
-    if body["apply"] != true {
+    if !apply {
         let rows: Vec<_> = steps
             .iter()
             .map(|step| {
@@ -320,4 +330,67 @@ async fn rename(
         }
     }
     Ok(Json(json!({"renamed":applied,"skipped":skipped})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn rename_preserves_indexed_siblings_and_restores_the_source_on_database_failure() {
+        let work = tempfile::tempdir().unwrap();
+        let state = crate::tests::app_state(&work);
+        let source = work.path().join("test.mp4");
+        let sibling = work.path().join("test.extra.mkv");
+        let subtitle = work.path().join("test.en.srt");
+        let target = work.path().join("The Film (2020).mp4");
+        let target_subtitle = work.path().join("The Film (2020).en.srt");
+        fs::write(&sibling, b"other movie").unwrap();
+        fs::write(&subtitle, b"english subtitles").unwrap();
+        {
+            let db = state.db.lock().unwrap();
+            db.execute("UPDATE media SET show_key='film' WHERE id=1", [])
+                .unwrap();
+            db.execute(
+                "INSERT INTO media (id,path,title,kind,size,show_key) VALUES (2,?,'Other movie','video',11,'other')",
+                [sibling.to_str().unwrap()],
+            )
+            .unwrap();
+        }
+        let rename =
+            |apply| rename_after_match(state.clone(), 1, "The Film".into(), Some(2020), apply);
+        let Json(preview) = rename(false).await.unwrap();
+        assert_eq!(
+            preview,
+            json!({"steps":[{"id":1,"from":source,"to":target}]})
+        );
+        assert!(!target.exists());
+        state.db.lock().unwrap().execute_batch(
+            "CREATE TRIGGER fixture_rename_failure BEFORE UPDATE OF path ON media BEGIN SELECT RAISE(ABORT,'fixture write failed'); END",
+        ).unwrap();
+        let Json(failed) = rename(true).await.unwrap();
+        assert_eq!(
+            failed,
+            json!({"renamed":0,"skipped":[{"id":1,"reason":"could not update the library"}]})
+        );
+        assert_eq!(fs::read(&source).unwrap(), b"0123456789");
+        assert_eq!(fs::read(&subtitle).unwrap(), b"english subtitles");
+        assert!(!target.exists());
+        state
+            .db
+            .lock()
+            .unwrap()
+            .execute("DROP TRIGGER fixture_rename_failure", [])
+            .unwrap();
+
+        let Json(applied) = rename(true).await.unwrap();
+        assert_eq!(applied, json!({"renamed":1,"skipped":[]}));
+        assert_eq!(fs::read(&target).unwrap(), b"0123456789");
+        assert_eq!(fs::read(&target_subtitle).unwrap(), b"english subtitles");
+        assert_eq!(fs::read(&sibling).unwrap(), b"other movie");
+        assert!(!source.exists() && !subtitle.exists());
+        let db = state.db.lock().unwrap();
+        let paths = rows(&db, "SELECT path FROM media ORDER BY id", []).unwrap();
+        assert_eq!(paths, vec![json!({"path":target}), json!({"path":sibling})]);
+    }
 }

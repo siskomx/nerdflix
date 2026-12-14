@@ -55,9 +55,12 @@ export interface GameRow { id: number; path: string; title: string; ext: string;
 const SELECT = "SELECT g.id, g.path, g.title, g.ext, (s.game_id IS NOT NULL) AS has_state FROM games g LEFT JOIN game_states s ON s.game_id = g.id AND s.profile_id = ? WHERE g.missing = 0";
 export const listGames = (d: DatabaseSync, profile: number, cat?: number) => d.prepare(`${SELECT}${inCategory("g.path", cat)}${hiddenFrom(d, "g.path", profile)} ORDER BY lower(g.title)`).all(profile) as unknown as GameRow[];
 export const getGame = (d: DatabaseSync, profile: number, id: number) => d.prepare(`${SELECT}${hiddenFrom(d, "g.path", profile)} AND g.id = ?`).get(profile, id) as GameRow | undefined;
-export const loadState = (d: DatabaseSync, profile: number, id: number) => (d.prepare("SELECT data FROM game_states WHERE profile_id = ? AND game_id = ?").get(profile, id) as { data: Uint8Array } | undefined)?.data;
+export function loadState(d: DatabaseSync, profile: number, id: number): Uint8Array | undefined {
+  if (!getGame(d, profile, id)) return undefined;
+  return (d.prepare("SELECT data FROM game_states WHERE profile_id = ? AND game_id = ?").get(profile, id) as { data: Uint8Array } | undefined)?.data;
+}
 export function saveState(d: DatabaseSync, profile: number, id: number, data: Buffer, now = Date.now()): boolean {
-  if (!d.prepare("SELECT 1 FROM games WHERE id = ? AND missing = 0").get(id)) return false;
+  if (!getGame(d, profile, id)) return false;
   d.prepare(`INSERT INTO game_states (profile_id, game_id, data, updated) VALUES (?, ?, ?, ?)
     ON CONFLICT(profile_id, game_id) DO UPDATE SET data=excluded.data, updated=excluded.updated`).run(profile, id, data, now);
   return true;

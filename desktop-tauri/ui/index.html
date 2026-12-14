@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Connect to Nerdflix</title>
+<link rel="stylesheet" href="setup.css">
+<script defer src="setup.js"></script>
+</head>
+<body>
+<main>
+  <h1>Connect to Nerdflix</h1>
+  <form>
+    <label for="address">Server address</label>
+    <input id="address" placeholder="http://192.168.1.10:8080" autocomplete="off" spellcheck="false" required>
+    <button type="submit">Connect</button>
+  </form>
+  <p><button id="find" type="button">Find local servers</button></p>
+  <ul id="local-servers" hidden aria-label="Local servers"></ul>
+  <p><button id="import" type="button">Import Electron server settings</button></p>
+  <p id="status" role="status"></p>
+</main>
+</body>
+</html>

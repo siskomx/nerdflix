@@ -22,6 +22,8 @@ android {
     signingConfigs { if (ks != null) create("release") { storeFile = rootProject.file(ks["storeFile"] as String); storePassword = ks["storePassword"] as String; keyAlias = ks["keyAlias"] as String; keyPassword = ks["keyPassword"] as String } }
     buildTypes { release { if (ks != null) signingConfig = signingConfigs.getByName("release") } } // ponytail: no minify/shrink; add R8 when APK size matters
     lint { checkReleaseBuilds = false } // ponytail: lint-vital needs a network fetch; run lint online when wanted
+    sourceSets["main"].resources.srcDir("../../web/shared")
+    sourceSets["test"].resources.srcDir("../../test-fixtures")
     buildFeatures { compose = true }
     compileOptions { isCoreLibraryDesugaringEnabled = true; sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }

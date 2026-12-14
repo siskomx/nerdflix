@@ -17,11 +17,13 @@ fs2 = "0.4"
 flate2 = "1"
 hex = "0.4"
 hmac = "0.12"
+httpdate = "1"
 if-addrs = "0.14"
 hyper-util = { version = "0.1", features = ["server-auto", "service", "tokio"] }
 igd-next = { version = "0.18", default-features = false, features = ["aio_tokio"] }
 instant-acme = { version = "0.8", default-features = false, features = ["hyper-rustls", "ring"] }
 kamadak-exif = "0.6"
+nerdflix-client = { path = "../rust-client" }
 percent-encoding = "2"
 rand = "0.9"
 regex = "1"
@@ -47,4 +49,5 @@ zip = { version = "6", default-features = false, features = ["deflate"] }
 x509-parser = "0.18"
 
 [dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }

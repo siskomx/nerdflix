@@ -12,6 +12,7 @@ import { getSetting, openDb } from "./library.js";
 import { buildApp } from "./app.js";
 import { HlsManager } from "./hls.js";
 import { makeZip, SAMPLE_EPUB } from "./logic/epubfixture.js";
+import { guardedGet } from "./podcasts.js";
 
 const haveFfmpeg = spawnSync("ffmpeg", ["-version"]).status === 0 && spawnSync("ffprobe", ["-version"]).status === 0;
 const LAN = "http://192.168.1.20:8080";
@@ -22,6 +23,7 @@ describe("app (end to end, real ffmpeg)", { skip: !haveFfmpeg && "ffmpeg/ffprobe
   const ids: Record<string, number> = {};
   let testDb: ReturnType<typeof openDb>;
   const listens: { token: string; body: unknown }[] = [];
+  let podcastAudioFetch: typeof guardedGet | undefined;
   const call = (method: string, url: string, opts: { body?: unknown; auth?: boolean; headers?: Record<string, string> } = {}) =>
     app.inject({ method: method as "GET", url, headers: { ...(opts.auth === false ? {} : { authorization: "Bearer ADMIN" }), ...opts.headers }, ...(opts.body !== undefined ? { payload: opts.body as object } : {}) });
   const json = async (method: string, url: string, body?: unknown) => (await call(method, url, { body })).json();
@@ -44,6 +46,7 @@ describe("app (end to end, real ffmpeg)", { skip: !haveFfmpeg && "ffmpeg/ffprobe
     ({ app } = await buildApp({
       db: (testDb = openDb(":memory:")), mediaRoot: root, webDir: web, dataDir: join(tmp, "data"), adminToken: "ADMIN", hls, lanBase: LAN,
       imageFetch: async () => { imageCalls++; return Buffer.from("fakejpeg"); },
+      podcastAudioFetch: (...args) => (podcastAudioFetch ?? guardedGet)(...args),
       listenBrainz: async (token, body) => { listens.push({ token, body }); },
     }));
     await app.ready();
@@ -282,6 +285,57 @@ it("auth: API needs a token, static page and health do not", async () => {
     assert.equal((await call("GET", `/api/download/${ids.movie}`, { auth: false })).statusCode, 401);
   });
 
+  it("podcast audio: HEAD cancels the upstream body and preserves range headers", async () => {
+    const url = "https://example.invalid/audio";
+    testDb.exec(`INSERT INTO podcasts (id,url,title) VALUES (9001,'https://example.invalid/feed','Fixture');
+      INSERT INTO podcast_episodes (id,podcast_id,guid,title,url,pub) VALUES (9002,9001,'g','Episode','${url}',1);`);
+    let cancelled = 0;
+    let fetches = 0;
+    podcastAudioFetch = async (received, headers) => {
+      assert.equal(received, url);
+      assert.deepEqual(headers, { range: "bytes=2-4" });
+      const first = ++fetches === 1;
+      return new Response(new ReadableStream({
+        start(controller) {
+          if (!first) {
+            controller.enqueue(Buffer.from("cde"));
+            controller.close();
+          }
+        },
+        cancel() { cancelled++; },
+      }), {
+        status: 206,
+        headers: { "content-type": "audio/mpeg", "content-length": "3", "content-range": "bytes 2-4/7", "accept-ranges": "bytes" },
+      });
+    };
+    try {
+      for (const method of ["HEAD", "GET"]) {
+        const response = await call(method, "/api/v1/podcasts/episodes/9002/audio", { headers: { range: "bytes=2-4" } });
+        assert.equal(response.statusCode, 206);
+        assert.equal(response.headers["content-type"], "audio/mpeg");
+        assert.equal(response.headers["content-length"], "3");
+        assert.equal(response.headers["content-range"], "bytes 2-4/7");
+        assert.equal(response.headers["accept-ranges"], "bytes");
+        assert.equal(response.headers["x-content-type-options"], "nosniff");
+        assert.equal(response.headers["content-security-policy"], "sandbox; default-src 'none'");
+        assert.equal(response.body, method === "HEAD" ? "" : "cde");
+        assert.equal(cancelled, 1);
+      }
+      for (const status of [204, 205, 304, 416, 503]) {
+        podcastAudioFetch = async () => new Response(status >= 400 ? new ReadableStream({
+          cancel() { cancelled++; },
+        }) : null, { status });
+        const response = await call("GET", "/api/podcasts/episodes/9002/audio");
+        assert.equal(response.statusCode, 502);
+        assert.deepEqual(response.json(), { error: "episode unavailable" });
+      }
+      assert.equal(cancelled, 3);
+    } finally {
+      podcastAudioFetch = undefined;
+      testDb.prepare("DELETE FROM podcasts WHERE id=9001").run();
+    }
+  });
+
   it("podcasts: private/odd feed URLs refused; episodes, per-profile progress, audio 502 when unreachable", async () => {
     for (const url of ["http://127.0.0.1:1/feed", "http://192.168.1.5/feed", "file:///etc/passwd", "ftp://x.test/f"]) {
       assert.equal((await call("POST", "/api/podcasts", { body: { url } })).statusCode, 400, url);
@@ -338,6 +392,29 @@ it("auth: API needs a token, static page and health do not", async () => {
     assert.equal((await call("DELETE", `/api/hls/${p.sid}`, { auth: false })).statusCode, 401); // stopping a session needs a login
     await call("DELETE", `/api/hls/${p.sid}`);
     assert.equal((await call("GET", p.url, { auth: false })).statusCode, 404);
+  });
+
+  it("reports a pending on-demand HLS playlist as retryable and still returns 404 when it is gone", async ({ mock }) => {
+    const pending = { done: false };
+    const lookup = mock.method(hls, "get", () => pending);
+    mock.method(hls, "waitFor", async () => undefined);
+    const prefix = "/api/v1/hls/" + "f".repeat(32);
+    const response = await call("GET", prefix + "/index.m3u8", { auth: false });
+    assert.equal(response.statusCode, 503);
+    assert.equal(response.headers["retry-after"], "1");
+    assert.equal(response.headers["cache-control"], "no-store");
+    const head = await call("HEAD", prefix + "/index.m3u8", { auth: false });
+    assert.equal(head.statusCode, 503);
+    assert.equal(head.headers["retry-after"], "1");
+    assert.equal(head.headers["cache-control"], "no-store");
+    assert.equal(head.headers["access-control-allow-origin"], "*");
+    assert.equal(head.rawPayload.length, 0);
+    assert.deepEqual(lookup.mock.calls.slice(-2).map(call => call.arguments), [
+      ["f".repeat(32), false], ["f".repeat(32), false],
+    ]);
+    assert.equal((await call("GET", prefix + "/seg00000.ts", { auth: false })).statusCode, 404);
+    lookup.mock.mockImplementation(() => undefined);
+    assert.equal((await call("GET", prefix + "/index.m3u8", { auth: false })).statusCode, 404);
   });
 
   it("seeking starts a session on the media timeline (start_time == requested offset)", async () => {
@@ -397,10 +474,18 @@ it("auth: API needs a token, static page and health do not", async () => {
 
   it("session limit evicts the least recently used", async () => {
     const sids: string[] = [];
-    for (let i = 0; i < 4; i++) sids.push((await json("POST", `/api/media/${ids.ep}/playback`, { caps: WEB_CAPS })).sid);
-    assert.equal(hls.size, 3);
-    assert.equal((await call("GET", `/api/hls/${sids[0]}/index.m3u8`, { auth: false })).statusCode, 404);
-    for (const s of sids.slice(1)) await call("DELETE", `/api/hls/${s}`);
+    const start = async () => (await json("POST", "/api/media/" + ids.ep + "/playback", { caps: WEB_CAPS })).sid;
+    const playlist = (sid: string) => call("GET", "/api/hls/" + sid + "/index.m3u8", { auth: false });
+    try {
+      for (let i = 0; i < 3; i++) sids.push(await start());
+      assert.equal((await playlist(sids[0])).statusCode, 200);
+      sids.push(await start());
+      assert.equal(hls.size, 3);
+      assert.equal((await playlist(sids[1])).statusCode, 404);
+      for (const sid of [sids[0], ...sids.slice(2)]) assert.equal((await playlist(sid)).statusCode, 200);
+    } finally {
+      for (const sid of sids) await call("DELETE", "/api/hls/" + sid);
+    }
   });
 
   it("progress -> continue watching -> watched; validation", async () => {

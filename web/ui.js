@@ -187,17 +187,31 @@ export function coverflow(items, { square = false, pills = [], playLabel = "Open
   const title = h("div", { class: "cf-t" }), sub = h("div", { class: "cf-s" });
   const root = h("section", { class: "cflow" + (square ? " sq" : ""), tabIndex: 0, "aria-label": "Browse covers, use the left and right arrow keys" },
     h("div", { class: "cf-stage" }, covers), title, sub,
-    h("div", { class: "cf-actions" }, h("button", { class: "cf-play", "aria-label": playLabel, onclick: () => open() }, icon("play", 30)), pills.map((p) => h("a", { class: "btn pill", href: p.href }, p.label))));
-  const open = () => { const it = list[i]; if (it.play) it.play(); else location.hash = it.href; };
+    h("div", { class: "cf-actions" }, h("button", { class: "cf-play", "aria-label": playLabel, onclick: () => (list[i].play || open)() }, icon("play", 30)), pills.map((p) => h("a", { class: "btn pill", href: p.href }, p.label))));
+  const open = () => { const it = list[i]; if (it.href) location.hash = it.href; else it.play(); };
   function set(n) {
     i = Math.max(0, Math.min(list.length - 1, n));
     covers.forEach((c, k) => { const d = k - i; c.style.setProperty("--d", d); c.style.setProperty("--a", Math.abs(d)); c.classList.toggle("on", d === 0); c.hidden = Math.abs(d) > 4; });
     title.textContent = list[i].title; sub.textContent = list[i].sub || "";
-    tintOf(list[i].art).then((t) => { if (t) root.style.setProperty("--tint", t); });
+    const art = list[i].art;
+    tintOf(art).then((t) => { if (t && list[i].art === art) root.style.setProperty("--tint", t); });
   }
   root.addEventListener("keydown", (e) => {
     if (e.key === "ArrowLeft") { e.preventDefault(); set(i - 1); } else if (e.key === "ArrowRight") { e.preventDefault(); set(i + 1); } else if (e.key === "Enter" && e.target === root) open();
   });
+  const stage = root.querySelector(".cf-stage");
+  let start;
+  stage.addEventListener("touchstart", (e) => {
+    start = e.touches.length === 1 ? e.touches[0] : null;
+  }, { passive: true });
+  stage.addEventListener("touchend", (e) => {
+    if (!start) return;
+    const end = e.changedTouches[0], dx = end.clientX - start.clientX, dy = end.clientY - start.clientY;
+    start = null;
+    if (Math.abs(dx) < 36 || Math.abs(dx) <= Math.abs(dy)) return;
+    e.preventDefault(); // A swipe must never activate the newly centered title.
+    set(i - Math.sign(dx));
+  }, { passive: false });
   root.addEventListener("wheel", (e) => { if (Math.abs(e.deltaX) > Math.abs(e.deltaY) && Math.abs(e.deltaX) > 20) { e.preventDefault(); set(i + Math.sign(e.deltaX)); } }, { passive: false });
   set(i);
   return root;

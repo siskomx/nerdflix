@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { startNameUpdater, findZone } from "./direct.js";
 import { validHostname } from "./cloudflare.js";
 import { newDirectState, startPortMap, type DirectState } from "./directmap.js";
-import { startDirectListener } from "./directtls.js";
+import { startDirectListener, type ensureCert } from "./directtls.js";
 import { getSetting, setSetting } from "./library.js";
 
 type Fetch = typeof fetch;
@@ -23,6 +23,7 @@ export interface DirectOpts {
   port: number; publicPort: number; // listen port inside the container / port the internet uses
   env: { hostname?: string; token?: string; staging?: boolean; gateway?: string; portmap?: boolean; lanBase?: string };
   getApp: () => FastifyInstance; // the app exists only after buildApp; the controller is needed by it
+  issueCertificate?: typeof ensureCert; // Injected by isolated settings tests.
 }
 
 /**
@@ -47,7 +48,7 @@ export function createDirectController(o: DirectOpts): DirectCtl & { start(): vo
     if (!c) return;
     state = newDirectState(address(c.hostname));
     stops.push(startNameUpdater(f, c.token, c.hostname));
-    stops.push(startDirectListener(o.getApp(), { f, token: c.token, hostname: c.hostname, dir: join(o.dataDir, "direct"), port: o.port, publicPort: o.publicPort, staging: o.env.staging, state }));
+    stops.push(startDirectListener(o.getApp(), { f, token: c.token, hostname: c.hostname, dir: join(o.dataDir, "direct"), port: o.port, publicPort: o.publicPort, staging: o.env.staging, state, issueCertificate: o.issueCertificate }));
     if (o.env.portmap !== false) {
       // The router's address: DIRECT_GATEWAY, else x.x.x.1 of PUBLIC_URL's address, else auto-detect.
       const lan = /^https?:\/\/(\d+\.\d+\.\d+)\.\d+/.exec(o.env.lanBase ?? "")?.[1];

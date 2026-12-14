@@ -108,13 +108,19 @@ fn parse_feed(xml: &str) -> Result<Feed, &'static str> {
         return Err("not an RSS feed");
     }
     let title = value(channel, "title").unwrap_or("Podcast").to_owned();
-    let image = channel.children().find_map(|node| {
-        if !node.has_tag_name("image") {
-            return None;
-        }
-        let image = node.attribute("href").or_else(|| value(node, "url"))?;
-        network::http_url(image).ok().map(|_| image.to_owned())
-    });
+    let images = channel.children().filter(|node| node.has_tag_name("image"));
+    let image = images
+        .clone()
+        .filter(|node| {
+            node.tag_name().namespace().is_some_and(|namespace| {
+                namespace.eq_ignore_ascii_case("http://www.itunes.com/dtds/podcast-1.0.dtd")
+            })
+        })
+        .chain(images)
+        .find_map(|node| {
+            let image = node.attribute("href").or_else(|| value(node, "url"))?;
+            network::http_url(image).ok().map(|_| image.to_owned())
+        });
     let episodes = channel
         .children()
         .filter(|node| node.has_tag_name("item"))
@@ -128,8 +134,14 @@ fn parse_feed(xml: &str) -> Result<Feed, &'static str> {
                         .ok()
                 })
                 .map_or(0, |date| date.timestamp_millis());
+            let description: String = child(node, "description")
+                .into_iter()
+                .flat_map(|description| description.descendants())
+                .filter(|part| part.is_text())
+                .filter_map(|text| text.text())
+                .collect();
             let desc = MARKUP
-                .replace_all(value(node, "description").unwrap_or(""), "")
+                .replace_all(description.trim(), "")
                 .chars()
                 .take(600)
                 .collect();
@@ -154,6 +166,10 @@ fn parse_feed(xml: &str) -> Result<Feed, &'static str> {
 async fn fetch_feed(url: &str) -> Result<Feed, String> {
     let parsed = network::http_url(url)?;
     let response = network::get(parsed, HeaderMap::new(), None, Duration::from_secs(15)).await?;
+    read_feed(response).await
+}
+
+async fn read_feed(response: reqwest::Response) -> Result<Feed, String> {
     if !response.status().is_success() {
         return Err(format!("feed answered {}", response.status().as_u16()));
     }
@@ -321,7 +337,16 @@ async fn audio(
     )
     .await
     .map_err(ApiError::upstream)?;
-    if upstream.status().as_u16() >= 400 {
+    audio_response(upstream)
+}
+
+fn audio_response(upstream: reqwest::Response) -> ApiResult<Response> {
+    if upstream.status().as_u16() >= 400
+        || matches!(
+            upstream.status(),
+            StatusCode::NO_CONTENT | StatusCode::RESET_CONTENT | StatusCode::NOT_MODIFIED
+        )
+    {
         return Err(ApiError::upstream("episode unavailable"));
     }
     let kind = upstream
@@ -394,4 +419,210 @@ async fn librivox(Query(query): Query<HashMap<String, String>>) -> ApiResult {
         json!({"title":book["title"],"rss":book["url_rss"],"time":book["totaltime"].as_str().unwrap_or(""),"author":author})
     }).collect();
     Ok(Json(json!(result)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const INITIAL: &str = r#"<rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>
+      <title>Fixture &amp; Sound</title>
+      <image><url>https://example.invalid/rss.jpg</url></image>
+      <itunes:image href="https://example.invalid/cover.jpg"/>
+      <item><title>First &amp; foremost</title><guid>first</guid>
+        <enclosure url="https://example.invalid/first.mp3"/>
+        <pubDate>Mon, 12 Oct 2026 12:00:00 GMT</pubDate>
+        <itunes:duration>1:02</itunes:duration>
+        <description>Before <b>bold</b> and <![CDATA[<em>after</em>]]>.</description>
+      </item>
+      <item><title>Without an enclosure</title></item>
+    </channel></rss>"#;
+
+    #[test]
+    fn rss_preserves_mixed_description_and_prefers_show_art() {
+        let feed = parse_feed(INITIAL).unwrap();
+        assert_eq!(feed.title, "Fixture & Sound");
+        assert_eq!(feed.episodes.len(), 1);
+        let episode = &feed.episodes[0];
+        assert_eq!(episode.title, "First & foremost");
+        assert_eq!(episode.desc, "Before bold and after.");
+        assert_eq!(episode.duration, Some(62.0));
+        assert_eq!(
+            feed.image.as_deref(),
+            Some("https://example.invalid/cover.jpg")
+        );
+    }
+
+    #[tokio::test]
+    async fn podcast_audio_preserves_ranges_and_rejects_upstream_errors() {
+        use axum::response::IntoResponse;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let provider = format!("http://{}", listener.local_addr().unwrap());
+        let upstream = axum::Router::new()
+            .route(
+                "/audio",
+                get(|headers: HeaderMap| async move {
+                    assert_eq!(headers["range"], "bytes=2-4");
+                    Response::builder()
+                        .status(StatusCode::PARTIAL_CONTENT)
+                        .header("content-type", "audio/mpeg")
+                        .header("content-length", "3")
+                        .header("content-range", "bytes 2-4/7")
+                        .header("accept-ranges", "bytes")
+                        .body(Body::from("cde"))
+                        .unwrap()
+                }),
+            )
+            .route(
+                "/opaque",
+                get(|| async { ([("content-type", "text/html")], "<p>not audio</p>") }),
+            )
+            .route(
+                "/status/{code}",
+                get(|Path(code): Path<u16>| async move { StatusCode::from_u16(code).unwrap() }),
+            );
+        let task = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        // The loopback fixture tests responses separately from the public URL policy.
+        let fetch = |path: &str| client.get(format!("{provider}{path}"));
+        let ranged = audio_response(
+            fetch("/audio")
+                .header("range", "bytes=2-4")
+                .send()
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(ranged.status(), StatusCode::PARTIAL_CONTENT);
+        for (header, value) in [
+            ("content-type", "audio/mpeg"),
+            ("content-length", "3"),
+            ("content-range", "bytes 2-4/7"),
+            ("accept-ranges", "bytes"),
+            ("content-security-policy", "sandbox; default-src 'none'"),
+        ] {
+            assert_eq!(ranged.headers()[header], value);
+        }
+        assert_eq!(
+            axum::body::to_bytes(ranged.into_body(), 3).await.unwrap(),
+            "cde"
+        );
+        let opaque = audio_response(fetch("/opaque").send().await.unwrap()).unwrap();
+        assert_eq!(opaque.headers()["content-type"], "application/octet-stream");
+        for code in [204, 205, 304, 416, 503] {
+            let received = fetch(&format!("/status/{code}")).send().await.unwrap();
+            let error = audio_response(received).unwrap_err().into_response();
+            assert_eq!(error.status(), StatusCode::BAD_GATEWAY);
+            let body = axum::body::to_bytes(error.into_body(), 100).await.unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"error": "episode unavailable"})
+            );
+        }
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn podcast_refresh_appends_episodes_and_preserves_progress() {
+        use axum::Router;
+
+        const UPDATED: &str = r#"<rss><channel><title>Updated title</title>
+          <item><title>Duplicate</title><guid>first</guid>
+            <enclosure url="https://example.invalid/duplicate.mp3"/></item>
+          <item><title>Second</title>
+            <enclosure url="https://example.invalid/second.mp3"/>
+            <pubDate>Tue, 13 Oct 2026 12:00:00 GMT</pubDate></item>
+        </channel></rss>"#;
+
+        let work = tempfile::tempdir().unwrap();
+        let state = crate::tests::app_state(&work);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let provider = format!("http://{}", listener.local_addr().unwrap());
+        let upstream = Router::new()
+            .route("/initial", get(|| async { INITIAL }))
+            .route("/updated", get(|| async { UPDATED }))
+            .route("/invalid", get(|| async { "<html>Unavailable</html>" }))
+            .route(
+                "/offline",
+                get(|| async { StatusCode::SERVICE_UNAVAILABLE }),
+            );
+        let task = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        // Exercise HTTP response handling on loopback independently of the public URL policy.
+        let response = |path: &str| client.get(format!("{provider}{path}")).send();
+        let url = "https://example.invalid/feed".to_owned();
+
+        let feed = read_feed(response("/initial").await.unwrap())
+            .await
+            .unwrap();
+        let podcast_id = store(state.clone(), url.clone(), feed).await.unwrap();
+        let episode_id: i64 = state
+            .db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT id FROM podcast_episodes WHERE podcast_id=? AND guid='first'",
+                [podcast_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        state.db.lock().unwrap().execute(
+            "INSERT INTO podcast_progress (profile_id,episode_id,pos,duration) VALUES (1,?,12,62)",
+            [episode_id],
+        ).unwrap();
+
+        for (path, message) in [
+            ("/offline", "feed answered 503"),
+            ("/invalid", "not an RSS feed"),
+        ] {
+            assert!(
+                matches!(read_feed(response(path).await.unwrap()).await, Err(error) if error == message)
+            );
+        }
+        assert_eq!(
+            state
+                .db
+                .lock()
+                .unwrap()
+                .query_row(
+                    "SELECT title FROM podcasts WHERE id=?",
+                    [podcast_id],
+                    |row| row.get::<_, String>(0)
+                )
+                .unwrap(),
+            "Fixture & Sound"
+        );
+
+        let feed = read_feed(response("/updated").await.unwrap())
+            .await
+            .unwrap();
+        assert_eq!(store(state.clone(), url, feed).await.unwrap(), podcast_id);
+        let db = state.db.lock().unwrap();
+        assert_eq!(
+            rows(
+                &db,
+                "SELECT title,image FROM podcasts WHERE id=?",
+                [podcast_id]
+            )
+            .unwrap(),
+            [json!({"title": "Updated title", "image": null}),]
+        );
+        let episodes = rows(
+            &db,
+            "SELECT e.title, e.guid, p.pos FROM podcast_episodes e
+            LEFT JOIN podcast_progress p ON e.id=p.episode_id AND p.profile_id=1
+            WHERE e.podcast_id=? ORDER BY e.pub DESC",
+            [podcast_id],
+        )
+        .unwrap();
+        assert_eq!(
+            episodes,
+            [
+                json!({"title": "Second", "guid": "https://example.invalid/second.mp3", "pos": null}),
+                json!({"title": "First & foremost", "guid": "first", "pos": 12.0}),
+            ]
+        );
+        task.abort();
+    }
 }

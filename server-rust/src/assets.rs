@@ -120,15 +120,24 @@ async fn request(
     id: i64,
     media: PathBuf,
     trick: Option<Trick>,
+    start: bool,
 ) -> Status {
     let output = kind.file(&state, id);
     if tokio::fs::try_exists(&output).await.unwrap_or(false) {
         return Status::Ready;
     }
-    if state.assets.failures.lock().unwrap().remove(&(kind, id)) {
+    let failed = {
+        let mut failures = state.assets.failures.lock().unwrap();
+        if start {
+            failures.remove(&(kind, id))
+        } else {
+            failures.contains(&(kind, id))
+        }
+    };
+    if failed {
         return Status::Failed;
     }
-    if state.assets.jobs.lock().unwrap().insert((kind, id)) {
+    if start && state.assets.jobs.lock().unwrap().insert((kind, id)) {
         tokio::spawn(async move {
             let success = async {
                 let _permit = state.assets.worker.acquire().await.ok()?;
@@ -233,7 +242,7 @@ async fn download(
             json!({"status":"ready","url":url,"size":meta.len(),"type":ext}),
         ));
     }
-    match request(state.clone(), Kind::Download, id, media, None).await {
+    match request(state.clone(), Kind::Download, id, media, None, true).await {
         Status::Failed => Err(ApiError::upstream("The server could not convert this file")),
         Status::Pending => Ok(Json(json!({"status":"pending"}))),
         Status::Ready => {
@@ -259,6 +268,7 @@ async fn trickplay(
     Extension(p): Extension<Principal>,
     RoutePath(id): RoutePath<i64>,
     Query(filter): Query<HashMap<String, String>>,
+    method: Method,
 ) -> ApiResult {
     let row = with_db(state.clone(), move |db, _| playback_row(db, id, p.profile)).await?;
     let Some(plan) = Trick::from_media(&row) else {
@@ -272,7 +282,16 @@ async fn trickplay(
         return Ok(Json(json!({"status":"none"})));
     }
     let media = PathBuf::from(row["path"].as_str().ok_or_else(ApiError::missing)?);
-    match request(state.clone(), Kind::Trick, id, media, Some(plan)).await {
+    match request(
+        state.clone(),
+        Kind::Trick,
+        id,
+        media,
+        Some(plan),
+        method != Method::HEAD,
+    )
+    .await
+    {
         Status::Failed => Ok(Json(json!({"status":"none"}))),
         Status::Pending => Ok(Json(json!({"status":"pending"}))),
         Status::Ready => Ok(Json(
@@ -393,4 +412,34 @@ async fn loudness(State(state): State<Shared>, Extension(p): Extension<Principal
         let remaining:i64=db.query_row("SELECT count(*) FROM media WHERE kind='audio' AND missing=0 AND gain IS NULL AND gain_src IS NULL",[],|row|row.get(0))?;
         Ok(Json(json!({"measured":measured,"remaining":remaining})))
     }).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn trickplay_probe_preserves_pending_and_failed_jobs() {
+        let work = tempfile::tempdir().unwrap();
+        let state = crate::tests::app_state(&work);
+        let media = work.path().join("fixture.mkv");
+        let probe = || request(state.clone(), Kind::Trick, 1, media.clone(), None, false);
+        assert!(matches!(probe().await, Status::Pending));
+        assert!(state.assets.jobs.lock().unwrap().is_empty());
+
+        state
+            .assets
+            .failures
+            .lock()
+            .unwrap()
+            .insert((Kind::Trick, 1));
+        assert!(matches!(probe().await, Status::Failed));
+        assert!(matches!(probe().await, Status::Failed));
+        assert!(matches!(
+            request(state.clone(), Kind::Trick, 1, media, None, true).await,
+            Status::Failed
+        ));
+        assert!(state.assets.failures.lock().unwrap().is_empty());
+        assert!(state.assets.jobs.lock().unwrap().is_empty());
+    }
 }

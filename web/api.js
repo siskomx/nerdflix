@@ -19,10 +19,11 @@ export function setProfile(id) {
 
 export const bus = new EventTarget();
 
-export async function api(path, { method = "GET", body, keepalive } = {}) {
+export async function api(path, { method = "GET", body, keepalive, signal } = {}) {
   const res = await fetch(path, {
     method,
     keepalive,
+    signal,
     headers: { ...(body !== undefined ? { "content-type": "application/json" } : {}), ...(token ? { authorization: "Bearer " + token } : {}), ...(profile ? { "x-profile": profile } : {}) },
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });

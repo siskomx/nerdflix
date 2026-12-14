@@ -92,8 +92,55 @@ private object Ads { // ponytail: DoH answer cache never expires within a sessio
 
 /** Largest visible <video> on the page: count (to show the button), stretch it over the viewport (works without a user gesture, unlike requestFullscreen), put it back. */
 private const val VIDEO_COUNT_JS = "(function(){return [].filter.call(document.querySelectorAll('video,iframe'),function(x){var r=x.getBoundingClientRect();return r.width>=(x.tagName=='IFRAME'?400:200)&&r.height>=(x.tagName=='IFRAME'?220:100)}).length})()"
-private const val VIDEO_FULL_JS = "(function(){var l=[].slice.call(document.querySelectorAll('video,iframe')).sort(function(a,b){return b.clientWidth*b.clientHeight-a.clientWidth*a.clientHeight}),v=l[0];if(!v||v.clientWidth<100)return 0;window.__hmpS=[];for(var e=v;e;e=e.parentElement){window.__hmpS.push([e,e.getAttribute('style')||'']);if(e!==v)e.style.cssText+=';transform:none!important;overflow:visible!important;contain:none!important;filter:none!important;backdrop-filter:none!important;perspective:none!important;will-change:auto!important;container-type:normal!important;content-visibility:visible!important;clip-path:none!important;z-index:2147483647!important;'}document.documentElement.style.cssText+=';overflow:hidden!important;';document.body.style.cssText+=';overflow:hidden!important;';scrollTo(0,0);var fit=function(){v.style.setProperty('width',innerWidth+'px','important');v.style.setProperty('height',innerHeight+'px','important')};v.style.cssText+=';position:fixed!important;left:0!important;top:0!important;max-width:none!important;max-height:none!important;z-index:2147483647!important;background:#000!important;object-fit:contain!important;';fit();window.__hmpFit=fit;addEventListener('resize',fit);try{if(v.play)v.play()}catch(x){}return v.tagName=='IFRAME'?2:1})()"
-private const val VIDEO_RESTORE_JS = "(function(){removeEventListener('resize',window.__hmpFit);(window.__hmpS||[]).forEach(function(p){p[0].setAttribute('style',p[1])});window.__hmpS=null})()"
+private val VIDEO_FULL_JS = """
+    (function() {
+        var active = window.__hmpFullscreen;
+        if (active) return active.mode;
+        var media = Array.from(document.querySelectorAll('video,iframe'));
+        media.sort(function(a, b) { return b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight });
+        var selected = media[0];
+        if (!selected || selected.clientWidth < 100) return 0;
+        var state = {
+            mode: selected.tagName === 'IFRAME' ? 2 : 1,
+            video: selected.tagName === 'VIDEO' ? selected : null,
+            styles: [],
+            scrollX: scrollX,
+            scrollY: scrollY
+        };
+        window.__hmpFullscreen = state;
+        for (var element = selected; element; element = element.parentElement) {
+            state.styles.push([element, element.getAttribute('style')]);
+            if (element !== selected) {
+                element.style.cssText += ';transform:none!important;overflow:visible!important;contain:none!important;filter:none!important;backdrop-filter:none!important;perspective:none!important;will-change:auto!important;container-type:normal!important;content-visibility:visible!important;clip-path:none!important;z-index:2147483647!important;';
+            }
+        }
+        document.documentElement.style.setProperty('overflow', 'hidden', 'important');
+        document.body.style.setProperty('overflow', 'hidden', 'important');
+        scrollTo(0, 0);
+        selected.style.cssText += ';position:fixed!important;left:0!important;top:0!important;max-width:none!important;max-height:none!important;z-index:2147483647!important;background:#000!important;object-fit:contain!important;';
+        state.fit = function() {
+            selected.style.setProperty('width', innerWidth + 'px', 'important');
+            selected.style.setProperty('height', innerHeight + 'px', 'important');
+        };
+        state.fit();
+        addEventListener('resize', state.fit);
+        if (state.video) state.video.play().catch(function() {});
+        return state.mode;
+    })()
+""".trimIndent()
+private val VIDEO_RESTORE_JS = """
+    (function() {
+        var state = window.__hmpFullscreen;
+        if (!state) return;
+        removeEventListener('resize', state.fit);
+        state.styles.forEach(function(pair) {
+            if (pair[1] === null) pair[0].removeAttribute('style');
+            else pair[0].setAttribute('style', pair[1]);
+        });
+        delete window.__hmpFullscreen;
+        scrollTo(state.scrollX, state.scrollY);
+    })()
+""".trimIndent()
 
 /** A plain web browser: address bar + back/forward/reload over a WebView. The remote's D-pad walks the page's links; OK follows one. Back goes back in history first. */
 @OptIn(ExperimentalTvMaterial3Api::class)
@@ -143,17 +190,17 @@ fun BrowserTab(onPlayUrl: (url: String, referer: String, title: String) -> Unit 
     fun applyZoom(w: WebView?) { w?.evaluateJavascript("document.documentElement.style.zoom=" + zoomPct / 100f, null) }
     val focusMgr = LocalFocusManager.current
     /** Drives the page's biggest (or last stretched) <video> itself, so any site's player works without reaching its own buttons. */
-    fun vid(body: String, cb: (String?) -> Unit = {}) { web?.evaluateJavascript("(function(){var v=window.__hmpV;if(!v||!v.isConnected||!v.play)v=[].slice.call(document.querySelectorAll('video')).sort(function(a,b){return b.clientWidth*b.clientHeight-a.clientWidth*a.clientHeight})[0];if(!v)return 0;$body;return 1})()", cb) }
+    fun vid(body: String, cb: (String?) -> Unit = {}) { web?.evaluateJavascript("(function(){var active=window.__hmpFullscreen,v=active&&active.video;if(!v||!v.isConnected||!v.play)v=[].slice.call(document.querySelectorAll('video')).sort(function(a,b){return b.clientWidth*b.clientHeight-a.clientWidth*a.clientHeight})[0];if(!v)return 0;$body;return 1})()", cb) }
     fun tap(x: Float, y: Float) { web?.let { w -> val t = SystemClock.uptimeMillis()
         for (a in intArrayOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) MotionEvent.obtain(t, t + 40, a, x, y, 0).also { w.dispatchTouchEvent(it); it.recycle() } } }
     fun toggle() = vid("if(v.paused)v.play();else v.pause()") { if (it != "1") tap(box.width / 2f, box.height / 2f) } // a video in a foreign iframe cannot be scripted: press its middle instead
     fun seek(d: Int) = vid("v.currentTime=Math.max(0,v.currentTime+($d))") { if (it != "1") { val c = if (d < 0) android.view.KeyEvent.KEYCODE_DPAD_LEFT else android.view.KeyEvent.KEYCODE_DPAD_RIGHT; web?.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, c)); web?.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, c)) } } // foreign iframe player: its own arrow-key seek
     fun speed(d: Int) = vid("var r=[0.5,0.75,1,1.25,1.5,2],i=r.indexOf(v.playbackRate);if(i<0)i=2;v.playbackRate=r[Math.max(0,Math.min(5,i+($d)))]")
-    fun goFull() { web?.requestFocus(); web?.evaluateJavascript(VIDEO_FULL_JS) { if (it == "1") { pageFs = true; vid("if(v.paused)v.play()") } else if (it == "2") { pageFs = true; ifr = true; cursor = true } else tap(box.width / 2f, box.height / 2f) } } // no video found: click the page's own play button
+    fun goFull() { web?.requestFocus(); web?.evaluateJavascript(VIDEO_FULL_JS) { if (it == "1") { pageFs = true } else if (it == "2") { pageFs = true; ifr = true; cursor = true } else tap(box.width / 2f, box.height / 2f) } } // no video found: click the page's own play button
     var st by remember { mutableStateOf(listOf(0.0, 0.0, 1.0, 1.0)) } // the stretched video's time, length, paused, speed
     var ctl by remember { mutableIntStateOf(0) }; var showCtl by remember { mutableStateOf(false) } // control bar shows for a few seconds after any key
     LaunchedEffect(ctl) { if (ctl > 0) { showCtl = true; delay(4000); showCtl = false } }
-    LaunchedEffect(showCtl) { while (showCtl) { web?.evaluateJavascript("(function(){var v=window.__hmpV;return v&&v.play?[v.currentTime,v.duration||0,v.paused?1:0,v.playbackRate].join():''})()") { r -> r?.trim('"')?.split(',')?.mapNotNull { it.toDoubleOrNull() }?.takeIf { it.size == 4 }?.let { st = it } }; delay(500) } }
+    LaunchedEffect(showCtl) { while (showCtl) { web?.evaluateJavascript("(function(){var active=window.__hmpFullscreen,v=active&&active.video;return v&&v.play?[v.currentTime,Number.isFinite(v.duration)?v.duration:0,v.paused?1:0,v.playbackRate].join():''})()") { r -> r?.trim('"')?.split(',')?.mapNotNull { it.toDoubleOrNull() }?.takeIf { it.size == 4 }?.let { st = it } }; delay(500) } }
     fun zoom(f: Float) { zoomPct = if (f == 0f) 100 else (zoomPct * f).toInt().coerceIn(30, 300); applyZoom(web) }
     Column(Modifier.fillMaxSize()) {
         if (!fs) Row(Modifier.padding(horizontal = 48.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -240,11 +240,17 @@ struct Hit {
 
 fn fill(db: &Connection, id: i64, hit: &Hit) -> rusqlite::Result<()> {
     let m = &hit.meta;
-    db.execute("UPDATE media SET tmdb_id=?,poster=?,backdrop=?,overview=?,tagline=?,rating=?,votes=?,language=?,
-        certification=?,collection=?,genres=?,meta=?,year=coalesce(year,?) WHERE id=?",
+    db.execute("UPDATE media AS m SET tmdb_id=?, poster=coalesce(edits.poster,?), backdrop=?,
+        overview=coalesce(edits.overview,?), tagline=?, rating=?, votes=?, language=?,
+        certification=?, collection=?, genres=?, meta=?, year=coalesce(edits.year,m.year,?),
+        title=coalesce(edits.title,CASE WHEN m.kind='video' AND m.season IS NULL AND m.lib_type IS NULL
+            THEN nullif(?,'') END,m.title), show_key=coalesce(edits.show_key,m.show_key)
+        FROM (SELECT item, title, year, poster, overview, show_key FROM (SELECT ? AS item)
+            LEFT JOIN media_edits ON media_id=item) AS edits WHERE m.id=edits.item",
         params![hit.tmdb_id, m["poster"].as_str().or(hit.fallback["poster_path"].as_str()), m["backdrop"].as_str(),
             m["overview"].as_str().or(hit.fallback["overview"].as_str()), m["tagline"].as_str(), m["rating"].as_f64(), m["votes"].as_i64(),
-            m["language"].as_str(), m["certification"].as_str(), m["collection"].as_str(), m["genres"].to_string(), m.to_string(), hit.year, id])?;
+            m["language"].as_str(), m["certification"].as_str(), m["collection"].as_str(), m["genres"].to_string(), m.to_string(),
+            hit.year, m["title"].as_str(), id])?;
     Ok(())
 }
 
@@ -278,6 +284,14 @@ async fn search(
 
 async fn refresh(State(state): State<Shared>, Extension(p): Extension<Principal>) -> ApiResult {
     library_only(p)?;
+    refresh_metadata(state, search_tmdb, get_details).await
+}
+
+async fn refresh_metadata(
+    state: Shared,
+    search_provider: impl AsyncFn(&str, bool, &str, Option<i64>) -> ApiResult<Vec<Value>>,
+    fetch_details: impl AsyncFn(&str, bool, i64) -> ApiResult<Value>,
+) -> ApiResult {
     let _guard = state.metadata_lock.lock().await;
     let (key, pending, previous) = with_db(state.clone(), |db, _| {
         Ok((key(db)?.ok_or_else(|| ApiError::bad(NO_KEY))?,
@@ -286,7 +300,7 @@ async fn refresh(State(state): State<Shared>, Extension(p): Extension<Principal>
                 AND meta IS NOT NULL AND json_valid(meta) AND json_extract(meta,'$.title') IS NULL LIMIT 30", [])?))
     }).await?;
     for id in previous.iter().filter_map(|row| row["tmdb_id"].as_i64()) {
-        if let Ok(details) = get_details(&key, false, id).await {
+        if let Ok(details) = fetch_details(&key, false, id).await {
             with_db(state.clone(), move |db, _| {
                 db.execute("UPDATE media SET meta=json_set(meta,'$.title',?) WHERE tmdb_id=? AND season IS NULL
                     AND lib_type IS NULL AND json_valid(meta)", params![details["title"].as_str().unwrap_or(""), id])?;
@@ -320,7 +334,7 @@ async fn refresh(State(state): State<Shared>, Extension(p): Extension<Principal>
             } else {
                 let want = normalize_title(title);
                 let mut best: Option<(f64, Value)> = None;
-                for candidate in search_tmdb(&key, tv, title, release).await? {
+                for candidate in search_provider(&key, tv, title, release).await? {
                     let found = candidate["title"]
                         .as_str()
                         .or(candidate["name"].as_str())
@@ -338,7 +352,7 @@ async fn refresh(State(state): State<Shared>, Extension(p): Extension<Principal>
             let hit = if let Some((id, fallback)) =
                 search.and_then(|row| Some((row["id"].as_i64()?, row)))
             {
-                let details = get_details(&key, tv, id).await?;
+                let details = fetch_details(&key, tv, id).await?;
                 Some(Hit {
                     tmdb_id: id,
                     year: year(&fallback).or_else(|| year(&details)),
@@ -676,4 +690,87 @@ async fn people(
         Ok(Json(json!({ "name": name, "bio": bio["bio"].as_str().unwrap_or(""), "born": bio["born"], "place": bio["place"],
             "movies": movies, "shows": shows })))
     }).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn interrupted_refresh_preserves_edits_and_retries_the_unmatched_item() {
+        let work = tempfile::tempdir().unwrap();
+        let state = crate::tests::app_state(&work);
+        {
+            let db = state.db.lock().unwrap();
+            db.execute_batch(
+                "INSERT INTO settings(k,v) VALUES ('tmdb_api_key','fixture-only');
+                 UPDATE media SET title='Pinned title', overview='Pinned overview',
+                    poster='/pinned.jpg', show_key='first' WHERE id=1;
+                 INSERT INTO media_edits(media_id,title,overview,poster)
+                    VALUES (1,'Pinned title','Pinned overview','/pinned.jpg');
+                 INSERT INTO media(id,path,title,kind,size,show_key)
+                    VALUES (2,'second.mp4','Second','video',10,'second');",
+            )
+            .unwrap();
+        }
+        let result = refresh_metadata(
+            state.clone(),
+            async |_, tv, title, _| {
+                assert!(!tv);
+                if title == "Second" {
+                    Err(ApiError::upstream("TMDB 503"))
+                } else {
+                    Ok(vec![json!({ "id": 77, "title": title })])
+                }
+            },
+            async |_, _, id| {
+                assert_eq!(id, 77);
+                Ok(json!({
+                    "title": "Provider movie",
+                    "overview": "Provider overview",
+                    "poster_path": "/provider.jpg",
+                    "release_date": "2024-01-01",
+                }))
+            },
+        )
+        .await;
+        assert!(result.is_err());
+        {
+            let db = state.db.lock().unwrap();
+            let first = rows(&db, "SELECT title,overview,poster,tmdb_id,year,json_extract(meta,'$.title') AS provider FROM media WHERE id=1", []).unwrap();
+            assert_eq!(
+                first,
+                vec![json!({
+                    "title": "Pinned title", "overview": "Pinned overview", "poster": "/pinned.jpg",
+                    "tmdb_id": 77, "year": 2024, "provider": "Provider movie",
+                })]
+            );
+            assert_eq!(
+                rows(&db, "SELECT tmdb_id FROM media WHERE id=2", []).unwrap(),
+                vec![json!({ "tmdb_id": null })]
+            );
+        }
+        let result = refresh_metadata(
+            state.clone(),
+            async |_, _, title, _| {
+                assert_eq!(title, "Second");
+                Ok(vec![json!({ "id": 78, "title": title })])
+            },
+            async |_, _, id| {
+                assert_eq!(id, 78);
+                Ok(json!({ "title": "Second from provider", "poster_path": "/second.jpg" }))
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.0, json!({ "matched": 1, "unmatched": 0 }));
+        let db = state.db.lock().unwrap();
+        let second = rows(&db, "SELECT title,poster,tmdb_id FROM media WHERE id=2", []).unwrap();
+        assert_eq!(
+            second,
+            vec![
+                json!({ "title": "Second from provider", "poster": "/second.jpg", "tmdb_id": 78 })
+            ]
+        );
+    }
 }

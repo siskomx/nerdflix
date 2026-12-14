@@ -207,18 +207,33 @@ private fun itemCells(list: List<Item>, onPlay: (Item) -> Unit) = list.map { Cel
 /** Music: albums, plus live radio (an M3U live source whose group starts with "Radio"). */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-fun MusicTab(onAlbum: (Album) -> Unit, onPlay: (Item) -> Unit, onTab: (String) -> Unit = {}) {
+fun MusicTab(onAlbum: (Album) -> Unit, onPlay: (Item, List<Item>) -> Unit, onTab: (String) -> Unit = {}) {
     var part by remember { mutableStateOf("Albums") }
     val scope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize()) {
         if (part == "Albums") Load("music", { Api.albums() }) { list ->
             if (list.isEmpty()) Text("No music yet.", Modifier.padding(48.dp), color = Color(0xFFAAAAAA))
-            else Coverflow(list.map { a -> CoverItem("a" + a.key, a.album, "${a.artist} · ${a.tracks} track${if (a.tracks == 1) "" else "s"}", a.art?.let { Api.absolute(it) }, square = true, onPlay = { scope.launch { runCatching { Api.albumTracks(a.key) }.getOrNull()?.firstOrNull()?.let(onPlay) } }, onOpen = { onAlbum(a) }) }, "albums") {
+            else Coverflow(list.map { album ->
+                CoverItem(
+                    "a" + album.key,
+                    album.album,
+                    "${album.artist} · ${album.tracks} track${if (album.tracks == 1) "" else "s"}",
+                    album.art?.let { Api.absolute(it) },
+                    square = true,
+                    onPlay = {
+                        scope.launch {
+                            val tracks = runCatching { Api.albumTracks(album.key) }.getOrNull().orEmpty()
+                            tracks.firstOrNull()?.let { onPlay(it, tracks) }
+                        }
+                    },
+                    onOpen = { onAlbum(album) },
+                )
+            }, "albums") {
                 Pill("Albums", true) {}; Pill("Live radio") { part = "Live radio" }; Pill("Playlists") { onTab("Playlists") }
             }
         } else {
             Row(Modifier.padding(horizontal = 48.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) { Pill("Albums") { part = "Albums" }; Pill("Live radio", true) {} }
-            RadioGrid(onPlay)
+            RadioGrid { onPlay(it, emptyList()) }
         }
     }
 }
@@ -231,12 +246,12 @@ private fun RadioGrid(onPlay: (Item) -> Unit) = Load("radio", { Api.liveGuide(ra
 /** One album: tracks in order; OK plays that track. */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-fun AlbumScreen(album: Album, onPlay: (Item) -> Unit) {
+fun AlbumScreen(album: Album, onPlay: (Item, List<Item>) -> Unit) {
     Load(album.key, { Api.albumTracks(album.key) }) { tracks ->
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 48.dp, vertical = 32.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item { Text(album.album, fontSize = 30.sp); Text(album.artist, fontSize = 16.sp, color = Color(0xFFAAAAAA), modifier = Modifier.padding(bottom = 12.dp)) }
             items(tracks, key = { it.id }) { t ->
-                Button(onClick = { onPlay(t) }, modifier = Modifier.fillMaxWidth()) { Text(t.title, fontSize = 16.sp, modifier = Modifier.fillMaxWidth()) }
+                Button(onClick = { onPlay(t, tracks) }, modifier = Modifier.fillMaxWidth()) { Text(t.title, fontSize = 16.sp, modifier = Modifier.fillMaxWidth()) }
             }
         }
     }
@@ -246,10 +261,19 @@ fun AlbumScreen(album: Album, onPlay: (Item) -> Unit) {
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 fun ProfileScreen(onPick: (Account) -> Unit, onAdd: () -> Unit, onSignOut: () -> Unit) {
+    val firstAccount = Api.accounts.firstOrNull()
+    val firstFocus = remember { FocusRequester() }
+    LaunchedEffect(firstAccount) {
+        if (firstAccount != null) {
+            androidx.compose.runtime.withFrameNanos { }
+            runCatching { firstFocus.requestFocus() }
+        }
+    }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 160.dp, vertical = 48.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item { Text("Who's watching?", fontSize = 30.sp, modifier = Modifier.padding(bottom = 12.dp)) }
         items(Api.accounts, key = { it.token }) { a ->
-            Button(onClick = { onPick(a) }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.colors(containerColor = if (a.token == Api.token) RED else Color(0xFF222222), contentColor = Color.White, focusedContainerColor = RED, focusedContentColor = Color.White)) {
+            val focus = if (a == firstAccount) Modifier.focusRequester(firstFocus) else Modifier
+            Button(onClick = { onPick(a) }, modifier = focus.fillMaxWidth(), colors = ButtonDefaults.colors(containerColor = if (a.token == Api.token) RED else Color(0xFF222222), contentColor = Color.White, focusedContainerColor = RED, focusedContentColor = Color.White)) {
                 Text(a.name + if (a.token == Api.token) "  ·  current" else "", fontSize = 18.sp)
             }
         }
@@ -263,12 +287,22 @@ fun ProfileScreen(onPick: (Account) -> Unit, onAdd: () -> Unit, onSignOut: () ->
 @Composable
 fun PinScreen(name: String, wrong: Boolean, onSubmit: (String) -> Unit, onCancel: () -> Unit) {
     var pin by remember { mutableStateOf("") }
+    val firstDigitFocus = remember { FocusRequester() }
+    LaunchedEffect(firstDigitFocus) {
+        withFrameNanos { }
+        firstDigitFocus.requestFocus()
+    }
     Column(Modifier.fillMaxSize().padding(48.dp), Arrangement.spacedBy(16.dp), Alignment.CenterHorizontally) {
         Text("PIN for $name", fontSize = 30.sp)
         Text("●".repeat(pin.length).ifEmpty { "Enter the PIN" }, fontSize = 28.sp, color = Color(0xFFAAAAAA))
         if (wrong) Text("Wrong PIN. Try again.", color = Color(0xFFFF8A80))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (d in "1234567890") Button(onClick = { if (pin.length < 8) pin += d }) { Text("$d", fontSize = 20.sp) }
+            for (digit in "1234567890") {
+                val focus = if (digit == '1') Modifier.focusRequester(firstDigitFocus) else Modifier
+                Button(onClick = { if (pin.length < 8) pin += digit }, modifier = focus) {
+                    Text("$digit", fontSize = 20.sp)
+                }
+            }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = { pin = pin.dropLast(1) }) { Text("Delete") }

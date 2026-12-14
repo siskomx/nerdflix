@@ -15,10 +15,19 @@ export class FileBuilder<P> {
   file = (id: number) => join(this.dir, `${id}.${this.ext}`);
   ready = (id: number) => existsSync(this.file(id));
 
+  status(id: number): "ready" | "pending" | "failed" {
+    if (this.ready(id)) return "ready";
+    return this.failed.has(id) ? "failed" : "pending";
+  }
+
   /** Starts a build if needed. Returns "ready", "pending" or "failed" (reported once; the next call retries). */
   request(id: number, path: string, p: P): "ready" | "pending" | "failed" {
-    if (this.ready(id)) return "ready";
-    if (this.failed.delete(id)) return "failed";
+    const status = this.status(id);
+    if (status === "ready") return status;
+    if (status === "failed") {
+      this.failed.delete(id);
+      return status;
+    }
     if (!this.jobs.has(id)) {
       const tmp = join(this.dir, `${id}.tmp.${this.ext}`);
       const job = this.chain.then(() => new Promise<void>((done) => {

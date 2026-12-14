@@ -2,6 +2,13 @@ name: ci
 on:
   push: { branches: [main, master] }
   pull_request:
+  workflow_dispatch:
+    inputs:
+      stage_candidates:
+        description: Save tested Rust images and Windows installer as workflow artifacts
+        type: boolean
+        default: false
+permissions: { contents: read }
 jobs:
   server:
     runs-on: ubuntu-latest
@@ -14,22 +21,114 @@ jobs:
       - run: npm ci
       - run: npx tsc --noEmit
       - run: npm test
+  android-tv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17, cache: gradle }
+      - name: Check shared home layout and native TV controls
+        working-directory: android-tv
+        run: bash ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug
+  android-phone:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17, cache: gradle }
+      - name: Build and lint the phone WebView app
+        working-directory: android-mobile
+        run: bash ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
+  desktop-preview:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: rustup update stable && rustup default stable
+      - run: cargo fmt --manifest-path desktop-tauri/Cargo.toml --check
+      - run: cargo test --locked --manifest-path desktop-tauri/Cargo.toml
+      - name: Build the opt-in Windows installer
+        working-directory: desktop-tauri
+        run: npx --yes --package @tauri-apps/cli@2.13.1 tauri build --bundles nsis -- --locked
+      - name: Verify installer download with a disposable signature
+        working-directory: desktop-tauri
+        run: |
+          $installers = @(Get-ChildItem -LiteralPath 'target/release/bundle/nsis' -Filter '*-setup.exe' -File)
+          if ($installers.Count -ne 1) { throw "Expected exactly one Windows installer" }
+          ./sign-fixture.ps1 -Installer $installers[0].FullName
+      - run: cargo build --locked --manifest-path server-rust/Cargo.toml
+      - name: Test the packaged WebView2 executable
+        working-directory: desktop-tauri
+        run: |
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $browserModules = Join-Path $env:RUNNER_TEMP 'nerdflix-desktop-browser'
+          npm install --ignore-scripts --no-audit --no-fund --prefix $browserModules playwright-core@1.66.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:NODE_PATH = Join-Path $browserModules 'node_modules'
+          $env:NERDFLIX_RUST_BIN = (Resolve-Path '../server-rust/target/debug/nerdflix-server.exe').Path
+          node smoke.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nerdflix-desktop-preview-windows
+          path: desktop-tauri/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+      - name: Stage the tested Windows installer with a checksum
+        if: github.event_name == 'workflow_dispatch' && inputs.stage_candidates
+        working-directory: desktop-tauri
+        run: |
+          $installers = @(Get-ChildItem -LiteralPath 'target/release/bundle/nsis' -Filter '*-setup.exe' -File)
+          if ($installers.Count -ne 1) { throw "Expected exactly one Windows installer" }
+          $staging = Join-Path $env:RUNNER_TEMP 'nerdflix-windows-candidate'
+          New-Item -ItemType Directory -Path $staging | Out-Null
+          $installer = $installers[0]
+          Copy-Item -LiteralPath $installer.FullName -Destination $staging
+          $hash = (Get-FileHash -LiteralPath (Join-Path $staging $installer.Name) -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -LiteralPath (Join-Path $staging 'SHA256SUMS') -Encoding ascii -NoNewline -Value "$hash  $($installer.Name)`n"
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && inputs.stage_candidates
+        with:
+          name: nerdflix-candidate-desktop-windows
+          path: ${{ runner.temp }}/nerdflix-windows-candidate/
+          if-no-files-found: error
   server-rust:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm, cache-dependency-path: server/package-lock.json }
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core
       - run: rustup update stable && rustup default stable
       - run: cargo fmt --manifest-path server-rust/Cargo.toml --check
       - run: cargo clippy --locked --manifest-path server-rust/Cargo.toml --all-targets --all-features -- -D warnings
       - run: cargo test --locked --manifest-path server-rust/Cargo.toml
       - run: cargo build --locked --manifest-path server-rust/Cargo.toml
+      - run: cargo fmt --manifest-path rust-client/Cargo.toml --check
+      - run: cargo test --locked --manifest-path rust-client/Cargo.toml
+      - run: cargo fmt --manifest-path desktop-native/Cargo.toml --check
+      - run: cargo clippy --locked --manifest-path desktop-native/Cargo.toml --all-targets -- -D warnings
+      - run: cargo test --locked --manifest-path desktop-native/Cargo.toml
+      - run: cargo build --locked --manifest-path desktop-native/Cargo.toml
+      - name: Check native transfers, sharing and simulated disc import
+        run: node server/scripts/rust-desktop.mjs
+        env: { NERDFLIX_TEST_DISC_IMPORT: "1" }
+      - name: Check backup retry, startup heartbeats and shutdown during upload
+        run: node server/scripts/rust-backup.mjs
       - run: npm ci
         working-directory: server
-      - run: node --import tsx scripts/rust-parity.ts
+      - name: Set up the browser checks
+        run: npm install --ignore-scripts --no-audit --no-fund --prefix "$RUNNER_TEMP/browser" playwright-core@1.66.0
+      - name: Check native API parity, bitmap subtitles and signed books
+        run: node --import tsx scripts/rust-parity.ts
         working-directory: server
+        env:
+          NERDFLIX_TEST_LONG_PGS: "1"
+          NERDFLIX_TEST_LIVE_DVD_BROWSER: "1"
+          NERDFLIX_TEST_EPUB_FONT: /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
+          NODE_PATH: ${{ runner.temp }}/browser/node_modules
       - name: Compare deterministic requests with Rust Anything
         run: |
           archive=rust-anything-v5.3.1-x86_64-unknown-linux-gnu.tar.gz
@@ -43,20 +142,96 @@ jobs:
           node server/scripts/rust-replay.mjs
       - name: Check browser playback and resume on the native server
         run: |
-          npm install --ignore-scripts --no-audit --no-fund --prefix "$RUNNER_TEMP/browser" playwright-core@1.66.0
           NODE_PATH="$RUNNER_TEMP/browser/node_modules" NERDFLIX_TEST_WEB=only node server/scripts/rust-load.mjs
         env:
           NERDFLIX_RUST_BIN: server-rust/target/debug/nerdflix-server
-      - name: Check packaged streaming, restart and WebDAV mounts
+      - name: Check packaged streaming, restart and delayed WebDAV playback in Chrome
         run: |
           docker build -f server-rust/Dockerfile -t nerdflix-server-rust .
           NERDFLIX_TEST_IMAGE=nerdflix-server-rust node server/scripts/rust-replay.mjs
           docker run --rm -i --network none --entrypoint sh nerdflix-server-rust < server/scripts/rust-providers.sh
-          NERDFLIX_TEST_IMAGE=nerdflix-server-rust NERDFLIX_TEST_FUSE=1 node server/scripts/rust-load.mjs
+          NODE_PATH="$RUNNER_TEMP/browser/node_modules" NERDFLIX_TEST_IMAGE=nerdflix-server-rust NERDFLIX_TEST_WEB=1 NERDFLIX_TEST_THROTTLED_PGS=1 node server/scripts/rust-load.mjs
+      - name: Stop active recordings on a disposable volume
+        run: NERDFLIX_TEST_IMAGE=nerdflix-server-rust node server/scripts/rust-recording-stop.mjs
       - name: Rehearse Docker rollback on disposable volumes
         run: |
           docker build -f server/Dockerfile -t nerdflix-server-original .
           NERDFLIX_TEST_IMAGE=nerdflix-server-rust NERDFLIX_NODE_IMAGE=nerdflix-server-original node server/scripts/rust-rollback.mjs
+      - name: Check that incomplete archives cannot be staged
+        run: bash server/scripts/rust-stage-image.test.sh
+      - name: Stage the tested AMD64 image
+        if: github.event_name == 'workflow_dispatch' && inputs.stage_candidates
+        run: bash server/scripts/rust-stage-image.sh nerdflix-server-rust amd64 "$RUNNER_TEMP/nerdflix-rust-amd64"
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && inputs.stage_candidates
+        with:
+          name: nerdflix-candidate-rust-amd64
+          path: ${{ runner.temp }}/nerdflix-rust-amd64/
+          if-no-files-found: error
+          compression-level: 0
+  server-rust-arm64:
+    if: github.event_name == 'workflow_dispatch' && inputs.stage_candidates
+    needs: server-rust
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: server/package-lock.json }
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Build the native ARM64 images
+        run: |
+          test "$(uname -m)" = aarch64
+          docker build -f server-rust/Dockerfile -t nerdflix-server-rust:arm64 .
+          docker build -f server/Dockerfile -t nerdflix-server-original .
+      - name: Compare the packaged ARM64 server with TypeScript
+        run: |
+          context=$(mktemp -d)
+          cp docs/rust-port/routes.csv "$context/"
+          docker build -t nerdflix-arm64-parity -f - "$context" <<'DOCKERFILE'
+          FROM nerdflix-server-original AS reference
+          FROM nerdflix-server-rust:arm64
+          USER 0
+          COPY --from=reference /usr/local/bin/node /usr/local/bin/node
+          COPY --from=reference --chown=1000:1000 /app /fixture/server
+          COPY routes.csv /fixture/docs/rust-port/routes.csv
+          RUN cp -a /web /fixture/web
+          WORKDIR /fixture/server
+          USER 1000:1000
+          DOCKERFILE
+          docker run --rm --network none --entrypoint node \
+            -e NERDFLIX_RUST_BIN=/usr/local/bin/nerdflix-server \
+            -e NERDFLIX_TEST_LONG_PGS=1 \
+            nerdflix-arm64-parity --import tsx scripts/rust-parity.ts
+      - run: npm ci
+        working-directory: server
+      - name: Compare deterministic ARM64 requests with Rust Anything
+        run: |
+          archive=rust-anything-v5.3.1-aarch64-unknown-linux-gnu.tar.gz
+          tool=$(mktemp -d)
+          curl -fsSL --retry 3 "https://github.com/erkamyaman/rust-anything/releases/download/v5.3.1/$archive" -o "$tool/$archive"
+          echo "1d0c74d03be6b5dcb786929aac32e85827769ad3d4d3cbd405a5698bafc0a9b5  $tool/$archive" | sha256sum -c -
+          tar -xzf "$tool/$archive" -C "$tool"
+          export RUST_ANYTHING_BIN="$(find "$tool" -type f -name rust-anything -print -quit)"
+          test -x "$RUST_ANYTHING_BIN"
+          NERDFLIX_TEST_IMAGE=nerdflix-server-rust:arm64 node server/scripts/rust-replay.mjs
+      - name: Set up Chrome on ARM64
+        run: |
+          npm install --ignore-scripts --no-audit --no-fund --prefix "$RUNNER_TEMP/browser" playwright-core@1.66.0
+          node "$RUNNER_TEMP/browser/node_modules/playwright-core/cli.js" install --with-deps chrome
+      - name: Check ARM64 playback, restart and rollback
+        run: |
+          NERDFLIX_TEST_IMAGE=nerdflix-server-rust:arm64 node server/scripts/rust-recording-stop.mjs
+          NERDFLIX_TEST_IMAGE=nerdflix-server-rust:arm64 NERDFLIX_TEST_ROUNDS=1 NERDFLIX_TEST_THROTTLED_PGS=1 node server/scripts/rust-load.mjs
+          NODE_PATH="$RUNNER_TEMP/browser/node_modules" NERDFLIX_TEST_IMAGE=nerdflix-server-rust:arm64 NERDFLIX_TEST_WEB=only node server/scripts/rust-load.mjs
+          NERDFLIX_TEST_IMAGE=nerdflix-server-rust:arm64 NERDFLIX_NODE_IMAGE=nerdflix-server-original node server/scripts/rust-rollback.mjs
+      - name: Stage the tested ARM64 image
+        run: bash server/scripts/rust-stage-image.sh nerdflix-server-rust:arm64 arm64 "$RUNNER_TEMP/nerdflix-rust-arm64"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nerdflix-candidate-rust-arm64
+          path: ${{ runner.temp }}/nerdflix-rust-arm64/
+          if-no-files-found: error
+          compression-level: 0
   # Mounts a real WebDAV share (disposable rclone container) through rclone + FUSE and reads a file back.
   rclone:
     runs-on: ubuntu-latest

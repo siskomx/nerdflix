@@ -6,7 +6,9 @@ use axum::{
     http::Method,
     routing::{delete, get, post, put},
 };
-use rusqlite::{Connection, Params, params, params_from_iter, types::Value as SqlValue};
+use rusqlite::{
+    Connection, OptionalExtension, Params, params, params_from_iter, types::Value as SqlValue,
+};
 use serde_json::{Value, json};
 
 use crate::{
@@ -14,7 +16,7 @@ use crate::{
     auth::{Principal, now_ms},
     db::rows,
     http::{Access, Api, ApiError, ApiResult, Shared, ok, with_db},
-    playback::signed_url,
+    playback::{playback_row, signed_url},
 };
 
 pub fn routes(api: &mut Api) {
@@ -230,6 +232,17 @@ fn is_watched(pos: f64, duration: f64) -> bool {
     duration > 0.0 && pos / duration >= 0.9
 }
 
+fn visible_media_duration(db: &Connection, profile: i64, id: i64) -> ApiResult<f64> {
+    let visible = visible_content(db, profile)?;
+    db.query_row(
+        &format!("SELECT coalesce(m.duration, 1) FROM media m WHERE m.id = ? AND {visible}"),
+        [id],
+        |row| row.get(0),
+    )
+    .optional()?
+    .ok_or_else(ApiError::missing)
+}
+
 fn exists(db: &Connection, id: i64) -> ApiResult<()> {
     let present: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM media WHERE id = ?)",
@@ -287,7 +300,7 @@ async fn progress(
 ) -> ApiResult {
     let (pos, duration) = clean_progress(&body.map_or(Value::Null, |Json(body)| body))?;
     with_db(state, move |db, state| {
-        exists(db, id)?;
+        visible_media_duration(db, p.profile, id)?;
         let result = save_progress(db, p.profile, id, pos, duration, is_watched(pos, duration))?;
         state.playback.beat(p, id);
         Ok(result)
@@ -303,7 +316,7 @@ async fn watched(
 ) -> ApiResult {
     let watched = body.is_none_or(|Json(body)| body["watched"] != false);
     with_db(state, move |db, _| {
-        exists(db, id)?;
+        let duration = visible_media_duration(db, p.profile, id)?;
         if !watched {
             db.execute(
                 "DELETE FROM progress WHERE profile_id = ? AND media_id = ?",
@@ -311,11 +324,6 @@ async fn watched(
             )?;
             return Ok(ok());
         }
-        let duration = db.query_row(
-            "SELECT coalesce(duration, 1) FROM media WHERE id = ?",
-            [id],
-            |row| row.get(0),
-        )?;
         save_progress(db, p.profile, id, duration, duration, true)
     })
     .await
@@ -428,7 +436,7 @@ async fn add_watch(
     Path(id): Path<i64>,
 ) -> ApiResult {
     with_db(state, move |db, _| {
-        exists(db, id)?;
+        visible_media_duration(db, p.profile, id)?;
         db.execute(
             "INSERT OR IGNORE INTO watchlist (profile_id, media_id, added) VALUES (?, ?, ?)",
             params![p.profile, id, now_ms()],
@@ -444,7 +452,7 @@ async fn remove_watch(
     Path(id): Path<i64>,
 ) -> ApiResult {
     with_db(state, move |db, _| {
-        exists(db, id)?;
+        visible_media_duration(db, p.profile, id)?;
         db.execute(
             "DELETE FROM watchlist WHERE profile_id = ? AND media_id = ?",
             params![p.profile, id],
@@ -454,8 +462,16 @@ async fn remove_watch(
     .await
 }
 
-async fn markers(State(state): State<Shared>, Path(id): Path<i64>) -> ApiResult {
-    with_db(state, move |db, _| Ok(Json(json!(marker_rows(db, id)?)))).await
+async fn markers(
+    State(state): State<Shared>,
+    Extension(p): Extension<Principal>,
+    Path(id): Path<i64>,
+) -> ApiResult {
+    with_db(state, move |db, _| {
+        playback_row(db, id, p.profile)?;
+        Ok(Json(json!(marker_rows(db, id)?)))
+    })
+    .await
 }
 
 fn marker_rows(db: &Connection, id: i64) -> rusqlite::Result<Vec<Value>> {
@@ -849,7 +865,7 @@ async fn album(
             db,
             p.profile,
             "AND m.kind = 'audio' AND coalesce(m.artist, 'Unknown artist') = ?
-            AND coalesce(m.album, 'Unknown album') = ? ORDER BY m.track, m.title",
+            AND coalesce(m.album, 'Unknown album') = ? ORDER BY m.track, m.title, m.id",
             [artist, album],
         )?;
         for track in &mut tracks {
@@ -1020,12 +1036,18 @@ async fn next(
     Path(id): Path<i64>,
 ) -> ApiResult {
     with_db(state, move |db, _| {
+        playback_row(db, id, p.profile)?;
         items(db, p.profile, "AND m.id = (SELECT n.id FROM media n JOIN media current ON current.id = ?
-            WHERE n.missing = 0 AND n.season IS NOT NULL AND n.show_key = current.show_key AND
+            WHERE n.missing = 0 AND n.season IS NOT NULL AND n.episode IS NOT NULL AND
+            current.season IS NOT NULL AND current.episode IS NOT NULL AND n.show_key = current.show_key AND
             (n.season > current.season OR (n.season = current.season AND n.episode > current.episode))
             ORDER BY n.season, n.episode LIMIT 1)", [id])?.pop().map(Json).ok_or_else(ApiError::missing)
     }).await
 }
+
+static HOME_LAYOUT: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../web/shared/home.json")).expect("valid home layout")
+});
 
 async fn home(State(state): State<Shared>, Extension(p): Extension<Principal>) -> ApiResult {
     with_db(state, move |db, state| {
@@ -1052,7 +1074,7 @@ async fn home(State(state): State<Shared>, Extension(p): Extension<Principal>) -
         let mut shows = show_cards(db, p.profile, "")?;
         shows.truncate(20);
         Ok(Json(json!({
-            "stats": stats, "continueWatching": continue_watching(db, p.profile)?, "because": because_you_watched(db, p.profile)?,
+            "layout": &*HOME_LAYOUT, "stats": stats, "continueWatching": continue_watching(db, p.profile)?, "because": because_you_watched(db, p.profile)?,
             "recentlyAdded": recently_added, "shows": shows,
             "movies": items(db, p.profile, "AND m.kind = 'video' AND m.season IS NULL ORDER BY m.added_at DESC LIMIT 20", [])?,
             "history": items(db, p.profile, "AND p.media_id IS NOT NULL ORDER BY p.updated DESC LIMIT 20", [])?,

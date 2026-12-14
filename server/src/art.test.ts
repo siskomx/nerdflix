@@ -1,12 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { coverFor, findCoverFile } from "./art.js";
 
-const ff = (...a: string[]) => execFileSync("ffmpeg", ["-y", "-hide_banner", "-loglevel", "error", ...a]);
+const ff = (...a: string[]) => execFileSync("ffmpeg", ["-y", "-hide_banner", "-loglevel", "error", ...a], { timeout: 30_000 });
 
 test("findCoverFile picks the usual names only", () => {
   assert.equal(findCoverFile(["01.flac", "Folder.JPG"]), "Folder.JPG");
@@ -14,12 +14,18 @@ test("findCoverFile picks the usual names only", () => {
   assert.equal(findCoverFile(["scan001.jpg", "notes.txt"]), undefined);
 });
 
-test("coverFor: embedded picture, folder image, none; cached", async () => {
+test("coverFor: embedded picture, folder image, none; cached", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "hmp-art-")), cache = join(dir, "cache");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(cache);
-  ff("-f", "lavfi", "-i", "sine=duration=1", "-f", "lavfi", "-i", "color=c=red:s=64x64", "-map", "0", "-map", "1", "-frames:v", "1", "-c:a", "flac", "-c:v", "mjpeg", "-disposition:v", "attached_pic", join(dir, "emb.flac"));
-  assert.ok(await coverFor(cache, 1, join(dir, "emb.flac")));
-  assert.ok(existsSync(join(cache, "1.jpg")));
+  const picture = join(dir, "embedded.jpg");
+  ff("-f", "lavfi", "-i", "color=c=red:s=64x64:d=1", "-frames:v", "1", "-threads", "1", picture);
+  ff("-f", "lavfi", "-i", "sine=duration=1", "-i", picture, "-map", "0:a", "-map", "1:v", "-c:a", "flac", "-c:v", "copy", "-disposition:v", "attached_pic", join(dir, "emb.flac"));
+  const cover = join(cache, "1.jpg");
+  const concurrent = await Promise.all(Array.from({ length: 3 }, () => coverFor(cache, 1, join(dir, "emb.flac"))));
+  assert.deepEqual(concurrent, [cover, cover, cover]);
+  assert.ok(statSync(cover).size > 0);
+  assert.deepEqual(readdirSync(cache), ["1.jpg"]);
 
   const album = join(dir, "album"); mkdirSync(album);
   ff("-f", "lavfi", "-i", "sine=duration=1", join(album, "plain.flac"));

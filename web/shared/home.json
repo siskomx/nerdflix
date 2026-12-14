@@ -1,0 +1,9 @@
+[
+  { "source": "continueWatching", "featured": true, "title": "Continue", "preference": "continue" },
+  { "source": "because", "title": "Because you watched {title}", "preference": "recent" },
+  { "source": "recentlyAdded", "featured": true, "title": "Recently added", "preference": "recent" },
+  { "source": "movies", "featured": true, "title": "Movies", "preference": "movies" },
+  { "source": "shows", "title": "Shows", "preference": "shows" },
+  { "source": "collections", "title": "{title}" },
+  { "source": "history", "title": "History", "preference": "history" }
+]

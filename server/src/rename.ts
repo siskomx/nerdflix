@@ -24,20 +24,43 @@ export function renamePreview(d: DatabaseSync, id: number, title: string, year: 
 export function applyRename(d: DatabaseSync, steps: RenamePreview[]): { renamed: number; skipped: { id: number; reason: string }[] } {
   let renamed = 0;
   const skipped: { id: number; reason: string }[] = [];
-  const upd = d.prepare("UPDATE media SET path = ? WHERE id = ?");
+  const upd = d.prepare("UPDATE media SET path = ? WHERE id = ? AND path = ?");
+  const indexed = d.prepare("SELECT 1 FROM media WHERE path = ?");
   for (const s of steps) {
     if (s.problem) { skipped.push({ id: s.id, reason: s.problem }); continue; }
+    if (existsSync(s.to)) { skipped.push({ id: s.id, reason: "exists" }); continue; }
     try {
-      const dir = dirname(s.from), oldStem = sidecarStem(s.from), newStem = sidecarStem(s.to);
-      renameSync(s.from, s.to);
-      upd.run(s.to, s.id);
-      renamed++;
+      d.exec("BEGIN IMMEDIATE");
+      let moved = false;
+      try {
+        if (upd.run(s.to, s.id, s.from).changes !== 1) throw new Error("could not update the library");
+        renameSync(s.from, s.to);
+        moved = true;
+        d.exec("COMMIT");
+      } catch (error) {
+        try { d.exec("ROLLBACK"); } finally {
+          if (moved) {
+            if (existsSync(s.from)) throw new Error("could not restore the file because its original path now exists", { cause: error });
+            renameSync(s.to, s.from);
+          }
+        }
+        throw error;
+      }
+    } catch (error) {
+      skipped.push({ id: s.id, reason: (error as Error).message });
+      continue;
+    }
+    renamed++;
+    const dir = dirname(s.from), oldStem = sidecarStem(s.from), newStem = sidecarStem(s.to);
+    try {
       for (const f of readdirSync(dir)) {
-        if (f.startsWith(oldStem + ".") && !existsSync(join(dir, newStem + f.slice(oldStem.length)))) {
-          try { renameSync(join(dir, f), join(dir, newStem + f.slice(oldStem.length))); } catch { /* a sidecar that will not move is not fatal */ }
+        if (!f.startsWith(oldStem + ".")) continue;
+        const from = join(dir, f), to = join(dir, newStem + f.slice(oldStem.length));
+        if (!indexed.get(from) && !existsSync(to)) {
+          try { renameSync(from, to); } catch { /* a sidecar that will not move is not fatal */ }
         }
       }
-    } catch (e) { skipped.push({ id: s.id, reason: (e as Error).message }); }
+    } catch { /* the media file and its catalog row were already updated */ }
   }
   return { renamed, skipped };
 }

@@ -52,20 +52,20 @@ const dec = (p: string) => { try { return decodeURIComponent(p); } catch { retur
 export function epubInfo(zip: Zip): EpubInfo {
   const text = (n: string) => zip.read(n)?.toString("utf8");
   const container = text("META-INF/container.xml") ?? "";
-  const opfPath = attr(/<rootfile\b[^>]*>/i.exec(container)?.[0] ?? "", "full-path");
+  const opfPath = attr(/<(?:[\w.-]+:)?rootfile(?=[\s/>])[^>]*>/i.exec(container)?.[0] ?? "", "full-path");
   const opf = opfPath ? text(opfPath) : undefined;
   if (!opfPath || !opf) throw new Error("not an epub");
   const dir = posix.dirname(opfPath) === "." ? "" : posix.dirname(opfPath);
   const resolve = (href: string, base = dir) => posix.normalize(posix.join(base, dec(href.split("#")[0])));
   const items = new Map<string, { href: string; type: string; props: string }>();
-  for (const m of opf.matchAll(/<item\b[^>]*>/gi)) {
+  for (const m of opf.matchAll(/<(?:[\w.-]+:)?item(?=[\s/>])[^>]*>/gi)) {
     const id = attr(m[0], "id"), href = attr(m[0], "href");
     if (id && href) items.set(id, { href: resolve(href), type: attr(m[0], "media-type") ?? "", props: attr(m[0], "properties") ?? "" });
   }
-  const spine = [...opf.matchAll(/<itemref\b[^>]*>/gi)].map((m) => items.get(attr(m[0], "idref") ?? "")?.href).filter((h): h is string => !!h && zip.names.includes(h));
-  const title = unxml(/<dc:title\b[^>]*>([\s\S]*?)<\/dc:title>/i.exec(opf)?.[1] ?? "") || "Untitled";
-  const author = unxml(/<dc:creator\b[^>]*>([\s\S]*?)<\/dc:creator>/i.exec(opf)?.[1] ?? "") || null;
-  const coverId = [...opf.matchAll(/<meta\b[^>]*>/gi)].map((m) => m[0]).find((t) => attr(t, "name") === "cover");
+  const spine = [...opf.matchAll(/<(?:[\w.-]+:)?itemref(?=[\s/>])[^>]*>/gi)].map((m) => items.get(attr(m[0], "idref") ?? "")?.href).filter((h): h is string => !!h && zip.names.includes(h));
+  const title = unxml(/<(?:[\w.-]+:)?title(?=[\s/>])[^>]*>([\s\S]*?)<\/(?:[\w.-]+:)?title>/i.exec(opf)?.[1] ?? "") || "Untitled";
+  const author = unxml(/<(?:[\w.-]+:)?creator(?=[\s/>])[^>]*>([\s\S]*?)<\/(?:[\w.-]+:)?creator>/i.exec(opf)?.[1] ?? "") || null;
+  const coverId = [...opf.matchAll(/<(?:[\w.-]+:)?meta(?=[\s/>])[^>]*>/gi)].map((m) => m[0]).find((t) => attr(t, "name") === "cover");
   const cover = [...items.values()].find((i) => i.props.split(/\s+/).includes("cover-image"))?.href ?? items.get(attr(coverId ?? "", "content") ?? "")?.href ?? null;
 
   const toc: EpubInfo["toc"] = [];
@@ -73,11 +73,11 @@ export function epubInfo(zip: Zip): EpubInfo {
   const ncx = [...items.values()].find((i) => i.type === "application/x-dtbncx+xml");
   const navText = nav && text(nav.href);
   if (navText) {
-    const body = /<nav\b[^>]*epub:type\s*=\s*["']toc["'][\s\S]*?<\/nav>/i.exec(navText)?.[0] ?? navText;
-    for (const m of body.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi)) { const href = attr(m[1], "href"); if (href) toc.push({ title: unxml(m[2]), href: resolve(href, posix.dirname(nav!.href)) }); }
+    const body = /<(?:[\w.-]+:)?nav(?=[\s/>])[^>]*epub:type\s*=\s*["']toc["'][\s\S]*?<\/(?:[\w.-]+:)?nav>/i.exec(navText)?.[0] ?? navText;
+    for (const m of body.matchAll(/<(?:[\w.-]+:)?a(?=[\s/>])([^>]*)>([\s\S]*?)<\/(?:[\w.-]+:)?a>/gi)) { const href = attr(m[1], "href"); if (href) toc.push({ title: unxml(m[2]), href: resolve(href, posix.dirname(nav!.href)) }); }
   } else if (ncx) {
     const x = text(ncx.href) ?? "";
-    for (const m of x.matchAll(/<navPoint\b[\s\S]*?<text>([\s\S]*?)<\/text>[\s\S]*?<content\b([^>]*)\/?>/gi)) { const href = attr(m[2], "src"); if (href) toc.push({ title: unxml(m[1]), href: resolve(href, posix.dirname(ncx.href)) }); }
+    for (const m of x.matchAll(/<(?:[\w.-]+:)?navPoint(?=[\s/>])[\s\S]*?<(?:[\w.-]+:)?text(?:\s[^>]*)?>([\s\S]*?)<\/(?:[\w.-]+:)?text>[\s\S]*?<(?:[\w.-]+:)?content(?=[\s/>])([^>]*)\/?>/gi)) { const href = attr(m[2], "src"); if (href) toc.push({ title: unxml(m[1]), href: resolve(href, posix.dirname(ncx.href)) }); }
   }
   return { title, author, cover, spine, toc };
 }

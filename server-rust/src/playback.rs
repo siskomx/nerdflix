@@ -1,10 +1,14 @@
 use std::{
     collections::HashMap,
     ffi::{OsStr, OsString},
+    io::Write,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
 use axum::{
@@ -19,6 +23,7 @@ use chrono::Timelike;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::{
     fs::File,
     io::{AsyncReadExt, AsyncSeekExt},
@@ -120,11 +125,23 @@ const VAAPI_UPLOAD: &str = "format=nv12,hwupload";
 
 struct Session {
     child: Mutex<Child>,
+    cancelled: AtomicBool,
     dir: tempfile::TempDir,
     touched: Mutex<Instant>,
     source: Option<i64>,
     live: Option<Arc<Mutex<LiveInfo>>>,
     _relay: Option<crate::relay::Relay>,
+}
+
+impl Session {
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+        let _ = self.child.lock().unwrap().start_kill();
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
 }
 
 #[derive(Default)]
@@ -149,7 +166,7 @@ pub enum LiveError {
 struct Activity {
     profile: i64,
     item: i64,
-    touched: Instant,
+    touched: tokio::time::Instant,
     since: i64,
     last: i64,
     title: String,
@@ -228,17 +245,22 @@ impl Playback {
         self.encoder.name()
     }
 
-    fn session(&self, id: &str) -> Option<Arc<Session>> {
+    fn session(&self, id: &str, refresh: bool) -> Option<Arc<Session>> {
         let session = self.sessions.lock().unwrap().get(id)?.clone();
-        *session.touched.lock().unwrap() = Instant::now();
+        if refresh {
+            *session.touched.lock().unwrap() = Instant::now();
+        }
         Some(session)
     }
 
     pub fn sweep(&self) {
-        self.sessions
-            .lock()
-            .unwrap()
-            .retain(|_, session| session.touched.lock().unwrap().elapsed() <= TTL);
+        self.sessions.lock().unwrap().retain(|_, session| {
+            let active = session.touched.lock().unwrap().elapsed() <= TTL;
+            if !active {
+                session.cancel();
+            }
+            active
+        });
     }
 
     pub async fn thumbnail(&self, path: &Path) -> Option<Vec<u8>> {
@@ -246,7 +268,10 @@ impl Playback {
     }
 
     pub fn stop(&self, id: &str) {
-        self.sessions.lock().unwrap().remove(id);
+        let session = self.sessions.lock().unwrap().remove(id);
+        if let Some(session) = session {
+            session.cancel();
+        }
     }
 
     fn start(&self, path: &Path, plan: &Plan, start: f64) -> std::io::Result<String> {
@@ -265,6 +290,18 @@ impl Playback {
             command.args(["-ss", &start.to_string()]);
         }
         input(&mut command, path);
+        // A picture cue can start before the seek point. Read only its stream from
+        // the beginning while still seeking audio and video on input 0.
+        let subtitle_input = if let Some(index) = plan
+            .burn_sub
+            .filter(|_| start > 0.0 && plan.video != "none")
+        {
+            command.args(["-discard", "all", &format!("-discard:{index}"), "none"]);
+            input(&mut command, path);
+            1
+        } else {
+            0
+        };
         let audio = plan
             .audio_index
             .map_or_else(|| "0:a:0?".into(), |index| format!("0:{index}"));
@@ -294,7 +331,9 @@ impl Playback {
                 };
                 command.args([
                     "-filter_complex",
-                    &format!("[0:v:0]{tone}[b];[b][0:{sub}]overlay{scale}{upload}[v]"),
+                    &format!(
+                        "[0:v:0]{tone}[b];[b][{subtitle_input}:{sub}]overlay{scale}{upload}[v]"
+                    ),
                     "-map",
                     "[v]",
                 ]);
@@ -360,8 +399,8 @@ impl Playback {
                 .iter()
                 .min_by_key(|(_, session)| *session.touched.lock().unwrap())
                 .map(|(id, _)| id.clone());
-            if let Some(id) = lru {
-                sessions.remove(&id);
+            if let Some(session) = lru.and_then(|id| sessions.remove(&id)) {
+                session.cancel();
             }
         }
         let id = hex::encode(rand::random::<[u8; 16]>());
@@ -369,6 +408,7 @@ impl Playback {
             id.clone(),
             Arc::new(Session {
                 child: Mutex::new(command.spawn()?),
+                cancelled: AtomicBool::default(),
                 dir,
                 touched: Mutex::new(Instant::now()),
                 source: None,
@@ -392,7 +432,7 @@ impl Playback {
             .live
             .as_ref()
             .expect("live sessions carry track information");
-        while Instant::now() < deadline {
+        while !session.is_cancelled() && Instant::now() < deadline {
             if tokio::fs::read_to_string(&playlist)
                 .await
                 .is_ok_and(|text| text.contains("#EXTINF"))
@@ -451,8 +491,8 @@ impl Playback {
                 .iter()
                 .min_by_key(|(_, session)| *session.touched.lock().unwrap())
                 .map(|(key, _)| key.clone());
-            if let Some(lru) = lru {
-                sessions.remove(&lru);
+            if let Some(session) = lru.and_then(|id| sessions.remove(&id)) {
+                session.cancel();
             }
         }
         let dir = tempfile::Builder::new()
@@ -535,6 +575,7 @@ impl Playback {
         let sid = hex::encode(rand::random::<[u8; 16]>());
         let session = Arc::new(Session {
             child: Mutex::new(child),
+            cancelled: AtomicBool::default(),
             dir,
             touched: Mutex::new(Instant::now()),
             source: Some(opts.source),
@@ -557,7 +598,7 @@ impl Playback {
             .get_mut(&key)
             .filter(|entry| entry.item == item)
         {
-            entry.touched = Instant::now();
+            entry.touched = tokio::time::Instant::now();
             entry.last = now_ms();
         }
     }
@@ -681,7 +722,7 @@ impl Playback {
             Activity {
                 profile: principal.profile,
                 item,
-                touched: Instant::now(),
+                touched: tokio::time::Instant::now(),
                 since,
                 last: now,
                 title: title.to_owned(),
@@ -740,7 +781,7 @@ async fn track_log(mut pipe: tokio::process::ChildStderr, info: Arc<Mutex<LiveIn
                         info.tracks.push(value);
                     } else if matches!(
                         &track[4],
-                        "dvb_subtitle" | "dvdsub" | "hdmv_pgs_subtitle" | "xsub"
+                        "dvb_subtitle" | "dvd_subtitle" | "dvdsub" | "hdmv_pgs_subtitle" | "xsub"
                     ) {
                         info.subtitles.push(value);
                     }
@@ -877,24 +918,22 @@ async fn file_response(path: &Path, kind: &str, range: Option<&str>) -> ApiResul
     .map_err(|_| ApiError::missing())?;
     let range = range.and_then(|range| {
         let (start, end) = range.strip_prefix("bytes=")?.split_once('-')?;
-        [start, end]
-            .iter()
-            .all(|s| s.bytes().all(|c| c.is_ascii_digit()))
+        (!start.is_empty() || !end.is_empty())
             .then_some((start, end))
+            .filter(|_| {
+                [start, end]
+                    .iter()
+                    .all(|s| s.bytes().all(|c| c.is_ascii_digit()))
+            })
     });
-    let (start, end) = range.map_or((0, size.saturating_sub(1)), |(start, end)| {
-        let parse = |n: &str, fallback| {
-            if n.is_empty() {
-                fallback
-            } else {
-                n.parse().unwrap_or(u64::MAX)
-            }
-        };
-        (
-            parse(start, 0),
-            parse(end, size.saturating_sub(1)).min(size.saturating_sub(1)),
-        )
-    });
+    let last = size.saturating_sub(1);
+    let parse = |digits: &str| digits.parse::<u64>().unwrap_or(u64::MAX);
+    let (start, end) = match range {
+        Some(("", suffix)) => (size.saturating_sub(parse(suffix)), last),
+        Some((start, "")) => (parse(start), last),
+        Some((start, end)) => (parse(start), parse(end).min(last)),
+        None => (0, last),
+    };
     if size == 0 || start > end || start >= size {
         return Ok((
             StatusCode::RANGE_NOT_SATISFIABLE,
@@ -944,6 +983,7 @@ async fn stop_hls(
 async fn hls_file(
     State(state): State<Shared>,
     RoutePath((id, name)): RoutePath<(String, String)>,
+    method: Method,
 ) -> ApiResult<Response> {
     let playlist = name == "index.m3u8";
     let segment = name
@@ -953,10 +993,20 @@ async fn hls_file(
     if !session_id(&id) || !(playlist || segment) {
         return Ok(StatusCode::BAD_REQUEST.into_response());
     }
-    let session = state.playback.session(&id).ok_or_else(ApiError::missing)?;
+    let head = method == Method::HEAD;
+    let missing = || {
+        if head {
+            Ok(StatusCode::NOT_FOUND.into_response())
+        } else {
+            Err(ApiError::missing())
+        }
+    };
+    let Some(session) = state.playback.session(&id, !head) else {
+        return missing();
+    };
     let path = session.dir.path().join(name);
     let deadline = Instant::now() + Duration::from_secs(20);
-    while Instant::now() < deadline {
+    while !session.is_cancelled() && Instant::now() < deadline {
         if playlist {
             if let Ok(file) = tokio::fs::read_to_string(&path).await
                 && file.contains("#EXTINF")
@@ -981,6 +1031,9 @@ async fn hls_file(
             .try_wait()
             .map_err(ApiError::internal)?
         {
+            if session.is_cancelled() {
+                break;
+            }
             if !status.success() {
                 return Ok((
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -992,7 +1045,28 @@ async fn hls_file(
         }
         sleep(Duration::from_millis(100)).await;
     }
-    Err(ApiError::missing())
+    if playlist
+        && session.source.is_none()
+        && !session.is_cancelled()
+        && session
+            .child
+            .lock()
+            .unwrap()
+            .try_wait()
+            .map_err(ApiError::internal)?
+            .is_none()
+    {
+        return Ok((
+            StatusCode::SERVICE_UNAVAILABLE,
+            [
+                ("retry-after", "1"),
+                ("cache-control", "no-store"),
+                ("access-control-allow-origin", "*"),
+            ],
+        )
+            .into_response());
+    }
+    missing()
 }
 
 pub async fn run_output(mut command: Command, seconds: u64, limit: u64) -> Option<Vec<u8>> {
@@ -1176,12 +1250,12 @@ async fn subtitle(
     {
         return Err(ApiError::missing());
     }
-    let path = PathBuf::from(row["path"].as_str().ok_or_else(ApiError::missing)?);
-    let mut command = command(&state.playback.ffmpeg);
-    command.args(["-hide_banner", "-loglevel", "error"]);
-    input(&mut command, &path);
-    command.args(["-map", &format!("0:{index}"), "-f", "webvtt", "-"]);
-    let Some(output) = run_output(command, 60, 32 << 20).await else {
+    let path = row["path"].as_str().ok_or_else(ApiError::missing)?;
+    let cache = state
+        .data_dir
+        .join("subs")
+        .join(format!("{id}-{index}.cache"));
+    let Some(output) = subtitle_bytes(&state.playback.ffmpeg, path, index, cache).await else {
         return Ok((
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": "subtitle extraction failed" })),
@@ -1196,6 +1270,56 @@ async fn subtitle(
         output,
     )
         .into_response())
+}
+
+// Both servers use this stamp so a rollback can reuse the same cached WebVTT.
+async fn subtitle_stamp(path: &str) -> Option<String> {
+    let source = tokio::fs::metadata(path).await.ok()?;
+    if !source.is_file() {
+        return None;
+    }
+    let nanos = match source.modified().ok()?.duration_since(UNIX_EPOCH) {
+        Ok(since) => since.as_nanos() as i128,
+        Err(before) => -(before.duration().as_nanos() as i128),
+    };
+    let stamp = format!("{path}\0{}\0{nanos}", source.len());
+    Some(format!("{:x}\n", Sha256::digest(stamp)))
+}
+
+async fn subtitle_bytes(ffmpeg: &OsStr, path: &str, index: i64, cache: PathBuf) -> Option<Vec<u8>> {
+    let revision = subtitle_stamp(path).await;
+    if let Some(revision) = &revision
+        && let Ok(mut saved) = tokio::fs::read(&cache).await
+        && saved.starts_with(revision.as_bytes())
+    {
+        saved.drain(..revision.len());
+        return Some(saved);
+    }
+    let mut command = command(ffmpeg);
+    command.args(["-hide_banner", "-loglevel", "error"]);
+    input(&mut command, Path::new(path));
+    command.args(["-map", &format!("0:{index}"), "-f", "webvtt", "-"]);
+    let output = run_output(command, 60, 32 << 20).await?;
+    if let Some(revision) = revision
+        && subtitle_stamp(path).await.as_ref() == Some(&revision)
+    {
+        return tokio::task::spawn_blocking(move || {
+            let store = || -> std::io::Result<()> {
+                let dir = cache.parent().expect("subtitle cache has a parent");
+                std::fs::create_dir_all(dir)?;
+                let mut file = tempfile::NamedTempFile::new_in(dir)?;
+                file.write_all(revision.as_bytes())?;
+                file.write_all(&output)?;
+                file.persist(cache)?;
+                Ok(())
+            };
+            let _ = store();
+            output
+        })
+        .await
+        .ok();
+    }
+    Some(output)
 }
 
 fn tracks(row: &Value, key: &str) -> Vec<Value> {
@@ -1220,56 +1344,58 @@ async fn art(
     let cached = dir.join(format!("{id}.jpg"));
     let empty = dir.join(format!("{id}.none"));
     let path = PathBuf::from(row["path"].as_str().ok_or_else(ApiError::missing)?);
-    let cover = if let Ok(bytes) = tokio::fs::read(&cached).await {
-        bytes
-    } else {
-        if tokio::fs::try_exists(&empty).await.unwrap_or(false) {
-            return Err(ApiError::missing());
-        }
-        let mut cover = cover_image(&state.playback.ffmpeg, &path, true, 500, 3).await;
-        if cover.is_none()
-            && let Some(parent) = path.parent()
-            && let Ok(mut entries) = tokio::fs::read_dir(parent).await
-        {
-            while let Ok(Some(entry)) = entries.next_entry().await {
-                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-                if name.split_once('.').is_some_and(|(stem, ext)| {
-                    matches!(stem, "cover" | "folder" | "front" | "albumart" | "album")
-                        && matches!(ext, "jpg" | "jpeg" | "png" | "webp")
-                }) {
-                    cover = cover_image(&state.playback.ffmpeg, &entry.path(), false, 500, 3).await;
-                    break;
-                }
+    let art_headers = [
+        ("content-type", "image/jpeg"),
+        ("cache-control", "private, max-age=86400"),
+    ];
+    if let Ok(file) = File::open(&cached).await
+        && let Ok(metadata) = file.metadata().await
+        && metadata.is_file()
+    {
+        return Ok((
+            art_headers,
+            [("content-length", metadata.len().to_string())],
+            Body::from_stream(ReaderStream::new(file)),
+        )
+            .into_response());
+    }
+    if tokio::fs::try_exists(&empty).await.unwrap_or(false) {
+        return Err(ApiError::missing());
+    }
+    let mut cover = cover_image(&state.playback.ffmpeg, &path, true, 500, 3).await;
+    if cover.is_none()
+        && let Some(parent) = path.parent()
+        && let Ok(mut entries) = tokio::fs::read_dir(parent).await
+    {
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if name.split_once('.').is_some_and(|(stem, ext)| {
+                matches!(stem, "cover" | "folder" | "front" | "albumart" | "album")
+                    && matches!(ext, "jpg" | "jpeg" | "png" | "webp")
+            }) {
+                cover = cover_image(&state.playback.ffmpeg, &entry.path(), false, 500, 3).await;
+                break;
             }
         }
-        if let Some(bytes) = cover {
-            if tokio::fs::create_dir_all(&dir).await.is_ok() {
-                let temp = dir.join(format!(
-                    "{id}-{}.tmp",
-                    hex::encode(rand::random::<[u8; 8]>())
-                ));
-                if tokio::fs::write(&temp, &bytes).await.is_ok()
-                    && tokio::fs::rename(&temp, &cached).await.is_err()
-                {
-                    let _ = tokio::fs::remove_file(temp).await;
-                }
-            }
-            bytes
-        } else {
-            if tokio::fs::create_dir_all(&dir).await.is_ok() {
-                let _ = tokio::fs::write(empty, []).await;
-            }
-            return Err(ApiError::missing());
+    }
+    let Some(cover) = cover else {
+        if tokio::fs::create_dir_all(&dir).await.is_ok() {
+            let _ = tokio::fs::write(empty, []).await;
         }
+        return Err(ApiError::missing());
     };
-    Ok((
-        [
-            ("content-type", "image/jpeg"),
-            ("cache-control", "private, max-age=86400"),
-        ],
-        cover,
-    )
-        .into_response())
+    if tokio::fs::create_dir_all(&dir).await.is_ok() {
+        let temp = dir.join(format!(
+            "{id}-{}.tmp",
+            hex::encode(rand::random::<[u8; 8]>())
+        ));
+        if tokio::fs::write(&temp, &cover).await.is_err()
+            || tokio::fs::rename(&temp, &cached).await.is_err()
+        {
+            let _ = tokio::fs::remove_file(temp).await;
+        }
+    }
+    Ok((art_headers, cover).into_response())
 }
 
 async fn cover_image(
@@ -1881,7 +2007,11 @@ fn preferred_subtitle(subs: &[Value], heard: Option<&Value>, prefs: &Value) -> O
     }
     subs.iter()
         .filter(|s| s["text"] == true && normalize_lang(&s["lang"]).as_ref() == Some(&target))
-        .min_by_key(|s| (s["forced"] == true, s["sdh"] == true))
+        .min_by_key(|s| match (s["forced"] == true, s["sdh"] == true) {
+            (true, _) => 2,
+            (false, true) => 1,
+            (false, false) => 0,
+        })
         .and_then(|s| s["index"].as_i64())
 }
 

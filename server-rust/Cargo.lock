@@ -1255,6 +1255,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13d2233c9842d08cfe13f9eac96e207ca6a2ea10b80259ebe8ad0268be27d2af"
 
 [[package]]
+name = "nerdflix-client"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "nerdflix-server"
 version = "0.1.0"
 dependencies = [
@@ -1270,11 +1279,13 @@ dependencies = [
  "fs2",
  "hex",
  "hmac",
+ "httpdate",
  "hyper-util",
  "if-addrs",
  "igd-next",
  "instant-acme",
  "kamadak-exif",
+ "nerdflix-client",
  "percent-encoding",
  "rand 0.9.5",
  "regex",

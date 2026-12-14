@@ -62,13 +62,17 @@ async function start(image, data) {
   );
   base = "http://" + docker("port", server, "8080/tcp");
   for (let i = 0; i < 120; i++) {
-    if (
-      await fetch(base + "/api/health", { signal: AbortSignal.timeout(1000) }).then(
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 1000);
+    try {
+      const ready = await fetch(base + "/api/health", { signal: controller.signal }).then(
         (r) => r.ok,
         () => false,
-      )
-    )
-      return;
+      );
+      if (ready) return;
+    } finally {
+      clearTimeout(timeout);
+    }
     await wait(250);
   }
   throw Error("startup timed out on " + image);

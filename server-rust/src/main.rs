@@ -25,6 +25,7 @@ mod remote_access;
 mod remotes;
 mod ripping;
 mod scanner;
+mod static_web;
 #[cfg(test)]
 mod tests;
 mod tv;
@@ -101,14 +102,25 @@ async fn main() -> Result<()> {
         trust_proxy: env::var("TRUST_PROXY").as_deref() == Ok("1"),
         limits: Mutex::new(http::Limits::default()),
     });
-    http::start_background(&state);
+    let recorder = http::start_background(&state);
     println!("Nerdflix listening on {local}");
-    axum::serve(
+    let shutdown_state = Arc::clone(&state);
+    let result = axum::serve(
         listener,
-        http::router(state, web_dir).into_make_service_with_connect_info::<SocketAddr>(),
+        http::router(Arc::clone(&state), web_dir)
+            .into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown())
-    .await?;
+    .with_graceful_shutdown(async move {
+        shutdown().await;
+        shutdown_state.agents.shutdown();
+        shutdown_state.recorder.stop();
+    })
+    .await;
+    state.recorder.stop();
+    recorder
+        .await
+        .context("waiting for the recording scheduler")?;
+    result?;
     Ok(())
 }
 

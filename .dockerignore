@@ -8,3 +8,5 @@ server-rust/target
 android-tv
 docs
 .env
+
+**/target

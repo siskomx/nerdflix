@@ -1,0 +1,28 @@
+[package]
+name = "nerdflix-desktop-preview"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+nerdflix-agent = { path = "../desktop-native" }
+nerdflix-client = { path = "../rust-client" }
+open = "5"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2.11.1", features = ["tray-icon"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-single-instance = "2.5.4"
+tauri-plugin-updater = "2.14.1"
+tokio = { version = "1", features = ["fs", "io-util", "sync", "time"] }
+
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39.1"
+windows = { version = "0.62.2", features = ["Win32_Security_Cryptography", "Win32_System_Power", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse"] }
+
+[dev-dependencies]
+tauri = { version = "2.11.1", features = ["test"] }

@@ -59,7 +59,7 @@ export const listBooks = (d: DatabaseSync, profile: number, cat?: number) => d.p
 export const getBook = (d: DatabaseSync, profile: number, id: number) => d.prepare(`${SELECT}${hiddenFrom(d, "b.path", profile)} AND b.id = ?`).get(profile, id) as BookRow | undefined;
 
 export function saveBookProgress(d: DatabaseSync, profile: number, id: number, loc: string, pct: number, now = Date.now()): boolean {
-  if (!d.prepare("SELECT 1 FROM books WHERE id = ? AND missing = 0").get(id)) return false;
+  if (!getBook(d, profile, id)) return false;
   d.prepare(`INSERT INTO book_progress (profile_id, book_id, loc, pct, updated) VALUES (?, ?, ?, ?, ?)
     ON CONFLICT(profile_id, book_id) DO UPDATE SET loc=excluded.loc, pct=excluded.pct, updated=excluded.updated`).run(profile, id, loc.slice(0, 200), Math.min(1, Math.max(0, pct)), now);
   return true;

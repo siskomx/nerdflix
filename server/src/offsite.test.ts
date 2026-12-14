@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, readdirSync } from "node:fs";
+import { mkdtempSync, writeFileSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { copyOffsite, heartbeat } from "./offsite.js";
@@ -23,6 +23,26 @@ describe("offsite backup + heartbeat", () => {
     assert.equal(seen!.url, "https://dav.example/backups/library-2026-01-09.db");
     assert.equal(seen!.auth, "Basic " + Buffer.from("me:p@ss").toString("base64"));
     await assert.rejects(copyOffsite(file, { putUrl: "https://dav.example/x" }, (async () => new Response("", { status: 403 })) as unknown as typeof fetch), /HTTP 403/);
+  });
+
+  it("tries the other destination when one backup target fails", async () => {
+    const blocked = join(tmp, "blocked");
+    writeFileSync(blocked, "occupied");
+    const put = "http://fixture.invalid/snapshots";
+    let uploads = 0;
+    const accept = (async (_url: URL, options: RequestInit) => {
+      uploads++;
+      assert.deepEqual(options.body, readFileSync(file));
+      return new Response(null, { status: 201 });
+    }) as unknown as typeof fetch;
+    await assert.rejects(copyOffsite(file, { dir: blocked, putUrl: put }, accept), /dir: .*; copied offsite put/);
+    assert.equal(uploads, 1);
+    assert.equal(readFileSync(blocked, "utf8"), "occupied");
+
+    const dir = join(tmp, "partial");
+    const reject = (async () => new Response(null, { status: 503 })) as unknown as typeof fetch;
+    await assert.rejects(copyOffsite(file, { dir, putUrl: put }, reject), /put: upload failed: HTTP 503; copied offsite dir/);
+    assert.equal(readFileSync(join(dir, "library-2026-01-09.db"), "utf8"), "db");
   });
 
   it("heartbeat pings only when healthy", async () => {

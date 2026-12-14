@@ -450,7 +450,7 @@ header #search:focus::placeholder{color:#888}
 
 /* Coverflow (ui.js coverflow): perspective covers, reflection, page glow from the middle cover's colour */
 .cflow{position:relative;margin:4px -4.2% 18px;padding:22px 0 18px;text-align:center;outline:0;background:radial-gradient(ellipse 70% 100% at 50% 0,rgba(var(--tint,214,52,63),.5),transparent 75%);transition:background .5s}
-.cf-stage{position:relative;height:clamp(200px,30vw,320px);perspective:1100px;overflow-x:clip;overflow-y:visible;margin-bottom:clamp(44px,8vw,88px)}
+.cf-stage{touch-action:pan-y pinch-zoom;position:relative;height:clamp(200px,30vw,320px);perspective:1100px;overflow-x:clip;overflow-y:visible;margin-bottom:clamp(44px,8vw,88px)}
 .cf-c{--w:calc(clamp(200px,30vw,320px)*.667);position:absolute;top:0;left:50%;height:100%;aspect-ratio:2/3;padding:0;border:0;border-radius:6px;background:#222 center/cover;cursor:pointer;
   transform:translateX(-50%) translateX(calc(var(--d)*var(--w)*.62)) translateZ(calc(var(--a)*-90px)) rotateY(calc(var(--d)*-26deg));z-index:calc(10 - var(--a));filter:brightness(calc(1 - var(--a)*.14));
   transition:transform .35s cubic-bezier(.2,.7,.2,1),filter .35s;-webkit-box-reflect:below 2px linear-gradient(transparent 72%,rgba(255,255,255,.22))}

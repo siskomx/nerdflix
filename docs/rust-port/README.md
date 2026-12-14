@@ -2,9 +2,11 @@
 
 ## Start here
 
-The standalone Rust implementation is in [server-rust](../../server-rust/README.md). Start with the [verification ledger](progress.md) for current results and pending work. The original work order below describes the target. Keep TypeScript runnable as the reference and rollback build. No production traffic or data is needed.
+**Sol should follow [SOL-HANDOFF.md](SOL-HANDOFF.md) first.** It identifies the active worktree, the shared-client changes outside the baseline commit, the remaining tasks and the checks to run before resuming. Use the older work order below for reference.
 
-### Prompt for Sol
+The standalone Rust implementation is in [server-rust](../../server-rust/README.md). Start with the [verification ledger](progress.md) for current results and pending work. The [coverage map](coverage.md), [desktop acceptance](desktop.md) and [release checklist](release.md) track the current gates. The original work order below describes the target. Keep TypeScript runnable as the reference and rollback build. No production traffic or data is needed.
+
+### Original prompt, superseded
 
 > Implement the entire Nerdflix server port in this checkout. Read the repository instructions and all five files in docs/rust-port/. Follow decisions.md for the eight analyzer choices and dependency order. Require Rust Anything 5.3.1 HTTP recording and replay plus the independent compatibility suite. Start at the first unfinished dependency-ready task. Create the progress records in F0, then implement and verify one small slice at a time. Continue through all remaining tasks without waiting for review between slices. Persist evidence before context resets. After an interruption reconcile the worktree and rerun the last gate before resuming. Work locally. Leave the current deployment default intact and deliver the opt-in Rust image, CI, release candidate and rollback instructions. Never publish, deploy, open a real tunnel, change router settings or use live accounts. Report any remaining gaps by ID. Do not claim completion on skipped or simulated integration results.
 

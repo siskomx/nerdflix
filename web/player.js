@@ -1,11 +1,11 @@
 // Persistent player: full overlay or mini bar, direct play / HLS (hls.js), subtitles, audio, quality, skip markers,
 // auto-next, progress saving and Cast (Remote Playback API).
 import { urlFor } from "./offline.js";
-import { api, fmtClock, epLabel, img } from "./api.js";
+import { api, fmtClock, epLabel, getProfile, getToken, img } from "./api.js";
 import { h, icon, toast } from "./ui.js";
 import { setTrackGain } from "./audiofx.js";
 import { createViz, vizOn, setViz, STYLES, vizStyle, setVizStyle } from "./viz.js";
-import { zapIndexes, channelByNumber, loadGuard } from "./zap.js";
+import { zapModes, zapIndexes, channelByNumber, loadGuard } from "./zap.js";
 
 const SAVE_EVERY_MS = 10_000;
 const QUALITIES = [["Auto", 0], ["1080p", 1080], ["720p", 720], ["480p", 480]];
@@ -27,7 +27,7 @@ function deviceCaps() {
 }
 
 export function createPlayer(root) {
-  const S = { item: null, queue: [], qi: 0, pb: null, base: 0, hls: null, maxHeight: 0, subIdx: -1, saveTimer: 0, lastSave: 0, markers: [], mode: "hidden", cast: null, hideTimer: 0, resumeAt: 0, next: null, speed: 1, channel: null, chapters: [], sleep: null };
+  const S = { item: null, queue: [], qi: 0, pb: null, base: 0, hls: null, maxHeight: 0, subIdx: -1, saveTimer: 0, lastSave: 0, markers: [], mode: "hidden", cast: null, hideTimer: 0, resumeAt: 0, next: null, speed: 1, channel: null, chapters: [], sleep: null, trick: null };
   const video = h("video", { playsInline: true, preload: "auto", crossOrigin: "anonymous" });
   const castVid = h("video", { hidden: true, crossOrigin: "anonymous" });
   let active = video;
@@ -45,7 +45,7 @@ export function createPlayer(root) {
   const startOverBtn = h("button", { class: "ib txt", title: "Play this programme from the start", onclick: () => startOver() }, "Start over");
   // Favourites are shared with the TV guide (server, per profile): "l<id>" live channel, "t<id>" library channel. "Favs only" makes CH+/CH- and the neighbour chips skip the rest.
   const favBtn = h("button", { class: "ib txt", title: "Favourite this channel (V)", onclick: () => favToggle() }, "★");
-  const zapBtn = h("button", { class: "ib txt", title: "Zap through favourites only (Z)", onclick: () => zapToggle() }, "Zap: all");
+  const zapBtn = h("button", { class: "ib txt", title: "Cycle all channels, favourites and groups (Z)", onclick: () => zapToggle() }, "Zap: all");
   const chBtns = h("span", { class: "chbtns", hidden: true },
     h("button", { class: "ib txt", title: "Previous channel (Page Down)", onclick: () => chStep(-1) }, "CH−"),
     h("button", { class: "ib txt", title: "Next channel (Page Up)", onclick: () => chStep(1) }, "CH+"),
@@ -160,6 +160,27 @@ export function createPlayer(root) {
   }
 
   // ---- loading a title ---------------------------------------------------------
+  let playlistWait;
+  async function waitForBurnedPlaylist(url) {
+    const controller = new AbortController();
+    playlistWait = controller;
+    const timer = setTimeout(() => controller.abort(), 65_000);
+    try {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const response = await fetch(url, { cache: "no-store", signal: controller.signal });
+        const pending = response.status === 503 && response.headers.get("Retry-After") === "1";
+        await response.arrayBuffer();
+        if (response.ok) return;
+        if (!pending) throw new Error("Playlist request failed (HTTP " + response.status + ")");
+        if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 1000));
+      }
+      throw new Error("Timed out waiting for the subtitle playlist");
+    } finally {
+      clearTimeout(timer);
+      if (playlistWait === controller) playlistWait = null;
+    }
+  }
+
   async function load(start, opts = {}) {
     const it = S.item;
     spinner.hidden = false; errBox.hidden = true;
@@ -186,12 +207,16 @@ export function createPlayer(root) {
         S.pb = { mode: "direct", url: S.blob, subtitles: [], audio: [], bitmapSubtitles: [], plan: { reasons: [] }, gain: null }; S.base = 0; S.audioIndex = undefined;
         attach(S.pb, start); return;
       }
-      const pb = await api(`/api/media/${it.id}/playback`, { method: "POST", body: { caps: deviceCaps(), start, maxHeight: S.maxHeight || undefined, audioIndex: opts.audioIndex ?? S.audioIndex, cast: !!opts.cast, castBase: opts.cast && location.protocol === "https:" ? location.origin : undefined, burnSub: S.burn, replace: old } });
+      const pb = await api(`/api/media/${it.id}/playback`, { method: "POST", body: { caps: deviceCaps(), start, maxHeight: S.maxHeight || undefined, audioIndex: opts.audioIndex ?? S.audioIndex, cast: !!S.cast, castBase: S.cast && location.protocol === "https:" ? location.origin : undefined, burnSub: S.burn, replace: old } });
       if (stale(pb)) return;
       S.pb = pb; setTrackGain(video, pb.gain ?? null); S.base = pb.mode === "hls" ? pb.start : 0; S.audioIndex = pb.audioIndex;
       if (S.subIdx === undefined) S.subIdx = pb.subtitleIndex ?? -1; // server suggestion from the language settings, until the viewer picks
+      if (!S.cast && pb.mode === "hls" && pb.plan?.reasons?.includes("burn-in subtitles")) {
+        await waitForBurnedPlaylist(pb.url);
+        if (!guard.current()) return;
+      }
       attach(pb, start);
-    } catch (e) { showError(e.message); }
+    } catch (e) { if (guard.current()) showError(e.message); }
   }
   const restartAt = (t, opts) => { const was = !active.paused; S.wasPlaying = was; return load(t, opts); };
 
@@ -233,6 +258,7 @@ export function createPlayer(root) {
   }
 
   function teardownMedia() {
+    playlistWait?.abort();
     S.hls?.destroy(); S.hls = null;
     for (const v of [video, castVid]) { v.removeAttribute("src"); v.load(); }
   }
@@ -276,6 +302,9 @@ export function createPlayer(root) {
   let tab = "main";
   function renderPanel() {
     const pb = S.pb;
+    const activeSubtitle = S.burn != null
+      ? pb?.bitmapSubtitles?.find((s) => s.index === S.burn)?.label ?? "On"
+      : pb?.subtitles.find((s) => s.index === S.subIdx)?.label ?? "Off";
     const row = (label, value, to) => h("button", { class: "mi", onclick: () => { tab = to; renderPanel(); } }, label, h("span", { class: "grow" }), h("small", null, value));
     const opt = (label, on, fn) => h("button", { class: "mi" + (on ? " on" : ""), onclick: () => { fn(); tab = "main"; renderPanel(); } }, on ? icon("check", 14) : h("span", { class: "sp" }), label);
     const back = h("button", { class: "mi back", onclick: () => { tab = "main"; renderPanel(); } }, "‹ Back");
@@ -289,7 +318,7 @@ export function createPlayer(root) {
     else if (tab === "viz") kids = [back, opt("Off", !vizOn(), () => setViz(false)), ...STYLES.map((n) => opt(n[0].toUpperCase() + n.slice(1), vizOn() && vizStyle() === n, () => { setViz(true); setVizStyle(n); viz.poke(); }))];
     else if (tab === "speed") kids = [back, ...SPEEDS.map((v) => opt(v === 1 ? "Normal" : v + "×", S.speed === v, () => { S.speed = v; active.playbackRate = v; }))];
     else kids = [row("Quality", S.maxHeight ? S.maxHeight + "p" : pb?.mode === "direct" ? "Original" : "Auto", "quality"),
-      row("Subtitles", S.subIdx < 0 ? "Off" : pb?.subtitles.find((s) => s.index === S.subIdx)?.label ?? "", "subs"),
+      row("Subtitles", activeSubtitle, "subs"),
       (pb?.audio.length ?? 0) > 1 ? row("Audio", pb.audio.find((a) => a.index === S.audioIndex)?.label ?? "", "audio") : null,
       S.chapters.length ? row("Chapters", S.chapters.find((c) => pos() >= c.start && pos() < c.end)?.title ?? "", "chapters") : null,
       S.item?.type === "track" ? row("Sleep timer", S.sleep ? (S.sleep.min < 0 ? "End of chapter" : S.sleep.min + " min") : "Off", "sleep") : null,
@@ -390,27 +419,73 @@ export function createPlayer(root) {
     v.addEventListener("ended", () => { if (v !== active) return; if (S.channel?.live) return load(0); if (S.channel) return tune(S.channel.id, S.channel.ids); saveProgress(true); if (upNext()) playNext(); else { setPlayIcon(false); showRecs(); } });
   }
   // seek-bar preview: hover/drag shows the sprite-sheet frame for that time (server builds the sheet on first ask; no sheet = time only)
-  const showTip = (e) => {
-    const r = seekBar.getBoundingClientRect(), f = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), t = f * total(), tp = S.trick;
+  let tipX = null;
+  const activeTrick = (trick) => trick === S.trick && trick.token === getToken() && trick.profile === getProfile();
+  const drawTip = () => {
+    if (tipX === null) return;
+    const r = seekBar.getBoundingClientRect(), f = Math.min(1, Math.max(0, (tipX - r.left) / r.width)), t = f * total();
+    const trick = S.trick, tp = trick?.objectUrl && activeTrick(trick) ? trick.sheet : null;
     tip.hidden = !total(); if (tip.hidden) return;
     tip.lastChild.textContent = fmtClock(t);
     const img = tip.firstChild; img.hidden = !tp;
     if (tp) {
       const i = Math.min(tp.count - 1, Math.floor(t / tp.interval));
-      Object.assign(img.style, { width: tp.w + "px", height: tp.h + "px", backgroundImage: `url(${tp.url})`, backgroundPosition: `-${(i % tp.cols) * tp.w}px -${Math.floor(i / tp.cols) * tp.h}px` });
+      Object.assign(img.style, { width: tp.w + "px", height: tp.h + "px", backgroundImage: `url(${trick.objectUrl})`, backgroundPosition: `-${(i % tp.cols) * tp.w}px -${Math.floor(i / tp.cols) * tp.h}px` });
     }
     const half = tip.offsetWidth / 2, bx = bar.getBoundingClientRect().left;
-    tip.style.left = Math.min(bar.clientWidth - half, Math.max(half, e.clientX - bx)) + "px";
+    tip.style.left = Math.min(bar.clientWidth - half, Math.max(half, tipX - bx)) + "px";
   };
-  seekBar.addEventListener("pointermove", showTip);
-  seekBar.addEventListener("pointerleave", () => { tip.hidden = true; });
-  const loadTrick = async (item, tries = 0) => {
+  const clearTrick = () => {
+    const trick = S.trick;
+    S.trick = null;
+    tipX = null;
+    tip.hidden = true;
+    tip.firstChild.style.backgroundImage = "";
+    if (!trick) return;
+    trick.abort.abort();
+    clearTimeout(trick.timer);
+    if (trick.objectUrl) URL.revokeObjectURL(trick.objectUrl);
+  };
+  const loadTrickImage = async (trick) => {
+    if (!activeTrick(trick) || !trick.sheet || trick.requested) return;
+    trick.requested = true;
     try {
-      const t = await api(`/api/media/${item.id}/trickplay`);
-      if (S.item?.id !== item.id) return;
-      if (t.status === "ready") S.trick = t; else if (t.status === "pending" && tries < 60) setTimeout(() => loadTrick(item, tries + 1), 5000);
+      const response = await fetch(trick.sheet.url, { signal: trick.abort.signal });
+      if (response.status === 401 && !trick.renewed) {
+        await response.body?.cancel();
+        if (!activeTrick(trick)) return;
+        trick.renewed = true;
+        trick.sheet = null;
+        void loadTrick(trick);
+        return;
+      }
+      if (!response.ok) return;
+      const image = await response.blob();
+      if (!activeTrick(trick)) return;
+      trick.objectUrl = URL.createObjectURL(image);
+      drawTip();
+    } catch { /* Keep the time visible if the preview is unavailable. */ }
+  };
+  const loadTrick = async (trick, tries = 0) => {
+    if (!activeTrick(trick)) return;
+    try {
+      const sheet = await api(`/api/media/${trick.id}/trickplay`, { signal: trick.abort.signal });
+      if (!activeTrick(trick)) return;
+      if (sheet.status === "ready") {
+        trick.sheet = sheet;
+        trick.requested = false;
+        if (tipX !== null) void loadTrickImage(trick);
+      } else if (sheet.status === "pending" && tries < 60) {
+        trick.timer = setTimeout(() => loadTrick(trick, tries + 1), 5000);
+      }
     } catch {}
   };
+  seekBar.addEventListener("pointermove", (e) => {
+    tipX = e.clientX;
+    drawTip();
+    if (!tip.hidden && S.trick) void loadTrickImage(S.trick);
+  });
+  seekBar.addEventListener("pointerleave", () => { tipX = null; tip.hidden = true; });
   seekBar.addEventListener("input", () => { cur.textContent = fmtClock((seekBar.value / 1000) * total()); });
   seekBar.addEventListener("change", () => seekTo((seekBar.value / 1000) * total()));
   video.addEventListener("volumechange", syncVol);
@@ -447,29 +522,50 @@ export function createPlayer(root) {
   // ---- cast ------------------------------------------------------------------------------------
   // Chrome only opens the device picker while the tap that asked for it is still "fresh" (~5 s), and the cast stream has to be requested first.
   // So the first tap prepares the stream; if the picker is refused, the stream stays ready and a second tap opens it at once.
+  function clearCast() {
+    S.cast?.listeners.abort();
+    S.cast = null;
+    active = video;
+  }
+
   async function startCast() {
-    if (!S.item) return;
-    const prompt = () => castVid.remote.prompt();
+    if (!S.item || S.cast?.pending) return;
+    if (!S.cast) {
+      const cast = S.cast = { start: pos(), wasPlaying: !active.paused, listeners: new AbortController() };
+      const signal = cast.listeners.signal;
+      castVid.remote.addEventListener("connect", () => { cast.connected = true; toast("Casting"); }, { signal });
+      castVid.remote.addEventListener("disconnect", () => { if (cast.connected) void endCast(); }, { signal });
+    }
+    const cast = S.cast;
+    cast.pending = true;
     try {
-      if (S.cast && castVid.src) { await prompt(); return; } // stream already prepared by the previous tap
-      const at = pos();
-      S.cast = true;
-      S.wasPlaying = !active.paused;
-      video.pause();
-      castVid.remote.addEventListener("connect", () => toast("Casting"), { once: true });
-      castVid.remote.addEventListener("disconnect", () => endCast(), { once: true });
-      await load(at, { cast: true });
-      await prompt();
+      if (!castVid.getAttribute("src")) {
+        S.wasPlaying = cast.wasPlaying;
+        video.pause();
+        await load(cast.start);
+        if (S.cast !== cast) return;
+        if (!castVid.getAttribute("src")) throw new Error("Could not prepare the cast stream.");
+      }
+      await castVid.remote.prompt();
     } catch (e) {
-      if (S.cast && castVid.src && e?.name === "NotAllowedError") { toast("Cast is ready: tap the cast button again"); return; }
-      S.cast = false; active = video;
+      if (S.cast !== cast || cast.connected) return;
+      if (castVid.getAttribute("src") && e?.name === "NotAllowedError") {
+        toast("Cast is ready: tap the cast button again");
+        return;
+      }
+      clearCast();
+      S.wasPlaying = cast.wasPlaying;
       toast(e?.name === "NotSupportedError" || e?.name === "InvalidStateError" ? "This browser cannot cast this video. Use Chrome on Android or desktop, on the same network as the TV." : "Cast failed: " + (e?.message || e));
-      await load(pos());
+      await load(cast.start);
+    } finally {
+      cast.pending = false;
     }
   }
+
   async function endCast() {
     const at = pos();
-    S.cast = false; castVid.pause(); active = video;
+    clearCast();
+    castVid.pause();
     S.wasPlaying = false;
     await load(at);
   }
@@ -477,9 +573,10 @@ export function createPlayer(root) {
   // ---- public ------------------------------------------------------------------------------------
   async function start(item, { queue = [], index = 0, fresh = false, from, channel = null } = {}) {
     if (S.item) saveProgress(true);
+    clearTrick();
     clearInterval(nextTimer); nextCard.hidden = true; hideRecs(); S.similar = [];
     if (channel && S.channel && channel !== S.channel) channel.prev = S.channel.id !== channel.id ? S.channel.id : S.channel.prev; // remembered for the Last button
-    S.channel = channel; chBtns.hidden = !channel; if (channel && !S.favs && !S.favsLoading) { S.favsLoading = true; api("/api/tv/favs").then((f) => { S.favs = new Set(f); syncFav(); }).catch(() => { S.favsLoading = false; }); } drawStrip(); showInfo(); syncFav(); startOverBtn.hidden = !!channel?.live; castBtn.hidden = !canCast || !!channel?.live; seekBar.disabled = !!channel?.live; S.item = item; S.queue = queue; S.qi = index; S.subIdx = undefined; S.burn = undefined; S.audioIndex = undefined; S.next = null; S.markers = []; S.cast = false; active = video;
+    S.channel = channel; chBtns.hidden = !channel; if (channel && !S.favs && !S.favsLoading) { S.favsLoading = true; api("/api/tv/favs").then((f) => { S.favs = new Set(f); syncFav(); }).catch(() => { S.favsLoading = false; }); } drawStrip(); showInfo(); syncFav(); startOverBtn.hidden = !!channel?.live; castBtn.hidden = !canCast || !!channel?.live; seekBar.disabled = !!channel?.live; S.item = item; S.queue = queue; S.qi = index; S.subIdx = undefined; S.burn = undefined; S.audioIndex = undefined; S.next = null; S.markers = []; clearCast();
     scrob = { startedAt: Date.now(), played: 0, last: null, sent: false };
     title.textContent = item.title;
     sub.textContent = channel ? channel.label : item.type === "episode" ? epLabel(item) : item.type === "track" ? [item.artist, item.album].filter(Boolean).join(" — ") : item.year ?? "";
@@ -491,9 +588,12 @@ export function createPlayer(root) {
       navigator.mediaSession.metadata = new MediaMetadata({ title: item.title, artist: item.artist || "", album: item.album || "", artwork: art ? [{ src: `/api/img/w780/${art.replace(/^\//, "")}` }] : [] });
     }
     S.wasPlaying = true;
-    setSleep(0); S.chapters = []; S.trick = null; S.lyrics = null; lyrIdx = -2; lyr.hidden = true;
+    setSleep(0); S.chapters = []; S.lyrics = null; lyrIdx = -2; lyr.hidden = true;
     if (item.type === "track") api(`/api/media/${item.id}/lyrics`).then((l) => { if (S.item?.id === item.id) S.lyrics = l; }).catch(() => {});
-    if (item.type !== "track" && !channel) loadTrick(item);
+    if (item.type !== "track" && !item.offline && !channel) {
+      S.trick = { id: item.id, token: getToken(), profile: getProfile(), abort: new AbortController() };
+      void loadTrick(S.trick);
+    }
     if (item.type === "track") api(`/api/media/${item.id}/chapters`).then((c) => { if (S.item?.id === item.id) S.chapters = c; }).catch(() => {});
     if (!channel?.live) api(`/api/media/${item.id}`).then((d) => { if (S.item?.id === item.id) S.markers = d.markers; S.similar = d.similar ?? []; }).catch(() => {});
     if (item.type === "episode" && !queue.length) api(`/api/media/${item.id}/next`).then((n) => { if (S.item?.id === item.id) S.next = n; }).catch(() => {});
@@ -560,9 +660,15 @@ export function createPlayer(root) {
   const chKey = (c, i) => (c.live ? "l" : "t") + c.ids[i];
   const zapList = () => {
     const c = S.channel;
-    return zapIndexes(c.ids, c.id, (i) => chKey(c, i), S.favs, S.zapFav);
+    return zapIndexes(c.ids, c.id, (i) => chKey(c, i), S.favs, currentMode(), c.list);
   };
-  const syncFav = () => { const c = S.channel; favBtn.classList.toggle("on", !!(c && S.favs?.has(chKey(c, c.ids.indexOf(c.id))))); zapBtn.textContent = S.zapFav ? "Zap: favs" : "Zap: all"; };
+  const modes = () => zapModes(S.channel?.live ? S.channel.list : null, S.favs);
+  const currentMode = () => modes().includes(S.zapMode) ? S.zapMode : "all";
+  const syncFav = () => {
+    const c = S.channel;
+    favBtn.classList.toggle("on", !!(c && S.favs?.has(chKey(c, c.ids.indexOf(c.id)))));
+    zapBtn.textContent = "Zap: " + currentMode().replace(/^group:/, "");
+  };
   function favToggle() {
     const c = S.channel; if (!c || !S.favs) return;
     const k = chKey(c, c.ids.indexOf(c.id)), on = !S.favs.has(k);
@@ -571,8 +677,11 @@ export function createPlayer(root) {
     syncFav(); toast(on ? "Added to favourites" : "Removed from favourites");
   }
   function zapToggle() {
-    if (!S.favs?.size) { toast("No favourites yet. Press ★ on a channel first"); return; }
-    S.zapFav = !S.zapFav; syncFav(); drawStrip(); toast(S.zapFav ? "CH+/CH- now skips to favourites" : "CH+/CH- go through all channels");
+    const options = modes();
+    if (options.length === 1) { toast("No groups or favourites yet. Press ★ on a channel first"); return; }
+    S.zapMode = options[(options.indexOf(currentMode()) + 1) % options.length];
+    syncFav(); drawStrip(); toast(zapBtn.textContent);
+
   }
   // Channel list over the video while watching (Guide button / G): arrows move, Enter tunes, Esc closes.
   function toggleGuide(open = gde.hidden) {
@@ -597,7 +706,7 @@ export function createPlayer(root) {
   let nbuf = "", ntimer = 0;
   const numDone = () => {
     clearTimeout(ntimer); const b = nbuf; nbuf = ""; chNum.hidden = true;
-    const c = S.channel, i = channelByNumber(c?.list, b);
+    const c = S.channel, i = channelByNumber(c?.list, b, c?.prev);
     if (i >= 0 && c.ids[i] !== c.id) chGo(i); else if (b) { chNum.textContent = "No channel " + b; chNum.hidden = false; ntimer = setTimeout(() => { chNum.hidden = true; }, 1200); }
   };
   const numKey = (d) => { nbuf = (nbuf + d).slice(-4); chNum.textContent = nbuf; chNum.hidden = false; clearTimeout(ntimer); ntimer = setTimeout(numDone, 1500); };
@@ -605,12 +714,15 @@ export function createPlayer(root) {
 
   function close() {
     saveProgress(true);
+    clearTrick();
     clearInterval(nextTimer);
     const sid = S.pb?.sid;
     if (sid) api(`/api/hls/${sid}`, { method: "DELETE", keepalive: true }).catch(() => {});
+    S.loadSeq = (S.loadSeq || 0) + 1;
+    clearCast();
     teardownMedia();
     if (document.fullscreenElement) document.exitFullscreen();
-    S.item = null; S.pb = null; S.cast = false; active = video;
+    S.item = null; S.pb = null;
     setMode("hidden");
   }
 
