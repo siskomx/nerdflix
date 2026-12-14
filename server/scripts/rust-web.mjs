@@ -334,17 +334,23 @@ async function checkOfflineUpgrade(browser, base, admin) {
     assert.ok(created.ok());
     const { id: other } = await created.json();
     staleNext = true;
+    const aborted = page.waitForEvent("requestfailed", request =>
+      new URL(request.url()).pathname === "/api/download/1");
     await page.route("**/api/download/1?*", async (route) => {
+      // Hold the real rejection until the profile switch cancels the browser's fetch.
+      const rejected = await route.fetch();
+      assert.equal(rejected.status(), 401);
       await page.evaluate(async (id) => (await import("/api.js")).setProfile(id), String(other));
-      await route.continue();
+      await route.fulfill({ response: rejected });
     }, { times: 1 });
     const interrupted = await page.evaluate(async () => {
       const { download } = await import("/offline.js");
-      return download({ id: 1 }).then(() => null, (error) => error.message);
+      return download({ type: "movie", id: 1 }).then(() => null, (error) => error.message);
     });
     assert.match(interrupted, /sign-in or profile changed/);
     assert.equal(prepared, 3, "renewal must stay with the profile that requested the link");
-    assert.deepEqual(transfers, [401, 200, 401]);
+    await aborted;
+    assert.deepEqual(transfers, [401, 200]);
     await page.evaluate(async () => (await import("/api.js")).setProfile(null));
     assert.deepEqual(await page.evaluate(async () => {
       const shells = (await caches.keys()).filter((name) => name.startsWith("hmp-shell-"));
@@ -358,13 +364,13 @@ async function checkOfflineUpgrade(browser, base, admin) {
     await reload;
     await page.getByRole("button", { name: "Reload app (clear cache)", exact: true }).waitFor();
     const retained = await page.evaluate(async (other) => {
-      const offline = await caches.open("hmp-offline");
-      const prior = await offline.match("/offline/1/999");
-      const current = await offline.match("/offline/1/1");
+      const prior = await (await caches.open("hmp-offline")).match("/offline/1/999");
+      const offline = await caches.open("hmp-offline-v2");
+      const current = await offline.match("/offline/v2/1/movie/1");
       return {
         prior: await prior?.text(),
         size: (await current?.arrayBuffer())?.byteLength,
-        other: Boolean(await offline.match(`/offline/${other}/1`)),
+        other: Boolean(await offline.match(`/offline/v2/${other}/movie/1`)),
       };
     }, other);
     assert.deepEqual(retained, { prior: "previous download", size, other: false });
@@ -674,7 +680,7 @@ export async function pdfReaderCheck(base, admin, bookId, signed, pdfBytes) {
 
 export async function checkLiveDvdSubtitlePage(page, base, channelName) {
   await page.goto(base + "/#/tv");
-  await page.getByRole("button", { name: channelName, exact: true }).click();
+  await page.locator(".tvgrid").getByRole("button", { name: channelName, exact: true }).click();
   const player = page.locator("#player");
   await page.waitForFunction(() => [...document.querySelectorAll("#player video")].some(video => !video.paused && video.readyState >= 2));
   await player.getByTitle("Settings", { exact: true }).click();
