@@ -1,6 +1,6 @@
 use std::{env, path::PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use nerdflix_server::{HostCapabilities, ServerConfig};
 
 #[tokio::main]

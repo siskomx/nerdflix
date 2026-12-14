@@ -99,6 +99,11 @@ pub fn routes(api: &mut Api) {
     api.route("/live/radio/check", Method::POST, Adults, post(check_radio));
 }
 
+const CHANNEL_USES_VPN: &str = "(s.use_vpn <> 0 OR c.use_vpn <> 0)";
+const STREAM_FIELDS: &str = "c.id,c.ref,c.stream_url,c.grp,c.source_id,c.hidden,c.name,
+    c.use_vpn AS channel_vpn,s.use_vpn AS source_vpn,s.type,s.url,s.username,s.password,
+    s.max_conn,s.public_streams";
+
 pub struct Stream {
     pub url: Url,
     pub trusted: Option<String>,
@@ -184,21 +189,27 @@ pub async fn resolve(state: Shared, id: i64) -> ApiResult<Stream> {
 }
 
 async fn resolve_channel(state: Shared, id: i64, include_hidden: bool) -> ApiResult<Stream> {
-    let row=with_db(state.clone(),move|db,_|{
-        rows(db,"SELECT c.ref,c.stream_url,c.grp,c.source_id,s.type,s.url,s.username,s.password,s.max_conn,
-            s.use_vpn,s.public_streams FROM live_channels c JOIN live_sources s ON s.id=c.source_id
-            WHERE c.id=?1 AND s.enabled=1 AND (?2 OR c.hidden=0)",params![id, include_hidden])?
-            .pop().ok_or_else(ApiError::missing)
+    let row = with_db(state.clone(), move |db, _| {
+        rows(
+            db,
+            &format!("SELECT {STREAM_FIELDS}, {CHANNEL_USES_VPN} AS via_vpn
+                FROM live_channels c JOIN live_sources s ON s.id=c.source_id
+                WHERE c.id=?1 AND s.enabled=1 AND (?2 OR c.hidden=0)"),
+            params![id, include_hidden],
+        )?
+        .pop()
+        .ok_or_else(ApiError::missing)
     }).await?;
     let mut stream = stream_url(&row)?;
-    if row["use_vpn"] == 1 {
+    if row["via_vpn"] == 1 {
         stream.proxy = Some(state.vpn.proxy().ok_or_else(|| ApiError::upstream("The VPN for this channel is unavailable"))?);
         stream.trusted = None;
     }
-    network::client_for(
+    network::client_via(
         &stream.url,
         stream.trusted.as_deref(),
         Duration::from_secs(5),
+        stream.proxy,
     )
     .await
     .map_err(|_| ApiError::forbidden("stream address is not allowed"))?;
@@ -335,11 +346,12 @@ async fn transport_stream(
 async fn icy_title(stream: Stream) -> Option<String> {
     let mut headers = HeaderMap::new();
     headers.insert("icy-metadata", HeaderValue::from_static("1"));
-    let mut response = network::get(
+    let mut response = network::get_via(
         stream.url,
         headers,
         stream.trusted.as_deref(),
         Duration::from_secs(6),
+        stream.proxy,
     )
     .await
     .ok()?;
@@ -401,55 +413,16 @@ async fn now_playing(State(state): State<Shared>, Path(id): Path<i64>) -> ApiRes
 
 async fn check_radio(State(state): State<Shared>, Extension(p): Extension<Principal>) -> ApiResult {
     library_only(p)?;
+    let _permit = HEALTH_SCAN.try_acquire().map_err(|_| ApiError::rate("A Live TV check is already running"))?;
     let radios = with_db(state.clone(), |db, _| {
-        Ok(rows(
-            db,
-            "SELECT c.id,c.name FROM live_channels c JOIN live_sources s ON s.id=c.source_id
-        WHERE c.hidden=0 AND s.enabled=1 AND c.grp LIKE 'Radio%' ORDER BY c.id",
-            [],
-        )?)
-    })
-    .await?;
-    let mut hide = Vec::new();
-    for radio in &radios {
-        let id = radio["id"].as_i64().unwrap();
-        let valid = tokio::time::timeout(Duration::from_secs(8), async {
-            let stream = resolve(state.clone(), id).await.ok()?;
-            let mut response = network::get(
-                stream.url,
-                HeaderMap::new(),
-                stream.trusted.as_deref(),
-                Duration::from_secs(6),
-            )
-            .await
-            .ok()?;
-            (response.status().is_success() && response.chunk().await.ok()?.is_some()).then_some(())
-        })
-        .await
-        .ok()
-        .flatten()
-        .is_some();
-        if !valid {
-            hide.push((id, radio["name"].clone()));
-        }
-    }
-    let checked = radios.len();
-    with_db(state, move |db, _| {
-        let tx = db.transaction()?;
-        let mut names = Vec::new();
-        for (id, name) in hide {
-            if tx.execute(
-                "UPDATE live_channels SET hidden=1 WHERE id=? AND hidden=0",
-                [id],
-            )? > 0
-            {
-                names.push(name);
-            }
-        }
-        tx.commit()?;
-        Ok(Json(json!({"checked":checked,"hidden":names})))
-    })
-    .await
+        let mut query = db.prepare(
+            "SELECT c.id FROM live_channels c JOIN live_sources s ON s.id=c.source_id
+             WHERE c.hidden IN (0, 2) AND s.enabled=1 AND c.grp LIKE 'Radio%' ORDER BY c.id",
+        )?;
+        Ok(query.query_map([], |row| row.get(0))?.collect::<Result<Vec<i64>, _>>()?)
+    }).await?;
+    let (checked, hidden) = scan_health(state, radios, 1).await?;
+    Ok(Json(json!({"checked":checked,"hidden":hidden})))
 }
 
 fn discover_reply(packet: &[u8], address: std::net::SocketAddr) -> Option<Url> {
@@ -526,7 +499,7 @@ async fn discover(Extension(p): Extension<Principal>) -> ApiResult {
     for url in replies {
         let base = url.as_str().trim_end_matches('/');
         if let Ok(api) = feed_url(base, "discover.json")
-            && let Ok(info) = read_json(api, url.host_str(), 3, 1 << 20).await
+            && let Ok(info) = read_json(api, url.host_str(), 3, 1 << 20, None).await
         {
             if info["DeviceID"].is_null()
                 && info["ModelNumber"].is_null()
@@ -717,7 +690,7 @@ async fn remove_source(
 fn channel_json(row: &Value) -> Value {
     json!({"id":row["id"],"sourceId":row["source_id"],"number":row["number"],"name":row["name"],
         "logo":row["logo"],"group":row["grp"],"hidden":row["hidden"]!=0,
-        "country":row["country"],"lang":row["lang"],"available":row["health_ok"]!=0})
+        "country":row["country"],"lang":row["lang"],"available":row["hidden"]!=2 && row["health_ok"]!=0})
 }
 
 async fn channels(State(state): State<Shared>, Extension(p): Extension<Principal>) -> ApiResult {
@@ -739,9 +712,13 @@ async fn update_channel(
         let current=rows(db,select,[id])?.pop().ok_or_else(ApiError::missing)?;
         let country = if body.get("country").is_some() { trimmed(&body["country"],16).map(|s| nerdflix_library_core::media_decisions::country_key(&s)) } else { current["country"].as_str().map(String::from) };
         let lang = if body.get("lang").is_some() { trimmed(&body["lang"],40).map(|s| nerdflix_library_core::media_decisions::language_key(&s)) } else { current["lang"].as_str().map(String::from) };
-        db.execute("UPDATE live_channels SET name=?,number=?,hidden=?,country=?,lang=? WHERE id=?",
+        let hidden = body["hidden"].as_bool().map(i64::from).or(current["hidden"].as_i64());
+        let show = body["hidden"] == false;
+        db.execute("UPDATE live_channels SET name=?,number=?,hidden=?,country=?,lang=?,
+            health_ok=CASE WHEN ?6 THEN NULL ELSE health_ok END,
+            health_at=CASE WHEN ?6 THEN NULL ELSE health_at END WHERE id=?7",
             params![trimmed(&body["name"],120).as_deref().or(current["name"].as_str()),positive(&body["number"]).or(current["number"].as_i64()),
-                body["hidden"].as_bool().unwrap_or(current["hidden"]!=0),country,lang,id])?;
+                hidden,country,lang,show,id])?;
         Ok(Json(channel_json(&rows(db,select,[id])?.pop().ok_or_else(ApiError::missing)?)))
     }).await
 }
@@ -760,54 +737,129 @@ async fn note_view(state: &Shared, profile: i64, channel: i64) {
 
 static HEALTH_SCAN: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
+#[derive(Clone, Copy)]
+enum ChannelHealth {
+    Direct,
+    Vpn,
+    Dead,
+}
+
+async fn probe_stream(stream: &Stream, proxy: Option<&str>) -> bool {
+    let mut headers = HeaderMap::new();
+    headers.insert("range", HeaderValue::from_static("bytes=0-4095"));
+    let trusted = stream.trusted.as_deref().filter(|_| proxy.is_none());
+    tokio::time::timeout(Duration::from_secs(6), async {
+        let Ok(mut response) = network::get_via(
+            stream.url.clone(), headers, trusted, Duration::from_secs(5), proxy,
+        ).await else {
+            return false;
+        };
+        response.status().is_success()
+            && response.chunk().await.is_ok_and(|chunk| chunk.is_some_and(|bytes| !bytes.is_empty()))
+    }).await.unwrap_or(false)
+}
+
+async fn channel_health(state: &Shared, row: &Value) -> Option<ChannelHealth> {
+    let via_vpn = row["via_vpn"] == 1;
+    let proxy = state.vpn.proxy();
+    if via_vpn && proxy.is_none() {
+        return None;
+    }
+    let Ok(stream) = stream_url(row) else {
+        return Some(ChannelHealth::Dead);
+    };
+    if !via_vpn && probe_stream(&stream, None).await {
+        return Some(ChannelHealth::Direct);
+    }
+    if (via_vpn || stream.plain) && let Some(proxy) = state.vpn.proxy() {
+        if probe_stream(&stream, Some(proxy)).await {
+            return Some(ChannelHealth::Vpn);
+        }
+    }
+    if via_vpn && state.vpn.proxy().is_none() {
+        return None;
+    }
+    Some(ChannelHealth::Dead)
+}
+
+async fn scan_health(state: Shared, ids: Vec<i64>, batch_size: usize) -> ApiResult<(usize, Vec<Value>)> {
+    let mut checked = 0;
+    let mut hidden = Vec::new();
+    for batch in ids.chunks(batch_size) {
+        let batch = batch.to_vec();
+        let channels = with_db(state.clone(), move |db, _| {
+            let placeholders = vec!["?"; batch.len()].join(",");
+            Ok(rows(db, &format!(
+                "SELECT {STREAM_FIELDS}, {CHANNEL_USES_VPN} AS via_vpn
+                 FROM live_channels c JOIN live_sources s ON s.id=c.source_id
+                 WHERE c.id IN ({placeholders}) AND s.enabled=1 AND c.hidden IN (0, 2)"
+            ), params_from_iter(batch))?)
+        }).await?;
+        let mut probes = tokio::task::JoinSet::new();
+        for row in channels {
+            let state = state.clone();
+            probes.spawn(async move {
+                let health = channel_health(&state, &row).await?;
+                Some((row, health))
+            });
+        }
+        let mut results = Vec::new();
+        while let Some(entry) = probes.join_next().await {
+            if let Ok(Some(result)) = entry {
+                results.push(result);
+            }
+        }
+        checked += results.len();
+        hidden.extend(with_db(state.clone(), move |db, _| {
+            let tx = db.transaction()?;
+            let mut names = Vec::new();
+            for (row, health) in results {
+                let dead = matches!(health, ChannelHealth::Dead);
+                // Preserve VPN-only routing across failures and source-wide VPN changes.
+                let discovered_vpn = matches!(health, ChannelHealth::Vpn) && row["via_vpn"] == 0;
+                let changed = tx.execute(
+                    "UPDATE live_channels SET hidden=?1, health_ok=?2, health_at=?3,
+                         use_vpn=CASE WHEN ?4 THEN 1 ELSE use_vpn END
+                     WHERE id=?5 AND source_id=?6 AND ref=?7 AND stream_url IS ?8
+                       AND hidden=?9 AND use_vpn=?10 AND EXISTS(
+                         SELECT 1 FROM live_sources s WHERE s.id=?6 AND s.enabled=1 AND s.use_vpn=?11
+                           AND s.url=?12 AND s.username IS ?13 AND s.password IS ?14
+                       )",
+                    params![
+                        if dead { 2 } else { 0 }, !dead, now_ms(), discovered_vpn,
+                        row["id"].as_i64(), row["source_id"].as_i64(), row["ref"].as_str(),
+                        row["stream_url"].as_str(), row["hidden"].as_i64(), row["channel_vpn"].as_i64(),
+                        row["source_vpn"].as_i64(), row["url"].as_str(),
+                        row["username"].as_str(), row["password"].as_str(),
+                    ],
+                )?;
+                if changed != 0 && dead && row["hidden"] == 0 {
+                    names.push(row["name"].clone());
+                }
+            }
+            tx.commit()?;
+            Ok(names)
+        }).await?);
+    }
+    Ok((checked, hidden))
+}
+
 async fn check_channels(State(state): State<Shared>, Extension(p): Extension<Principal>) -> ApiResult {
     crate::account::admin_only(p)?;
     let permit = HEALTH_SCAN.try_acquire().map_err(|_| ApiError::rate("A Live TV check is already running"))?;
-    let channels = with_db(state.clone(), |db, _| {
-        let rows = rows(db,"SELECT c.id, c.ref, c.stream_url, c.grp, c.source_id, s.type, s.url,
-            s.username, s.password, s.max_conn,s.use_vpn,s.public_streams FROM live_channels c
-            JOIN live_sources s ON s.id=c.source_id WHERE s.enabled=1 AND s.type='m3u' AND c.hidden=0
-            ORDER BY coalesce(c.health_at, 0),c.id LIMIT 2000",[])?;
-        Ok(rows)
+    let has_vpn = state.vpn.proxy().is_some();
+    let ids = with_db(state.clone(), move |db, _| {
+        let mut query = db.prepare(&format!(
+            "SELECT c.id FROM live_channels c JOIN live_sources s ON s.id=c.source_id
+             WHERE s.enabled=1 AND s.type='m3u' AND c.hidden IN (0, 2)
+               AND (?1 OR NOT {CHANNEL_USES_VPN})
+             ORDER BY coalesce(c.health_at, 0),c.id LIMIT 2000"
+        ))?;
+        Ok(query.query_map([has_vpn], |row| row.get(0))?.collect::<Result<Vec<i64>, _>>()?)
     }).await?;
     tokio::spawn(async move {
         let _permit = permit;
-        for batch in channels.chunks(8) {
-            let mut probes = tokio::task::JoinSet::new();
-            for row in batch.iter().cloned() {
-                let state = state.clone();
-                probes.spawn(async move {
-                    let id = row["id"].as_i64()?;
-                    let stream = stream_url(&row).ok()?;
-                    let vpn = row["use_vpn"] == 1;
-                    let proxy = if vpn { Some(state.vpn.proxy()?) } else { None };
-                    let mut headers = axum::http::HeaderMap::new();
-                    headers.insert("range", axum::http::HeaderValue::from_static("bytes=0-4095"));
-                    let healthy = tokio::time::timeout(Duration::from_secs(6), async {
-                        let response = network::get_via(stream.url, headers, stream.trusted.as_deref(), Duration::from_secs(5), proxy).await;
-                        match response {
-                            Ok(mut response) if response.status().is_success() =>
-                                response.chunk().await.is_ok_and(|chunk| chunk.is_some_and(|b| !b.is_empty())),
-                            _ => false,
-                        }
-                    }).await.unwrap_or(false);
-                    Some((id, row["ref"].as_str()?.to_string(), healthy))
-                });
-            }
-            let mut results = Vec::new();
-            while let Some(entry) = probes.join_next().await {
-                if let Ok(Some(result)) = entry { results.push(result); }
-            }
-            if with_db(state.clone(), move |db, _| {
-                let tx = db.transaction()?;
-                for (id, reference, healthy) in results {
-                    tx.execute("UPDATE live_channels SET health_ok=?1,health_at=?2 WHERE id=?3 AND ref=?4",
-                        params![healthy,now_ms(),id,reference])?;
-                }
-                tx.commit()?;
-                Ok(())
-            }).await.is_err() { break; }
-        }
+        let _ = scan_health(state, ids, 8).await;
     });
     Ok(Json(json!({"started":true})))
 }
@@ -820,12 +872,14 @@ async fn guide(
     let start = tv::at(&query);
     let stop = start + tv::hours(&query) * 3_600_000.0;
     with_db(state,move|db,_|{
-        let mut where_sql="FROM live_channels c JOIN live_sources s ON s.id=c.source_id WHERE s.enabled=1 AND c.hidden=0".to_owned();
+        let mut where_sql="FROM live_channels c JOIN live_sources s ON s.id=c.source_id WHERE s.enabled=1".to_owned();
         let mut args=Vec::<SqlValue>::new();
         let filter=|key:&str| query.get(key).filter(|value|!value.is_empty());
         let radio=filter("radio").map(String::as_str);
         if filter("unavailable").map(String::as_str) != Some("1") {
-            where_sql.push_str(" AND coalesce(c.health_ok,1)<>0");
+            where_sql.push_str(" AND c.hidden=0 AND coalesce(c.health_ok,1)<>0");
+        } else {
+            where_sql.push_str(" AND c.hidden IN (0, 2)");
         }
         if let Some(country) = filter("country") {
             where_sql.push_str(" AND c.country=?");
@@ -878,8 +932,9 @@ async fn guide(
             "EXISTS(SELECT 1 FROM live_epg e WHERE e.source_id=c.source_id AND e.epg_id=c.epg_id) DESC,"
         } else { "" };
         let mut channels=rows(db,&format!("SELECT c.id,c.number,CASE WHEN s.type='hdhomerun' THEN c.ref ELSE cast(c.number AS TEXT) END label,
-            c.name,c.logo,c.grp \"group\",c.country,c.lang,coalesce(c.health_ok,1) available,
-            CASE WHEN s.type='m3u' AND s.public_streams=1 AND s.use_vpn=0 THEN c.stream_url END candidate
+            c.name,c.logo,c.grp \"group\",c.country,c.lang,(c.hidden=0 AND coalesce(c.health_ok,1)<>0) available,
+            CASE WHEN s.type='m3u' AND s.public_streams=1 AND NOT {CHANNEL_USES_VPN}
+                AND c.hidden=0 AND coalesce(c.health_ok,1)<>0 THEN c.stream_url END candidate
             {where_sql} ORDER BY {order}c.number,c.id LIMIT ? OFFSET ?"),params_from_iter(args))?;
         let ids:Vec<_>=channels.iter().filter_map(|channel|channel["id"].as_i64()).collect();
         let mut by_id=HashMap::<i64,Vec<Value>>::new();
@@ -1142,12 +1197,13 @@ async fn provider(
     seconds: u64,
     limit: usize,
     follow: bool,
+    proxy: Option<&str>,
 ) -> Result<Vec<u8>, String> {
     let timeout = Duration::from_secs(seconds);
     let response = if follow {
-        network::get(url, HeaderMap::new(), trusted, timeout).await?
+        network::get_via(url, HeaderMap::new(), trusted, timeout, proxy).await?
     } else {
-        network::client_for(&url, trusted, timeout)
+        network::client_via(&url, trusted, timeout, proxy)
             .await?
             .get(url)
             .send()
@@ -1165,8 +1221,9 @@ async fn read_json(
     trusted: Option<&str>,
     seconds: u64,
     limit: usize,
+    proxy: Option<&str>,
 ) -> Result<Value, String> {
-    let bytes = provider(url, trusted, seconds, limit, false).await?;
+    let bytes = provider(url, trusted, seconds, limit, false, proxy).await?;
     serde_json::from_slice(&bytes).map_err(|_| "invalid provider response".into())
 }
 
@@ -1249,6 +1306,7 @@ fn hdhr_lineup(value: &Value) -> Vec<Imported> {
 
 async fn lineup(
     src: &Value,
+    proxy: Option<&str>,
 ) -> Result<(Vec<Imported>, Option<i64>, Option<String>, Option<String>), String> {
     let base = src["url"].as_str().unwrap_or("");
     let kind = src["type"].as_str().unwrap_or("");
@@ -1260,14 +1318,14 @@ async fn lineup(
     match kind {
         "hdhomerun" => {
             let channels = hdhr_lineup(
-                &read_json(feed_url(base, "lineup.json")?, trusted, 8, 20_000_000).await?,
+                &read_json(feed_url(base, "lineup.json")?, trusted, 8, 20_000_000, proxy).await?,
             );
             if channels.is_empty() {
                 return Err(
                     "the device reports no channels (scan for channels in its setup page)".into(),
                 );
             }
-            let info = read_json(feed_url(base, "discover.json")?, trusted, 8, 2_000_000)
+            let info = read_json(feed_url(base, "discover.json")?, trusted, 8, 2_000_000, proxy)
                 .await
                 .ok();
             let tuners = info
@@ -1278,7 +1336,7 @@ async fn lineup(
         }
         "xtream" => {
             let url = xtream(base, "player_api.php", src, None)?;
-            let info = read_json(url, trusted, 8, 2_000_000).await?;
+            let info = read_json(url, trusted, 8, 2_000_000, proxy).await?;
             let account = &info["user_info"];
             if !account.is_object() {
                 return Err("not an Xtream server".into());
@@ -1298,13 +1356,15 @@ async fn lineup(
                     xtream(base, "player_api.php", src, Some("get_live_categories"))?,
                     trusted,
                     15,
-                    20_000_000
+                    20_000_000,
+                    proxy,
                 ),
                 read_json(
                     xtream(base, "player_api.php", src, Some("get_live_streams"))?,
                     trusted,
                     30,
-                    80_000_000
+                    80_000_000,
+                    proxy,
                 ),
             )?;
             let channels = xtream_channels(&streams, &categories);
@@ -1323,7 +1383,7 @@ async fn lineup(
                 body.to_owned()
             } else {
                 String::from_utf8_lossy(
-                    &provider(network::http_url(base)?, trusted, 30, 60_000_000, true).await?,
+                    &provider(network::http_url(base)?, trusted, 30, 60_000_000, true, proxy).await?,
                 )
                 .into_owned()
             };
@@ -1335,7 +1395,7 @@ async fn lineup(
             }
             let listed = if let Some(raw) = epg {
                 if let Ok(url) = network::http_url(&raw) {
-                    network::client_for(&url, trusted, Duration::from_secs(5))
+                    network::client_via(&url, trusted, Duration::from_secs(5), proxy)
                         .await
                         .is_ok()
                         .then_some(raw)
@@ -1350,7 +1410,7 @@ async fn lineup(
     }
 }
 
-async fn hdhr_guide(token: &str) -> Result<Vec<Programme>, String> {
+async fn hdhr_guide(token: &str, proxy: Option<&str>) -> Result<Vec<Programme>, String> {
     let env = std::env::var("HDHR_GUIDE_URL").ok();
     let base = network::http_url(
         env.as_deref()
@@ -1368,7 +1428,7 @@ async fn hdhr_guide(token: &str) -> Result<Vec<Programme>, String> {
             url.query_pairs_mut()
                 .append_pair("Start", &(from / 1000).to_string());
         }
-        let page = read_json(url, trusted, 20, 40_000_000).await?;
+        let page = read_json(url, trusted, 20, 40_000_000, proxy).await?;
         let mut ends = Vec::new();
         for row in page.as_array().into_iter().flatten() {
             let Some(channel) = string(&row["GuideNumber"], 12) else {
@@ -1435,7 +1495,12 @@ async fn refresh(
 
 pub async fn refresh_source(state: Shared, id: i64) -> ApiResult {
     let src = with_db(state.clone(), move |db, _| source_row(db, id)).await?;
-    let (lineup, max, epg, hdhr) = lineup(&src)
+    let proxy = if src["use_vpn"] == 1 {
+        Some(state.vpn.proxy().ok_or_else(|| ApiError::upstream("The VPN for this source is unavailable"))?)
+    } else {
+        None
+    };
+    let (lineup, max, epg, hdhr) = lineup(&src, proxy)
         .await
         .map_err(|error| ApiError::upstream(format!("could not read the provider: {error}")))?;
     let channels = with_db(state.clone(), move |db, _| {
@@ -1452,7 +1517,7 @@ pub async fn refresh_source(state: Shared, id: i64) -> ApiResult {
         } else {
             source.as_ref().and_then(Url::host_str)
         };
-        match provider(url.clone(), trusted, 60, 150_000_000, false).await {
+        match provider(url.clone(), trusted, 60, 150_000_000, false, proxy).await {
             Ok(bytes) => Some(
                 tokio::task::spawn_blocking(move || xmltv(bytes))
                     .await
@@ -1462,7 +1527,7 @@ pub async fn refresh_source(state: Shared, id: i64) -> ApiResult {
         }
     } else if src["type"] == "hdhomerun" {
         Some(if let Some(token) = hdhr {
-            hdhr_guide(&token).await
+            hdhr_guide(&token, proxy).await
         } else {
             Err("the device did not give a guide key".into())
         })

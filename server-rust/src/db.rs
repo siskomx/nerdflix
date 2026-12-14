@@ -113,9 +113,17 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     add_columns(
         &tx,
         "live_channels",
-        &[("epg_id", "TEXT"), ("stream_url", "TEXT"), ("country", "TEXT"), ("lang", "TEXT"),
-            ("health_ok", "INTEGER"), ("health_at", "INTEGER")],
+        &[
+            ("epg_id", "TEXT"),
+            ("stream_url", "TEXT"),
+            ("country", "TEXT"),
+            ("lang", "TEXT"),
+            ("health_ok", "INTEGER"),
+            ("health_at", "INTEGER"),
+            ("use_vpn", "INTEGER NOT NULL DEFAULT 0"),
+        ],
     )?;
+    migrate_live_vpn(&tx)?;
     add_columns(
         &tx,
         "podcast_progress",
@@ -165,6 +173,24 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     }
     tx.commit()?;
     Ok(db)
+}
+
+fn migrate_live_vpn(db: &Connection) -> rusqlite::Result<()> {
+    const KEY: &str = "live_vpn_migrated";
+    if setting(db, KEY)?.is_some() {
+        return Ok(());
+    }
+    for table in ["live_sources", "live_channels"] {
+        if columns(db, table)?.iter().any(|column| column == "vpn") {
+            // Earlier Rust builds defaulted use_vpn to zero without recording its origin.
+            // Until an admin confirms a new source preference, keep any legacy VPN requirement.
+            db.execute(
+                &format!("UPDATE {table} SET use_vpn = 1 WHERE vpn <> 0 AND use_vpn = 0"),
+                [],
+            )?;
+        }
+    }
+    set_setting(db, KEY, "1")
 }
 
 fn migrate_categories(db: &mut Connection) -> rusqlite::Result<()> {

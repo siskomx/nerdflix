@@ -142,6 +142,7 @@ CREATE TABLE IF NOT EXISTS live_channels (
     lang TEXT,
     health_ok INTEGER,
     health_at INTEGER,
+    use_vpn INTEGER NOT NULL DEFAULT 0,
     UNIQUE (source_id, ref)
 );
 CREATE TABLE IF NOT EXISTS live_recent (

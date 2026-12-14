@@ -43,9 +43,9 @@ impl TvOpen {
 pub fn routes(api: &mut Api) {
     use Access::{Adults, Profile};
     api.route("/profile/langs", Method::GET, Profile, get(langs));
-    api.route("/profile/langs", Method::PUT, Profile, put(save_langs));
+    api.route("/profile/langs", Method::PUT, Adults, put(save_langs));
     api.route("/profile/look", Method::GET, Profile, get(look));
-    api.route("/profile/look", Method::PUT, Profile, put(save_look));
+    api.route("/profile/look", Method::PUT, Adults, put(save_look));
     api.route("/profile/bookmarks", Method::GET, Adults, get(bookmarks));
     api.route(
         "/profile/bookmarks",

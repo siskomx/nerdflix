@@ -77,7 +77,7 @@ pub async fn client_for(
     client_via(url, trusted_host, timeout, None).await
 }
 
-async fn client_via(
+pub(crate) async fn client_via(
     url: &Url,
     trusted_host: Option<&str>,
     timeout: Duration,
