@@ -53,7 +53,8 @@ async function start() {
       "--publish",
       "127.0.0.1::8080",
       ...(mountTest
-        ? ["--device=/dev/fuse", "--cap-add=SYS_ADMIN", "--security-opt=apparmor:unconfined"]
+        ? ["--device=/dev/fuse", "--cap-add=SYS_ADMIN", "--security-opt=apparmor:unconfined",
+           "-e", "RCLONE_LOG_FILE=/tmp/fixture-rclone.log"]
         : []),
       "-e",
       "ADMIN_TOKEN=" + admin,
@@ -425,6 +426,10 @@ try {
           pass: admin,
           vendor: "other",
           library: true,
+        }).catch(error => {
+          const log = docker("exec", containerId, "sh", "-c", "tail -n 10 /tmp/fixture-rclone.log || true");
+          console.error(log.replaceAll(admin, "[redacted]"));
+          throw error;
         });
         assert.equal(mount.status, "online");
         assert.ok(mount.library?.id);

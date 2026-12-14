@@ -114,7 +114,8 @@ jobs:
           path: ${{ runner.temp }}/nerdflix-windows-candidate/
           if-no-files-found: error
   server-rust:
-    runs-on: ubuntu-latest
+    # Keep the Docker/FUSE integration environment aligned with server-rust-arm64.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

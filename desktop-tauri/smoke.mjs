@@ -56,6 +56,7 @@ await once(fixture, "listening");
 const origin = "http://127.0.0.1:" + fixture.address().port;
 let app, cdp;
 
+let clearLaunchPolicy;
 async function openApp(args = []) {
   const portReservation = createServer().listen(0, "127.0.0.1");
   await once(portReservation, "listening");
@@ -68,16 +69,9 @@ async function openApp(args = []) {
     const key = String.raw`HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments`;
     const value = [key, "/v", "nerdflix-desktop-preview.exe"];
     execFileSync("reg.exe", ["add", ...value, "/t", "REG_SZ", "/d", flags, "/f"], { windowsHide: true });
-    try {
-      return await connectApp(args, port, flags);
-    } finally {
-      execFileSync("reg.exe", ["delete", ...value, "/f"], { windowsHide: true });
-    }
+    // Later windows sharing the setup profile must use identical browser arguments.
+    clearLaunchPolicy = () => execFileSync("reg.exe", ["delete", ...value, "/f"], { windowsHide: true });
   }
-  return connectApp(args, port, flags);
-}
-
-async function connectApp(args, port, flags) {
   const launched = performance.now();
   app = spawn(exe, args, {
     env: { ...process.env, NERDFLIX_DESKTOP_PROFILE: profile, NERDFLIX_TEST_DISABLE_DISC_WATCH: "1",
@@ -106,7 +100,9 @@ async function pageAt(match) {
     if (page) return page;
     await delay(100);
   }
-  assert.fail("Expected WebView2 window did not open");
+  const setup = cdp.contexts().flatMap(context => context.pages()).find(page => page.url().includes("tauri.localhost"));
+  const detail = await setup?.getByRole("status").first().textContent({ timeout: 1000 }).catch(() => "");
+  assert.fail("Expected WebView2 window did not open. Setup status: " + (detail || "unknown"));
 }
 
 async function verifyPopupDenied(page) {
@@ -134,6 +130,8 @@ async function closeApp() {
     await closed;
   }
   app = undefined;
+  clearLaunchPolicy?.();
+  clearLaunchPolicy = undefined;
 }
 
 async function verifySharingResume(sharing) {
