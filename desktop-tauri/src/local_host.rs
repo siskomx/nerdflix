@@ -1,4 +1,8 @@
-use std::{net::Ipv4Addr, path::{Path, PathBuf}, time::Duration};
+use std::{
+    net::Ipv4Addr,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use reqwest::{Method, RequestBuilder};
 use serde::{Deserialize, Serialize};
@@ -46,10 +50,13 @@ struct Device {
 
 impl LocalHost {
     pub fn load(app: &AppHandle) -> Self {
-        let mode = data_directory(app).ok().and_then(|dir| {
-            tauri::async_runtime::block_on(crate::sharing_resume::load(&dir.join("mode.bin")))
-                .unwrap_or_default()
-        }).unwrap_or_default();
+        let mode = data_directory(app)
+            .ok()
+            .and_then(|dir| {
+                tauri::async_runtime::block_on(crate::sharing_resume::load(&dir.join("mode.bin")))
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default();
         Self(tokio::sync::Mutex::new(State { mode, host: None }))
     }
 
@@ -75,7 +82,9 @@ pub async fn settings(app: &AppHandle, action: SettingsAction) -> Result<Setting
         SettingsAction::Status => {}
         SettingsAction::Mode { mode } => {
             let data = data_directory(app)?;
-            tokio::fs::create_dir_all(&data).await.map_err(|_| "Could not create the private host directory.")?;
+            tokio::fs::create_dir_all(&data)
+                .await
+                .map_err(|_| "Could not create the private host directory.")?;
             crate::sharing_resume::save(&data.join("mode.bin"), &mode).await?;
             state.mode = mode;
             if mode == HostMode::Client {
@@ -89,11 +98,15 @@ pub async fn settings(app: &AppHandle, action: SettingsAction) -> Result<Setting
             }
         }
         action => {
-            let host = state.host.as_mut().filter(|host| host.status().running)
+            let host = state
+                .host
+                .as_mut()
+                .filter(|host| host.status().running)
                 .ok_or("Start the local host first.")?;
             match action {
                 SettingsAction::EnableLan { address, port } => {
-                    host.enable_lan(address, port, "nerdflix-windows").await
+                    host.enable_lan(address, port, "nerdflix-windows")
+                        .await
                         .map_err(|_| "Could not listen on that private IPv4 interface and port.")?;
                 }
                 SettingsAction::DisableLan => disable_lan(host).await?,
@@ -105,11 +118,18 @@ pub async fn settings(app: &AppHandle, action: SettingsAction) -> Result<Setting
                         return Err("Enter the six-digit code shown on the device.".into());
                     }
                     let admin = LocalAdmin::new(app, host).await?;
-                    admin.request(Method::POST, "pair/approve").json(&json!({"code": code, "profileId": 1}))
-                        .send().await.map_err(|_| "Could not reach the local host.")?
-                        .error_for_status().map_err(|_| "The pairing code expired or is unavailable.")?;
+                    admin
+                        .request(Method::POST, "pair/approve")
+                        .json(&json!({"code": code, "profileId": 1}))
+                        .send()
+                        .await
+                        .map_err(|_| "Could not reach the local host.")?
+                        .error_for_status()
+                        .map_err(|_| "The pairing code expired or is unavailable.")?;
                 }
-                SettingsAction::Devices => devices = Some(LocalAdmin::new(app, host).await?.devices().await?),
+                SettingsAction::Devices => {
+                    devices = Some(LocalAdmin::new(app, host).await?.devices().await?)
+                }
                 SettingsAction::Revoke { id } => {
                     let admin = LocalAdmin::new(app, host).await?;
                     if !admin.devices().await?.iter().any(|device| device.id == id) {
@@ -117,9 +137,13 @@ pub async fn settings(app: &AppHandle, action: SettingsAction) -> Result<Setting
                     }
                     // End current LAN streams before removing the device's access.
                     disable_lan(host).await?;
-                    admin.request(Method::DELETE, &format!("devices/{id}"))
-                        .send().await.map_err(|_| "Could not reach the local host.")?
-                        .error_for_status().map_err(|_| "Could not revoke the paired device.")?;
+                    admin
+                        .request(Method::DELETE, &format!("devices/{id}"))
+                        .send()
+                        .await
+                        .map_err(|_| "Could not reach the local host.")?
+                        .error_for_status()
+                        .map_err(|_| "Could not revoke the paired device.")?;
                     devices = Some(admin.devices().await?);
                 }
                 SettingsAction::Mode { .. } | SettingsAction::Status => unreachable!(),
@@ -136,7 +160,9 @@ pub async fn settings(app: &AppHandle, action: SettingsAction) -> Result<Setting
 }
 
 async fn disable_lan(host: &mut nerdflix_server::ServerHandle) -> Result<(), String> {
-    host.disable_lan().await.map_err(|_| "Could not stop LAN sharing cleanly.".into())
+    host.disable_lan()
+        .await
+        .map_err(|_| "Could not stop LAN sharing cleanly.".into())
 }
 
 struct LocalAdmin {
@@ -149,24 +175,47 @@ impl LocalAdmin {
     async fn new(app: &AppHandle, host: &nerdflix_server::ServerHandle) -> Result<Self, String> {
         Ok(Self {
             origin: format!("http://{}", host.status().address),
-            client: reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
-                .timeout(Duration::from_secs(5)).build().map_err(|_| "Could not prepare the local host request.")?,
+            client: reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(5))
+                .build()
+                .map_err(|_| "Could not prepare the local host request.")?,
             credentials: credentials(&data_directory(app)?).await?,
         })
     }
 
     fn request(&self, method: Method, route: &str) -> RequestBuilder {
-        self.client.request(method, format!("{}/api/{route}", self.origin)).bearer_auth(&self.credentials.admin)
+        self.client
+            .request(method, format!("{}/api/{route}", self.origin))
+            .bearer_auth(&self.credentials.admin)
     }
 
     async fn devices(&self) -> Result<Vec<Device>, String> {
         let error = "Could not load paired devices.";
-        let local: Value = self.client.get(format!("{}/api/me", self.origin)).bearer_auth(&self.credentials.device)
-            .send().await.map_err(|_| error)?.error_for_status().map_err(|_| error)?
-            .json().await.map_err(|_| error)?;
+        let local: Value = self
+            .client
+            .get(format!("{}/api/me", self.origin))
+            .bearer_auth(&self.credentials.device)
+            .send()
+            .await
+            .map_err(|_| error)?
+            .error_for_status()
+            .map_err(|_| error)?
+            .json()
+            .await
+            .map_err(|_| error)?;
         let local = local["id"].as_i64().ok_or(error)?;
-        let mut devices: Vec<Device> = self.request(Method::GET, "devices").send().await.map_err(|_| error)?
-            .error_for_status().map_err(|_| error)?.json().await.map_err(|_| error)?;
+        let mut devices: Vec<Device> = self
+            .request(Method::GET, "devices")
+            .send()
+            .await
+            .map_err(|_| error)?
+            .error_for_status()
+            .map_err(|_| error)?
+            .json()
+            .await
+            .map_err(|_| error)?;
         devices.retain(|device| device.id != local);
         Ok(devices)
     }
@@ -296,7 +345,10 @@ async fn choose(app: &AppHandle) -> Result<(), String> {
 
 pub fn choose_recordings(app: &AppHandle) {
     let handle = app.clone();
-    let mut picker = app.dialog().file().set_title("Choose a separate writable folder for recordings");
+    let mut picker = app
+        .dialog()
+        .file()
+        .set_title("Choose a separate writable folder for recordings");
     if let Some(window) = app.get_webview_window("setup") {
         picker = picker.set_parent(&window);
     }
@@ -318,15 +370,28 @@ async fn save_recording_folder(app: &AppHandle, folder: PathBuf) -> Result<(), S
     if state.mode == HostMode::Client {
         return Err("Select a hosting mode in Settings first.".into());
     }
-    if state.host.as_ref().is_some_and(|host| host.status().running) {
+    if state
+        .host
+        .as_ref()
+        .is_some_and(|host| host.status().running)
+    {
         return Err("Stop the local host before changing the recording folder.".into());
     }
     let data = data_directory(app)?;
-    tokio::fs::create_dir_all(&data).await.map_err(|_| "Could not create the private host directory")?;
+    tokio::fs::create_dir_all(&data)
+        .await
+        .map_err(|_| "Could not create the private host directory")?;
     let path = data.join("sources.bin");
-    let mut saved: SavedSources = crate::sharing_resume::load(&path).await?.unwrap_or_default();
-    let chosen = folder.canonicalize().map_err(|_| "The recording folder is unavailable.")?;
-    if let Some(root) = saved.folder.as_ref().and_then(|media| media.canonicalize().ok())
+    let mut saved: SavedSources = crate::sharing_resume::load(&path)
+        .await?
+        .unwrap_or_default();
+    let chosen = folder
+        .canonicalize()
+        .map_err(|_| "The recording folder is unavailable.")?;
+    if let Some(root) = saved
+        .folder
+        .as_ref()
+        .and_then(|media| media.canonicalize().ok())
         && (root.starts_with(&chosen) || chosen.starts_with(root))
     {
         return Err("Choose a recording folder separate from the read-only media folder.".into());
@@ -341,12 +406,19 @@ async fn save_recording_folder(app: &AppHandle, folder: PathBuf) -> Result<(), S
 pub async fn add_tuner(app: &AppHandle, tuner: LocalTuner) -> Result<(), String> {
     let state = app.state::<LocalHost>();
     let state = state.0.lock().await;
-    let status = state.host.as_ref().map(|host| host.status())
+    let status = state
+        .host
+        .as_ref()
+        .map(|host| host.status())
         .filter(|status| status.running && status.capabilities.dvr)
         .ok_or("Choose a recording folder and start the local host first.")?;
     let credentials = credentials(&data_directory(app)?).await?;
-    let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(20)).build().map_err(|_| "Could not configure the tuner.")?;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|_| "Could not configure the tuner.")?;
     let origin = format!("http://{}", status.address);
     let source: serde_json::Value = client.post(format!("{origin}/api/live/sources"))
         .bearer_auth(&credentials.admin)
@@ -354,11 +426,21 @@ pub async fn add_tuner(app: &AppHandle, tuner: LocalTuner) -> Result<(), String>
         .send().await.map_err(|_| "Could not add the tuner.")?
         .error_for_status().map_err(|_| "Check the tuner and guide addresses.")?
         .json().await.map_err(|_| "The host did not return the tuner ID.")?;
-    let id = source["id"].as_i64().ok_or("The host did not return the tuner ID.")?;
-    if !client.post(format!("{origin}/api/live/sources/{id}/refresh")).bearer_auth(&credentials.admin)
-        .send().await.is_ok_and(|response| response.status().is_success())
+    let id = source["id"]
+        .as_i64()
+        .ok_or("The host did not return the tuner ID.")?;
+    if !client
+        .post(format!("{origin}/api/live/sources/{id}/refresh"))
+        .bearer_auth(&credentials.admin)
+        .send()
+        .await
+        .is_ok_and(|response| response.status().is_success())
     {
-        let _ = client.delete(format!("{origin}/api/live/sources/{id}")).bearer_auth(&credentials.admin).send().await;
+        let _ = client
+            .delete(format!("{origin}/api/live/sources/{id}"))
+            .bearer_auth(&credentials.admin)
+            .send()
+            .await;
         return Err("Could not import tuner channels. Check the tuner and guide addresses.".into());
     }
     Ok(())
@@ -425,7 +507,11 @@ async fn open_host(
         }
         saved.folder = Some(folder);
     }
-    if saved.folder.is_none() && saved.webdav.is_empty() && saved.recordings.is_none() && library.is_none() {
+    if saved.folder.is_none()
+        && saved.webdav.is_empty()
+        && saved.recordings.is_none()
+        && library.is_none()
+    {
         return Ok(false);
     }
     let web = std::env::var_os("NERDFLIX_HYBRID_WEB")
@@ -436,7 +522,13 @@ async fn open_host(
         origin,
         device,
         scan_failed,
-    } = start_library(&data, web, saved.folder.as_deref(), saved.recordings.as_deref()).await?;
+    } = start_library(
+        &data,
+        web,
+        saved.folder.as_deref(),
+        saved.recordings.as_deref(),
+    )
+    .await?;
     let failed_webdav = saved
         .restore_webdav(
             &host,
@@ -534,7 +626,10 @@ async fn start_library(
     if let Some(folder) = recordings {
         config.storage = crate::recording_playback::RecordingPlayback::new(data, folder)
             .ok()
-            .map(|provider| std::sync::Arc::new(provider) as std::sync::Arc<dyn nerdflix_server::StorageProvider>);
+            .map(|provider| {
+                std::sync::Arc::new(provider)
+                    as std::sync::Arc<dyn nerdflix_server::StorageProvider>
+            });
     }
     let host = nerdflix_server::start(config)
         .await
@@ -576,18 +671,45 @@ fn windows_local_dvr_offers_seekable_mp4() {
         std::fs::create_dir(&web).unwrap();
         std::fs::create_dir(&recordings).unwrap();
         std::fs::write(web.join("index.html"), "fixture").unwrap();
-        let LocalLibrary { host, origin, device, .. } =
-            start_library(&data, web, None, Some(&recordings)).await.unwrap();
+        let LocalLibrary {
+            host,
+            origin,
+            device,
+            ..
+        } = start_library(&data, web, None, Some(&recordings))
+            .await
+            .unwrap();
         let admin = credentials(&data).await.unwrap().admin;
-        let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(32)).build().unwrap();
-        let source: Value = client.post(format!("{origin}/api/live/sources"))
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(32))
+            .build()
+            .unwrap();
+        let source: Value = client
+            .post(format!("{origin}/api/live/sources"))
             .bearer_auth(&admin)
             .json(&json!({"type":"hdhomerun","name":"Fixture tuner","url":fixture}))
-            .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
         let source_id = source["id"].as_i64().unwrap();
-        client.post(format!("{origin}/api/live/sources/{source_id}/refresh"))
-            .bearer_auth(&admin).send().await.unwrap().error_for_status().unwrap();
-        let start = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
+        client
+            .post(format!("{origin}/api/live/sources/{source_id}/refresh"))
+            .bearer_auth(&admin)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let start = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
         client.post(format!("{origin}/api/recordings"))
             .bearer_auth(&admin)
             .json(&json!({"channelId":1,"title":"Windows DVR fixture","start":start,"stop":start+6500}))
@@ -595,8 +717,17 @@ fn windows_local_dvr_offers_seekable_mp4() {
 
         tokio::time::timeout(Duration::from_secs(12), async {
             loop {
-                let result: Value = client.get(format!("{origin}/api/recordings"))
-                    .bearer_auth(&admin).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+                let result: Value = client
+                    .get(format!("{origin}/api/recordings"))
+                    .bearer_auth(&admin)
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap()
+                    .json()
+                    .await
+                    .unwrap();
                 let recording = &result["recordings"][0];
                 assert_ne!(recording["status"], "failed", "{recording}");
                 if recording["status"] == "done" {
@@ -604,23 +735,57 @@ fn windows_local_dvr_offers_seekable_mp4() {
                 }
                 tokio::time::sleep(Duration::from_millis(120)).await;
             }
-        }).await.unwrap();
-        let library: Value = client.get(format!("{origin}/api/movies"))
-            .bearer_auth(&device).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        })
+        .await
+        .unwrap();
+        let library: Value = client
+            .get(format!("{origin}/api/movies"))
+            .bearer_auth(&device)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
         let media_id = library["items"][0]["id"].as_i64().unwrap();
-        let offer: Value = client.post(format!("{origin}/api/media/{media_id}/playback"))
+        let offer: Value = client
+            .post(format!("{origin}/api/media/{media_id}/playback"))
             .bearer_auth(&device)
             .json(&json!({"caps":{"containers":["mp4"],"video":["h264"],"audio":["aac"]}}))
-            .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
         assert_eq!(offer["conversion"], "transcode");
         let mp4_url = format!("{origin}{}", offer["url"].as_str().unwrap());
-        let header = client.get(&mp4_url).header("Range", "bytes=0-127").send().await.unwrap();
+        let header = client
+            .get(&mp4_url)
+            .header("Range", "bytes=0-127")
+            .send()
+            .await
+            .unwrap();
         assert_eq!(header.status(), reqwest::StatusCode::PARTIAL_CONTENT);
         assert_eq!(header.headers()["content-type"], "video/mp4");
         assert_eq!(&header.bytes().await.unwrap()[4..8], b"ftyp");
-        let offset = client.get(&mp4_url).header("Range", "bytes=1024-1039").send().await.unwrap();
+        let offset = client
+            .get(&mp4_url)
+            .header("Range", "bytes=1024-1039")
+            .send()
+            .await
+            .unwrap();
         assert_eq!(offset.status(), reqwest::StatusCode::PARTIAL_CONTENT);
-        assert!(offset.headers()["content-range"].to_str().unwrap().starts_with("bytes 1024-1039/"));
+        assert!(
+            offset.headers()["content-range"]
+                .to_str()
+                .unwrap()
+                .starts_with("bytes 1024-1039/")
+        );
         assert_eq!(offset.bytes().await.unwrap().len(), 16);
         host.stop().await.unwrap();
     });
@@ -639,7 +804,9 @@ async fn stop_host(app: &AppHandle, state: &mut State) -> Result<(), String> {
         let _ = window.destroy();
     }
     if let Some(host) = state.host.take() {
-        host.stop().await.map_err(|_| "Could not stop the local host cleanly.")?;
+        host.stop()
+            .await
+            .map_err(|_| "Could not stop the local host cleanly.")?;
     }
     Ok(())
 }

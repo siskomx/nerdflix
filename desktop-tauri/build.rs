@@ -10,14 +10,24 @@ fn main() {
         std::fs::copy(&source, format!("ui/{asset}")).expect("bundle shared library view");
     }
     for asset in [
-        "local.html", "local.js", "device-library.js", "device-library.css", "library-engine.js",
-        "library-wasm/library_core.js", "library-wasm/library_core_bg.wasm",
+        "local.html",
+        "local.js",
+        "device-library.js",
+        "device-library.css",
+        "library-engine.js",
+        "library-wasm/library_core.js",
+        "library-wasm/library_core_bg.wasm",
     ] {
         let source = format!("../web/{asset}");
-        let name = if asset == "local.html" { "device-library.html" } else { asset };
+        let name = if asset == "local.html" {
+            "device-library.html"
+        } else {
+            asset
+        };
         let output = std::path::Path::new("ui").join(name);
         println!("cargo:rerun-if-changed={source}");
-        std::fs::create_dir_all(output.parent().expect("bundle directory")).expect("prepare device bundle");
+        std::fs::create_dir_all(output.parent().expect("bundle directory"))
+            .expect("prepare device bundle");
         std::fs::copy(source, output).expect("copy shared device asset");
     }
     let manifest = tauri_build::AppManifest::new().commands(&[

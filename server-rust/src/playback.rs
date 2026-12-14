@@ -302,7 +302,13 @@ impl Playback {
         }
     }
 
-    fn start(&self, path: &Path, plan: &Plan, start: f64, candidate: Encoder) -> std::io::Result<String> {
+    fn start(
+        &self,
+        path: &Path,
+        plan: &Plan,
+        start: f64,
+        candidate: Encoder,
+    ) -> std::io::Result<String> {
         let dir = tempfile::Builder::new()
             .prefix("session-")
             .tempdir_in(&self.dir)?;
@@ -335,7 +341,11 @@ impl Playback {
             .map_or_else(|| "0:a:0?".into(), |index| format!("0:{index}"));
         let mut filters = Vec::new();
         if let Some(height) = plan.height {
-            let flags = if plan.tonemap { ":flags=fast_bilinear" } else { "" };
+            let flags = if plan.tonemap {
+                ":flags=fast_bilinear"
+            } else {
+                ""
+            };
             filters.push(format!("scale=-2:{height}{flags}"));
         }
         if plan.tonemap {
@@ -379,17 +389,16 @@ impl Playback {
             let maxrate = (f64::from(bitrate) * 1.2).round() as u32;
             command.args(["-c:v", encoder.name()]).args(encoder.args());
             if encoder != Encoder::Vaapi {
-                command.args(["-b:v", &format!("{bitrate}k"), "-maxrate", &format!("{maxrate}k"),
-                    "-bufsize", &format!("{}k", bitrate * 2)]);
+                command.args([
+                    "-b:v",
+                    &format!("{bitrate}k"),
+                    "-maxrate",
+                    &format!("{maxrate}k"),
+                    "-bufsize",
+                    &format!("{}k", bitrate * 2),
+                ]);
             }
-            command.args([
-                "-g",
-                "96",
-                "-keyint_min",
-                "96",
-                "-sc_threshold",
-                "0",
-            ]);
+            command.args(["-g", "96", "-keyint_min", "96", "-sc_threshold", "0"]);
             if !filters.is_empty() && plan.burn_sub.is_none() {
                 command.args(["-vf", &filters.join(",")]);
             }
@@ -447,25 +456,36 @@ impl Playback {
         Ok(id)
     }
 
-    async fn start_file(&self, path: &Path, plan: &Plan, start: f64) -> std::io::Result<(String, Encoder)> {
+    async fn start_file(
+        &self,
+        path: &Path,
+        plan: &Plan,
+        start: f64,
+    ) -> std::io::Result<(String, Encoder)> {
         if plan.video != "h264" || self.encoder == Encoder::Software {
-            return self.start(path, plan, start, Encoder::Software).map(|id| (id, Encoder::Software));
+            return self
+                .start(path, plan, start, Encoder::Software)
+                .map(|id| (id, Encoder::Software));
         }
         if let Ok(id) = self.start(path, plan, start, self.encoder) {
             // A missing or rejected hardware context tends to fail at startup.
             // Keep normal HLS startup asynchronous once the child accepts it.
             sleep(Duration::from_millis(400)).await;
             if let Some(session) = self.session(&id, false) {
-                let rejected = session.child.lock().unwrap().try_wait().is_ok_and(|status| {
-                    status.is_some_and(|exit| !exit.success())
-                });
+                let rejected = session
+                    .child
+                    .lock()
+                    .unwrap()
+                    .try_wait()
+                    .is_ok_and(|status| status.is_some_and(|exit| !exit.success()));
                 if !rejected {
                     return Ok((id, self.encoder));
                 }
             }
             self.stop(&id);
         }
-        self.start(path, plan, start, Encoder::Software).map(|id| (id, Encoder::Software))
+        self.start(path, plan, start, Encoder::Software)
+            .map(|id| (id, Encoder::Software))
     }
 
     pub async fn live(
@@ -477,30 +497,63 @@ impl Playback {
     }
 
     pub(crate) fn stop_user(&self, id: &str, profile: i64) {
-        if self.session(id, false).and_then(|session| session.web_profile).is_none_or(|owner| owner == profile) {
+        if self
+            .session(id, false)
+            .and_then(|session| session.web_profile)
+            .is_none_or(|owner| owner == profile)
+        {
             self.stop(id);
         }
     }
 
     pub(crate) fn stop_web(&self, id: &str, profile: i64) {
-        if self.session(id, false).is_some_and(|s| s.web_profile == Some(profile)) {
+        if self
+            .session(id, false)
+            .is_some_and(|s| s.web_profile == Some(profile))
+        {
             self.stop(id);
         }
     }
 
     pub(crate) async fn web(
-        &self, relay: crate::relay::Relay, source: i64, profile: i64, start: f64,
-        audio: Option<i64>, copy: bool,
+        &self,
+        relay: crate::relay::Relay,
+        source: i64,
+        profile: i64,
+        start: f64,
+        audio: Option<i64>,
+        copy: bool,
     ) -> Result<Value, LiveError> {
-        let opts = LiveOptions { source: -source, maximum: 2, audio, subtitle: None };
-        self.start_stream(relay, opts, Some(WebOptions { profile, start, copy })).await
+        let opts = LiveOptions {
+            source: -source,
+            maximum: 2,
+            audio,
+            subtitle: None,
+        };
+        self.start_stream(
+            relay,
+            opts,
+            Some(WebOptions {
+                profile,
+                start,
+                copy,
+            }),
+        )
+        .await
     }
 
     async fn start_stream(
-        &self, relay: crate::relay::Relay, opts: LiveOptions, web: Option<WebOptions>,
+        &self,
+        relay: crate::relay::Relay,
+        opts: LiveOptions,
+        web: Option<WebOptions>,
     ) -> Result<Value, LiveError> {
         let (sid, session) = self.start_live(relay, &opts, web)?;
-        let mut pending = PendingStream { playback: self, id: &sid, ready: false };
+        let mut pending = PendingStream {
+            playback: self,
+            id: &sid,
+            ready: false,
+        };
         let deadline = Instant::now() + Duration::from_secs(20);
         let playlist = session.dir.path().join("index.m3u8");
         let info = session
@@ -520,9 +573,16 @@ impl Playback {
                 });
                 let tracks = if web.is_some() {
                     let chosen = nerdflix_library_core::media_decisions::audio_renditions(
-                        info.tracks.iter().filter_map(|t| Some((t["index"].as_i64()?, t["lang"].as_str()))), audio,
+                        info.tracks
+                            .iter()
+                            .filter_map(|t| Some((t["index"].as_i64()?, t["lang"].as_str()))),
+                        audio,
                     );
-                    info.tracks.iter().filter(|t| t["index"].as_i64().is_some_and(|i| chosen.contains(&i))).cloned().collect()
+                    info.tracks
+                        .iter()
+                        .filter(|t| t["index"].as_i64().is_some_and(|i| chosen.contains(&i)))
+                        .cloned()
+                        .collect()
                 } else {
                     info.tracks.clone()
                 };
@@ -630,23 +690,24 @@ impl Playback {
         if copy {
             cmd.args(["-c", "copy"]);
         } else {
-            cmd.args(["-c:v", self.encoder.name()]).args(self.encoder.args());
+            cmd.args(["-c:v", self.encoder.name()])
+                .args(self.encoder.args());
             if self.encoder != Encoder::Vaapi {
                 cmd.args(["-b:v", "4000k", "-maxrate", "4800k", "-bufsize", "8000k"]);
             }
             cmd.args([
-            "-g",
-            "96",
-            "-keyint_min",
-            "96",
-            "-sc_threshold",
-            "0",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "160k",
-            "-ac",
-            "2",
+                "-g",
+                "96",
+                "-keyint_min",
+                "96",
+                "-sc_threshold",
+                "0",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "160k",
+                "-ac",
+                "2",
             ]);
         }
         cmd.args([
@@ -657,7 +718,9 @@ impl Playback {
             "-hls_list_size",
             if web.is_some() { "0" } else { "8" },
             "-hls_flags",
-            if web.is_some() { "independent_segments+temp_file" } else {
+            if web.is_some() {
+                "independent_segments+temp_file"
+            } else {
                 "delete_segments+independent_segments+omit_endlist+temp_file"
             },
             "-hls_segment_filename",
@@ -895,7 +958,12 @@ pub fn routes(api: &mut Api) {
     use Access::{Adults, Profile, Public};
     api.route("/media/{id}/playback", Method::POST, Profile, post(play));
     api.route("/stream/{id}", Method::GET, Public, get(stream));
-    api.route("/stream/{id}/mp4/{ticket}", Method::GET, Public, get(stream_mp4));
+    api.route(
+        "/stream/{id}/mp4/{ticket}",
+        Method::GET,
+        Public,
+        get(stream_mp4),
+    );
     api.route("/hls/{sid}/{name}", Method::GET, Public, get(hls_file));
     api.route("/hls/{sid}", Method::DELETE, Profile, delete(stop_hls));
     api.route("/subtitles/{id}/{file}", Method::GET, Public, get(subtitle));
@@ -1044,10 +1112,18 @@ async fn stream_mp4(
 ) -> ApiResult<Response> {
     let row = signed_row(state.clone(), id, query, &headers).await?;
     let path = PathBuf::from(row["path"].as_str().ok_or_else(ApiError::missing)?);
-    let opened = timeout(Duration::from_secs(5), crate::storage::open_playback_mp4(state, &path, ticket))
-        .await
-        .map_err(|_| ApiError::missing())??;
-    region_response(opened, "video/mp4", headers.get("range").and_then(|value| value.to_str().ok())).await
+    let opened = timeout(
+        Duration::from_secs(5),
+        crate::storage::open_playback_mp4(state, &path, ticket),
+    )
+    .await
+    .map_err(|_| ApiError::missing())??;
+    region_response(
+        opened,
+        "video/mp4",
+        headers.get("range").and_then(|value| value.to_str().ok()),
+    )
+    .await
 }
 
 async fn file_response(path: &Path, kind: &str, range: Option<&str>) -> ApiResult<Response> {
@@ -1150,7 +1226,10 @@ async fn stop_hls(
     if !session_id(&id) {
         return Ok(StatusCode::BAD_REQUEST.into_response());
     }
-    if state.playback.session(&id, false).and_then(|session| session.web_profile)
+    if state
+        .playback
+        .session(&id, false)
+        .and_then(|session| session.web_profile)
         .is_some_and(|profile| profile != principal.profile)
     {
         return Err(ApiError::missing());
@@ -2027,7 +2106,9 @@ fn playback_height_limit(opts: &Value, limit: Option<i64>) -> Option<i64> {
     } else {
         requested
     };
-    limit.map(|limit| max.unwrap_or(limit).min(limit) / 2 * 2).or(max)
+    limit
+        .map(|limit| max.unwrap_or(limit).min(limit) / 2 * 2)
+        .or(max)
 }
 
 fn plan_playback(
@@ -2273,16 +2354,29 @@ async fn play(
     }
     let mut opts = body.map_or_else(|| json!({}), |Json(value)| value);
     let peer = match peer {
-        std::net::IpAddr::V6(address) => address.to_ipv4_mapped().map_or(peer, std::net::IpAddr::V4),
+        std::net::IpAddr::V6(address) => {
+            address.to_ipv4_mapped().map_or(peer, std::net::IpAddr::V4)
+        }
         _ => peer,
     };
-    let incoming = (if state.trust_proxy { headers.get("x-forwarded-host") } else { None })
-        .or_else(|| headers.get("host")).and_then(|value| value.to_str().ok())
-        .and_then(|value| axum::http::uri::Authority::try_from(value).ok());
-    let connector = pangolin.as_deref().and_then(|url| url::Url::parse(url).ok());
-    let connected = incoming.as_ref().zip(connector.as_ref()).is_some_and(|(incoming, base)| {
-        base.host_str().is_some_and(|host| host.eq_ignore_ascii_case(incoming.host()))
-    });
+    let incoming = (if state.trust_proxy {
+        headers.get("x-forwarded-host")
+    } else {
+        None
+    })
+    .or_else(|| headers.get("host"))
+    .and_then(|value| value.to_str().ok())
+    .and_then(|value| axum::http::uri::Authority::try_from(value).ok());
+    let connector = pangolin
+        .as_deref()
+        .and_then(|url| url::Url::parse(url).ok());
+    let connected = incoming
+        .as_ref()
+        .zip(connector.as_ref())
+        .is_some_and(|(incoming, base)| {
+            base.host_str()
+                .is_some_and(|host| host.eq_ignore_ascii_case(incoming.host()))
+        });
     let remote_default = state.capabilities.transcode && opts["cast"] != true && row["kind"] != "audio"
         && opts["maxHeight"].as_i64().is_none_or(|height| height <= 0)
         // 100.64/10 is carrier NAT and Tailscale: not the home network, so cap it like any remote viewer
@@ -2301,24 +2395,37 @@ async fn play(
     let mut encoded = false;
     if !state.capabilities.transcode && !plan.reasons.is_empty() {
         let cast = opts["cast"] == true;
-        if opts["audioIndex"].is_null() && opts["burnSub"].is_null() && opts["forceTranscode"] != true
+        if opts["audioIndex"].is_null()
+            && opts["burnSub"].is_null()
+            && opts["forceTranscode"] != true
             && allows(&opts, "containers", "mp4", cast)
-            && allows(&opts, "video", "h264", cast) && allows(&opts, "audio", "aac", cast)
-            && row["kind"] != "audio" && !cast
+            && allows(&opts, "video", "h264", cast)
+            && allows(&opts, "audio", "aac", cast)
+            && row["kind"] != "audio"
+            && !cast
         {
             let height = playback_height_limit(&opts, limits.1);
             if plan.reasons.len() == 1 && plan.reasons[0].starts_with("container ") {
-                converted = crate::storage::prepare_playback_mp4(state.clone(), &path, height, false).await;
+                converted =
+                    crate::storage::prepare_playback_mp4(state.clone(), &path, height, false).await;
             }
-            if converted.is_none() && document.is_some() && plan.reasons.iter().all(|reason| {
-                ["container ", "video ", "audio ", "taller than "].iter().any(|prefix| reason.starts_with(prefix))
-            }) {
-                converted = crate::storage::prepare_playback_mp4(state.clone(), &path, height, true).await;
+            if converted.is_none()
+                && document.is_some()
+                && plan.reasons.iter().all(|reason| {
+                    ["container ", "video ", "audio ", "taller than "]
+                        .iter()
+                        .any(|prefix| reason.starts_with(prefix))
+                })
+            {
+                converted =
+                    crate::storage::prepare_playback_mp4(state.clone(), &path, height, true).await;
                 encoded = converted.is_some();
             }
         }
         if converted.is_none() {
-            return Err(ApiError::forbidden("this host cannot play this media with the requested settings"));
+            return Err(ApiError::forbidden(
+                "this host cannot play this media with the requested settings",
+            ));
         }
     }
 
@@ -2392,11 +2499,17 @@ async fn play(
         if converted.is_some() {
             response["conversion"] = json!(if encoded { "transcode" } else { "remux" });
         }
-        let stream = converted.map_or_else(|| format!("{base}/api/stream/{id}"), |ticket| format!("{base}/api/stream/{id}/mp4/{ticket}"));
+        let stream = converted.map_or_else(
+            || format!("{base}/api/stream/{id}"),
+            |ticket| format!("{base}/api/stream/{id}/mp4/{ticket}"),
+        );
         response["url"] = json!(format!("{stream}?exp={exp}&sig={sig}"));
         response["start"] = json!(0);
     } else {
-        let (sid, encoder) = state.playback.start_file(&path, &plan, start).await
+        let (sid, encoder) = state
+            .playback
+            .start_file(&path, &plan, start)
+            .await
             .map_err(ApiError::internal)?;
         response["mode"] = json!("hls");
         response["url"] = json!(format!("{base}/api/hls/{sid}/index.m3u8"));

@@ -8,11 +8,11 @@ mod helper_tools;
 mod legacy;
 #[cfg(all(windows, feature = "hybrid-host"))]
 mod local_host;
+#[cfg(windows)]
+mod network;
 #[cfg(all(windows, feature = "hybrid-host"))]
 mod recording_playback;
 mod server_registry;
-#[cfg(windows)]
-mod network;
 mod sharing;
 mod sharing_resume;
 #[cfg(windows)]
@@ -69,7 +69,9 @@ impl Connection {
     }
 
     async fn registry(&self) -> Result<Registry, String> {
-        Registry::load(&self.config).await.map_err(|e| format!("Could not read the library registry. {e}"))
+        Registry::load(&self.config)
+            .await
+            .map_err(|e| format!("Could not read the library registry. {e}"))
     }
 }
 
@@ -124,7 +126,9 @@ async fn connect(
             Some(raw) => self::address(&raw)?,
             None if window.is_visible().unwrap_or(false) => {
                 let registry = connection.registry().await?;
-                let Some(library) = registry.libraries().first() else { return Ok(()); };
+                let Some(library) = registry.libraries().first() else {
+                    return Ok(());
+                };
                 library.origin.clone()
             }
             None => return Ok(()),
@@ -177,8 +181,11 @@ async fn manage_saved_library(
     id: String,
     label: Option<String>,
 ) -> Result<(), String> {
-    if !connection.independent_servers || window.label() != "setup"
-        || !window.url().is_ok_and(|url| local_document(&url, "/index.html"))
+    if !connection.independent_servers
+        || window.label() != "setup"
+        || !window
+            .url()
+            .is_ok_and(|url| local_document(&url, "/index.html"))
     {
         return Err("Open the local connection window.".into());
     }
@@ -190,7 +197,10 @@ async fn manage_saved_library(
     } else {
         Some(registry.forget(&id).ok_or("Choose a saved library.")?)
     };
-    registry.save(&connection.config).await.map_err(|e| e.to_string())?;
+    registry
+        .save(&connection.config)
+        .await
+        .map_err(|e| e.to_string())?;
     if let Some(library) = forgotten {
         let label = library.window_label();
         {
@@ -231,8 +241,17 @@ struct LocalTuner {
 }
 
 #[tauri::command]
-async fn local_library(window: WebviewWindow, action: LocalLibraryAction, webdav: Option<LocalWebDav>, tuner: Option<LocalTuner>) -> Result<bool, String> {
-    if window.label() != "setup" || !window.url().is_ok_and(|url| local_document(&url, "/index.html")) {
+async fn local_library(
+    window: WebviewWindow,
+    action: LocalLibraryAction,
+    webdav: Option<LocalWebDav>,
+    tuner: Option<LocalTuner>,
+) -> Result<bool, String> {
+    if window.label() != "setup"
+        || !window
+            .url()
+            .is_ok_and(|url| local_document(&url, "/index.html"))
+    {
         return Err("Open the local connection window.".into());
     }
     #[cfg(all(windows, feature = "hybrid-host"))]
@@ -240,14 +259,19 @@ async fn local_library(window: WebviewWindow, action: LocalLibraryAction, webdav
         let app = window.app_handle();
         if app.try_state::<local_host::LocalHost>().is_some() {
             match action {
-                LocalLibraryAction::Status => return Ok(app.get_webview_window("local-player").is_some()),
+                LocalLibraryAction::Status => {
+                    return Ok(app.get_webview_window("local-player").is_some());
+                }
                 LocalLibraryAction::Open => local_host::show(app).await?,
                 LocalLibraryAction::Stop => local_host::stop(app).await,
                 LocalLibraryAction::Webdav => {
-                    local_host::add_webdav(app, webdav.ok_or("Enter the WebDAV library address.")?).await?;
+                    local_host::add_webdav(app, webdav.ok_or("Enter the WebDAV library address.")?)
+                        .await?;
                 }
                 LocalLibraryAction::Recordings => local_host::choose_recordings(app),
-                LocalLibraryAction::Tuner => local_host::add_tuner(app, tuner.ok_or("Enter the tuner address.")?).await?,
+                LocalLibraryAction::Tuner => {
+                    local_host::add_tuner(app, tuner.ok_or("Enter the tuner address.")?).await?
+                }
             }
             return Ok(true);
         }
@@ -257,8 +281,15 @@ async fn local_library(window: WebviewWindow, action: LocalLibraryAction, webdav
 }
 
 #[tauri::command]
-async fn host_settings(window: WebviewWindow, action: serde_json::Value) -> Result<Option<serde_json::Value>, String> {
-    if window.label() != "setup" || !window.url().is_ok_and(|url| local_document(&url, "/index.html")) {
+async fn host_settings(
+    window: WebviewWindow,
+    action: serde_json::Value,
+) -> Result<Option<serde_json::Value>, String> {
+    if window.label() != "setup"
+        || !window
+            .url()
+            .is_ok_and(|url| local_document(&url, "/index.html"))
+    {
         return Err("Open the bundled Nerdflix Settings.".into());
     }
     #[cfg(all(windows, feature = "hybrid-host"))]
@@ -267,9 +298,12 @@ async fn host_settings(window: WebviewWindow, action: serde_json::Value) -> Resu
         if app.try_state::<local_host::LocalHost>().is_some() {
             let connection = app.state::<Connection>();
             let _guard = connection.guard.lock().await;
-            let action = serde_json::from_value(action).map_err(|_| "Check the selected server settings.")?;
+            let action = serde_json::from_value(action)
+                .map_err(|_| "Check the selected server settings.")?;
             let state = local_host::settings(app, action).await?;
-            return serde_json::to_value(state).map(Some).map_err(|_| "Unable to read server settings.".into());
+            return serde_json::to_value(state)
+                .map(Some)
+                .map_err(|_| "Unable to read server settings.".into());
         }
     }
     let _ = action;
@@ -303,7 +337,10 @@ async fn connect_addresses(
 ) -> Result<(), String> {
     if connection.independent_servers {
         if !allows_remote_libraries(app).await {
-            return Err("Select Client only or Mesh in Nerdflix Settings to connect to a paired library.".into());
+            return Err(
+                "Select Client only or Mesh in Nerdflix Settings to connect to a paired library."
+                    .into(),
+            );
         }
         let primary = addresses.first().ok_or("Choose a server address.")?;
         if !connection.reachable(primary).await {
@@ -311,20 +348,36 @@ async fn connect_addresses(
         }
         let mut registry = connection.registry().await?;
         let library = registry.select(primary);
-        registry.save(&connection.config).await.map_err(|e| e.to_string())?;
+        registry
+            .save(&connection.config)
+            .await
+            .map_err(|e| e.to_string())?;
         let label = library.window_label();
         let player = match app.get_webview_window(&label) {
             Some(player) => player,
             None => {
                 let directory = library.browser_directory(&connection.web_data);
-                tokio::fs::create_dir_all(&directory).await.map_err(|e| e.to_string())?;
-                build_player(app, &label, &library.label, &library.origin, directory, true)
-                    .map_err(|e| e.to_string())?
+                tokio::fs::create_dir_all(&directory)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                build_player(
+                    app,
+                    &label,
+                    &library.label,
+                    &library.origin,
+                    directory,
+                    true,
+                )
+                .map_err(|e| e.to_string())?
             }
         };
         player.show().map_err(|e| e.to_string())?;
         player.unminimize().map_err(|e| e.to_string())?;
-        let previous = connection.active_remote.lock().unwrap().replace(label.clone());
+        let previous = connection
+            .active_remote
+            .lock()
+            .unwrap()
+            .replace(label.clone());
         if let Some(previous) = previous.filter(|previous| previous != &label)
             && let Some(previous) = app.get_webview_window(&previous)
         {
@@ -376,8 +429,15 @@ async fn show_connected(
     if let Some(player) = app.get_webview_window("player") {
         player.destroy().map_err(|e| e.to_string())?;
     }
-    let player = build_player(app, "player", "Nerdflix Desktop Preview", primary, connection.web_data.clone(), true)
-        .map_err(|e| e.to_string())?;
+    let player = build_player(
+        app,
+        "player",
+        "Nerdflix Desktop Preview",
+        primary,
+        connection.web_data.clone(),
+        true,
+    )
+    .map_err(|e| e.to_string())?;
     let pending = connection.config.with_extension("tmp");
     let data = serde_json::to_vec(known).map_err(|e| e.to_string())?;
     tokio::fs::write(&pending, data)
@@ -390,7 +450,14 @@ async fn show_connected(
     player.set_focus().map_err(|e| e.to_string())
 }
 
-fn build_player(app: &AppHandle, label: &str, title: &str, server: &str, data: PathBuf, visible: bool) -> tauri::Result<WebviewWindow> {
+fn build_player(
+    app: &AppHandle,
+    label: &str,
+    title: &str,
+    server: &str,
+    data: PathBuf,
+    visible: bool,
+) -> tauri::Result<WebviewWindow> {
     let url = Url::parse(server).expect("validated origin");
     let origin = url.origin();
     let launcher = app.clone();
@@ -417,7 +484,9 @@ fn build_player(app: &AppHandle, label: &str, title: &str, server: &str, data: P
                         return false;
                     }
                     "nerdflix-browser" => {
-                        if let Some((_, address)) = url.query_pairs().find(|(name, _)| name == "url") {
+                        if let Some((_, address)) =
+                            url.query_pairs().find(|(name, _)| name == "url")
+                        {
                             browser::open(&launcher, &address);
                         }
                         return false;
@@ -517,7 +586,12 @@ fn open_requested_windows(app: &AppHandle, args: impl Iterator<Item = String>) -
 }
 
 fn show_main(app: &AppHandle) {
-    let remote = app.state::<Connection>().active_remote.lock().unwrap().clone();
+    let remote = app
+        .state::<Connection>()
+        .active_remote
+        .lock()
+        .unwrap()
+        .clone();
     if let Some(label) = remote.filter(|label| app.get_webview_window(label).is_some()) {
         activate(app, &label);
         return;
@@ -602,7 +676,11 @@ fn main() {
             if local_host::enabled(app) {
                 app.manage(local_host::LocalHost::load(app.handle()));
             }
-            let setup_title = if has_host_settings(app.handle()) { "Settings · Servers" } else { "Switch server" };
+            let setup_title = if has_host_settings(app.handle()) {
+                "Settings · Servers"
+            } else {
+                "Switch server"
+            };
             let setup = MenuItem::with_id(app, "setup", setup_title, true, None::<&str>)?;
             let add = MenuItem::with_id(app, "upload", "Add to library", true, None::<&str>)?;
             let share = MenuItem::with_id(
@@ -613,7 +691,8 @@ fn main() {
                 None::<&str>,
             )?;
             let disc = MenuItem::with_id(app, "disc", "Play a disc…", true, None::<&str>)?;
-            let local_device = MenuItem::with_id(app, "device-library", "On this device", true, None::<&str>)?;
+            let local_device =
+                MenuItem::with_id(app, "device-library", "On this device", true, None::<&str>)?;
             let browser = MenuItem::with_id(app, "browser", "Browser", true, None::<&str>)?;
             let updates = MenuItem::with_id(
                 app,
@@ -623,8 +702,20 @@ fn main() {
                 None::<&str>,
             )?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-            let menu =
-                Menu::with_items(app, &[&show, &setup, &add, &share, &disc, &local_device, &browser, &updates, &quit])?;
+            let menu = Menu::with_items(
+                app,
+                &[
+                    &show,
+                    &setup,
+                    &add,
+                    &share,
+                    &disc,
+                    &local_device,
+                    &browser,
+                    &updates,
+                    &quit,
+                ],
+            )?;
             let mut tray = TrayIconBuilder::new()
                 .menu(&menu)
                 .tooltip("Nerdflix Desktop Preview")

@@ -74,7 +74,10 @@ pub fn remove(db: &Connection, profile: i64) -> rusqlite::Result<()> {
 }
 
 pub fn profile_languages(db: &Connection, profile: i64) -> Vec<String> {
-    let codes = setting(db, &key(profile, "contentLangs")).ok().flatten().unwrap_or_default();
+    let codes = setting(db, &key(profile, "contentLangs"))
+        .ok()
+        .flatten()
+        .unwrap_or_default();
     codes
         .split(',')
         .filter(|code| language_code(code))
@@ -84,7 +87,10 @@ pub fn profile_languages(db: &Connection, profile: i64) -> Vec<String> {
 }
 
 fn profile_look(db: &Connection, profile: i64) -> Look {
-    let raw = setting(db, &key(profile, "look")).ok().flatten().unwrap_or_default();
+    let raw = setting(db, &key(profile, "look"))
+        .ok()
+        .flatten()
+        .unwrap_or_default();
     let mut look: Look = serde_json::from_str(&raw).unwrap_or_default();
     if !accent_ok(&look.accent) {
         look.accent.clear();
@@ -151,7 +157,10 @@ async fn save_look(
 
 async fn bookmarks(State(state): State<Shared>, Extension(p): Extension<Principal>) -> ApiResult {
     with_db(state, move |db, _| {
-        let raw = setting(db, &key(p.profile, "bookmarks")).ok().flatten().unwrap_or_default();
+        let raw = setting(db, &key(p.profile, "bookmarks"))
+            .ok()
+            .flatten()
+            .unwrap_or_default();
         let mut marks: Vec<Bookmark> = serde_json::from_str(&raw).unwrap_or_default();
         marks.retain(Bookmark::valid);
         Ok(Json(json!(marks)))
@@ -215,5 +224,8 @@ async fn take_tv_open(
     let url = entry
         .filter(|(at, _)| at.elapsed() < OPEN_TTL)
         .map(|(_, url)| url);
-    Ok(([(CACHE_CONTROL, "private, no-store")], Json(json!({"url": url}))))
+    Ok((
+        [(CACHE_CONTROL, "private, no-store")],
+        Json(json!({"url": url})),
+    ))
 }

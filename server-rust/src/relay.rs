@@ -44,7 +44,11 @@ impl Relay {
         Self::start_via(target, trusted_host, None).await
     }
 
-    pub async fn start_via(target: Url, trusted_host: Option<String>, proxy: Option<&'static str>) -> std::io::Result<Self> {
+    pub async fn start_via(
+        target: Url,
+        trusted_host: Option<String>,
+        proxy: Option<&'static str>,
+    ) -> std::io::Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let token = hex::encode(rand::random::<[u8; 32]>());
         let prefix = format!("http://{}/{token}/", listener.local_addr()?);
@@ -147,8 +151,14 @@ async fn asset(
     if let Some(range) = headers.get("range") {
         request.insert("range", range.clone());
     }
-    let Ok(mut upstream) =
-        network::get_via(url, request, source.trusted_host.as_deref(), TIMEOUT, source.proxy).await
+    let Ok(mut upstream) = network::get_via(
+        url,
+        request,
+        source.trusted_host.as_deref(),
+        TIMEOUT,
+        source.proxy,
+    )
+    .await
     else {
         return StatusCode::BAD_GATEWAY.into_response();
     };

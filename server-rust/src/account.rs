@@ -140,14 +140,21 @@ async fn me(State(state): State<Shared>, Extension(principal): Extension<Princip
             .query_row(
                 "SELECT name, pin, kids FROM profiles WHERE id = ?",
                 [principal.profile],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, bool>(2)?)),
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, bool>(2)?,
+                    ))
+                },
             )
             .optional()?;
         let mut result = json!(principal);
         result["profileName"] = json!(profile.as_ref().map_or("Profile", |row| &row.0));
         result["profileKids"] = json!(profile.as_ref().map(|row| row.2));
         if state.capabilities.embedded() {
-            result["canRecord"] = json!(state.capabilities.dvr && crate::recordings::can_manage(state, principal));
+            result["canRecord"] =
+                json!(state.capabilities.dvr && crate::recordings::can_manage(state, principal));
         }
         result["locked"] = json!(
             profile
@@ -238,7 +245,10 @@ async fn update_device(
             return Err(ApiError::bad("name is required"));
         }
         return with_db(state, move |db, _| {
-            changed(db.execute("UPDATE devices SET name = ? WHERE id = ?", params![name, id])?)
+            changed(db.execute(
+                "UPDATE devices SET name = ? WHERE id = ?",
+                params![name, id],
+            )?)
         })
         .await;
     }

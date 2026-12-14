@@ -146,7 +146,10 @@ impl ServerHandle {
     }
 
     pub async fn document_sources(&self) -> Result<Vec<String>> {
-        anyhow::ensure!(self.shared.capabilities.embedded() && self.status().running, "start local hosting first");
+        anyhow::ensure!(
+            self.shared.capabilities.embedded() && self.status().running,
+            "start local hosting first"
+        );
         http::with_db(self.shared.clone(), |db, _| {
             let mut query = db.prepare(
                 "SELECT DISTINCT source FROM host_documents WHERE source LIKE 'content:%' ORDER BY source",
@@ -179,7 +182,8 @@ impl ServerHandle {
         let _scan = self.shared.scan_lock.lock().await;
         let source = crate::host_webdav::WebDav::new(address, username, password)?;
         let key = source.key();
-        let files = tokio::time::timeout(std::time::Duration::from_secs(12), source.list()).await??;
+        let files =
+            tokio::time::timeout(std::time::Duration::from_secs(12), source.list()).await??;
         let count =
             crate::scanner::apply_documents(&self.shared, key.clone(), "WebDAV".into(), files)
                 .await
@@ -311,11 +315,16 @@ pub async fn start(mut config: ServerConfig) -> Result<ServerHandle> {
         );
         std::fs::create_dir_all(&config.data_dir)?;
         if let Some(directory) = config.recording_dir.as_mut() {
-            let media = std::fs::canonicalize(&config.media_root).context("checking the read-only media root")?;
-            let selected = std::fs::canonicalize(&directory).context("checking the recording destination")?;
-            anyhow::ensure!(selected.is_dir() && !selected.starts_with(&media) && !media.starts_with(&selected),
-                "choose a recording destination separate from the media folder");
-            tempfile::NamedTempFile::new_in(&selected).context("the recording destination must be writable")?;
+            let media = std::fs::canonicalize(&config.media_root)
+                .context("checking the read-only media root")?;
+            let selected =
+                std::fs::canonicalize(&directory).context("checking the recording destination")?;
+            anyhow::ensure!(
+                selected.is_dir() && !selected.starts_with(&media) && !media.starts_with(&selected),
+                "choose a recording destination separate from the media folder"
+            );
+            tempfile::NamedTempFile::new_in(&selected)
+                .context("the recording destination must be writable")?;
             *directory = selected;
         }
         config.capabilities.dvr = config.recording_dir.is_some();
@@ -335,7 +344,11 @@ pub async fn start(mut config: ServerConfig) -> Result<ServerHandle> {
              VALUES ('This device',?1,?2,1,0)",
             rusqlite::params![hash, auth::now_ms()],
         )?;
-        local_device_id = Some(connection.query_row("SELECT id FROM devices WHERE token_hash=?1", [hash], |row| row.get::<_, i64>(0))?);
+        local_device_id = Some(connection.query_row(
+            "SELECT id FROM devices WHERE token_hash=?1",
+            [hash],
+            |row| row.get::<_, i64>(0),
+        )?);
     }
 
     let host_id = match db::setting(&connection, "hybrid_host_id")? {
@@ -497,7 +510,9 @@ async fn hybrid_host_stops_listener() -> Result<()> {
     let (release, finish) = std::sync::mpsc::channel();
     let worker = tokio::spawn(async move {
         http::with_db(worker_state, move |db, _| {
-            started.send(()).map_err(|_| http::ApiError::internal("test cancelled"))?;
+            started
+                .send(())
+                .map_err(|_| http::ApiError::internal("test cancelled"))?;
             finish.recv().map_err(http::ApiError::internal)?;
             db::set_setting(db, "fixture_shutdown_write", "committed")?;
             Ok(())
@@ -514,8 +529,14 @@ async fn hybrid_host_stops_listener() -> Result<()> {
         }
     })
     .await?;
-    assert!(!stopping.is_finished(), "pending database work must finish before Stop");
-    assert!(start(config()).await.is_err(), "pending database work still owns the database");
+    assert!(
+        !stopping.is_finished(),
+        "pending database work must finish before Stop"
+    );
+    assert!(
+        start(config()).await.is_err(),
+        "pending database work still owns the database"
+    );
     release.send(())?;
     worker.await?;
     stopping.await??;
@@ -608,23 +629,46 @@ async fn hybrid_capability_fixture() -> Result<()> {
         })).await
     });
     let fixture = tempfile::tempdir()?;
-    let mut config = ServerConfig::local(fixture.path().into(), fixture.path().into(), fixture.path());
+    let mut config =
+        ServerConfig::local(fixture.path().into(), fixture.path().into(), fixture.path());
     config.admin_token = Some("fixture-admin".into());
     config.local_device_token = Some("fixture-viewer".into());
     let host = start(config).await?;
     assert!(!host.status().capabilities.transcode);
     assert!(!host.status().capabilities.writable_media);
-    assert_eq!(host.add_webdav(&format!("http://{dav_addr}/films/"), String::new(), String::new()).await?, 1);
+    assert_eq!(
+        host.add_webdav(
+            &format!("http://{dav_addr}/films/"),
+            String::new(),
+            String::new()
+        )
+        .await?,
+        1
+    );
     let base = format!("http://{}", host.status().address);
     let client = reqwest::Client::new();
-    let recordings = client.post(format!("{base}/api/recordings"))
-        .bearer_auth("fixture-admin").json(&serde_json::json!({})).send().await?;
+    let recordings = client
+        .post(format!("{base}/api/recordings"))
+        .bearer_auth("fixture-admin")
+        .json(&serde_json::json!({}))
+        .send()
+        .await?;
     assert_eq!(recordings.status(), StatusCode::FORBIDDEN);
-    let playback: serde_json::Value = client.post(format!("{base}/api/media/1/playback"))
-        .bearer_auth("fixture-viewer").json(&serde_json::json!({})).send().await?.error_for_status()?.json().await?;
+    let playback: serde_json::Value = client
+        .post(format!("{base}/api/media/1/playback"))
+        .bearer_auth("fixture-viewer")
+        .json(&serde_json::json!({}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
     assert_eq!(playback["mode"], "direct");
-    let range = client.get(format!("{base}{}", playback["url"].as_str().unwrap()))
-        .header("range", "bytes=2-4").send().await?;
+    let range = client
+        .get(format!("{base}{}", playback["url"].as_str().unwrap()))
+        .header("range", "bytes=2-4")
+        .send()
+        .await?;
     assert_eq!(range.status(), StatusCode::PARTIAL_CONTENT);
     assert_eq!(range.text().await?, "234");
     upstream.abort();

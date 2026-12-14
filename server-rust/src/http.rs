@@ -601,13 +601,19 @@ async fn authorize(
                     | "download"
                     | "trickplay"
                     | "subtitles"
-            ) || (method != Method::GET && (
-                matches!(family, "library" | "libraries" | "settings")
-                || (family == "recordings" && !state.capabilities.dvr)
-                || (family == "live" && path != "/live/channels/{id}/playback" && (!state.capabilities.dvr || !matches!(
-                    path, "/live/sources" | "/live/sources/{id}" | "/live/sources/{id}/refresh" | "/live/channels/{id}"
-                )))
-            ))
+            ) || (method != Method::GET
+                && (matches!(family, "library" | "libraries" | "settings")
+                    || (family == "recordings" && !state.capabilities.dvr)
+                    || (family == "live"
+                        && path != "/live/channels/{id}/playback"
+                        && (!state.capabilities.dvr
+                            || !matches!(
+                                path,
+                                "/live/sources"
+                                    | "/live/sources/{id}"
+                                    | "/live/sources/{id}/refresh"
+                                    | "/live/channels/{id}"
+                            )))))
                 || matches!(path, "/library/issues" | "/libraries/browse")
                 || (family == "media"
                     && path != "/media/{id}/playback"

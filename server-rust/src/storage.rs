@@ -32,7 +32,13 @@ pub trait StorageProvider: Send + Sync {
     fn inspect_video(&self, _source: &str, _key: &str) -> io::Result<Option<DocumentVideo>> {
         Ok(None)
     }
-    fn prepare_mp4(&self, _source: &str, _key: &str, _max_height: Option<i64>, _encode: bool) -> io::Result<Option<String>> {
+    fn prepare_mp4(
+        &self,
+        _source: &str,
+        _key: &str,
+        _max_height: Option<i64>,
+        _encode: bool,
+    ) -> io::Result<Option<String>> {
         Ok(None)
     }
     fn open_mp4(&self, _source: &str, _key: &str, _ticket: &str) -> io::Result<ReadRegion> {
@@ -108,7 +114,8 @@ pub(crate) async fn open_media(
 }
 
 async fn document_location(
-    state: crate::http::Shared, path: &Path,
+    state: crate::http::Shared,
+    path: &Path,
 ) -> crate::http::ApiResult<(String, String)> {
     use crate::http::{ApiError, with_db};
     let path = path.to_str().ok_or_else(ApiError::missing)?.to_owned();
@@ -130,15 +137,31 @@ async fn playback_source(
     use crate::http::ApiError;
     if is_document(path) {
         let (source, key) = document_location(state, path).await?;
-        return if source.starts_with("content:") { Ok((source, key)) } else { Err(ApiError::missing()) };
+        return if source.starts_with("content:") {
+            Ok((source, key))
+        } else {
+            Err(ApiError::missing())
+        };
     }
-    if !state.recording_dir.as_deref().is_some_and(|directory| path.parent() == Some(directory)) {
+    if !state
+        .recording_dir
+        .as_deref()
+        .is_some_and(|directory| path.parent() == Some(directory))
+    {
         return Err(ApiError::missing());
     }
-    let file = path.file_name().and_then(|name| name.to_str())
-        .filter(|name| name.ends_with(".ts") && !name.starts_with('.') && !name.contains(['/', '\\']))
-        .ok_or_else(ApiError::missing)?.to_owned();
-    if !tokio::fs::canonicalize(path).await.is_ok_and(|canonical| canonical == path) {
+    let file = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| {
+            name.ends_with(".ts") && !name.starts_with('.') && !name.contains(['/', '\\'])
+        })
+        .ok_or_else(ApiError::missing)?
+        .to_owned();
+    if !tokio::fs::canonicalize(path)
+        .await
+        .is_ok_and(|canonical| canonical == path)
+    {
         return Err(ApiError::missing());
     }
     // The caller resolved a visible catalog item. A completed recording remains
@@ -147,28 +170,47 @@ async fn playback_source(
 }
 
 pub(crate) async fn prepare_playback_mp4(
-    state: crate::http::Shared, path: &Path, max_height: Option<i64>, encode: bool,
+    state: crate::http::Shared,
+    path: &Path,
+    max_height: Option<i64>,
+    encode: bool,
 ) -> Option<String> {
     let provider = state.storage.clone()?;
     let (source, key) = playback_source(state, path).await.ok()?;
     let seconds = if encode { 28 } else { 8 };
-    tokio::time::timeout(std::time::Duration::from_secs(seconds), tokio::task::spawn_blocking(move || {
-        provider.prepare_mp4(&source, &key, max_height, encode)
-    })).await.ok()?.ok()?.ok()?.filter(|ticket| {
-        ticket.len() == 32 && ticket.bytes().all(|byte| byte.is_ascii_hexdigit())
-    })
+    tokio::time::timeout(
+        std::time::Duration::from_secs(seconds),
+        tokio::task::spawn_blocking(move || {
+            provider.prepare_mp4(&source, &key, max_height, encode)
+        }),
+    )
+    .await
+    .ok()?
+    .ok()?
+    .ok()?
+    .filter(|ticket| ticket.len() == 32 && ticket.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
-pub(crate) async fn inspect_playback_video(state: crate::http::Shared, path: &Path) -> Option<DocumentVideo> {
+pub(crate) async fn inspect_playback_video(
+    state: crate::http::Shared,
+    path: &Path,
+) -> Option<DocumentVideo> {
     let provider = state.storage.clone()?;
     let (source, key) = playback_source(state, path).await.ok()?;
-    tokio::time::timeout(std::time::Duration::from_secs(3), tokio::task::spawn_blocking(move || {
-        provider.inspect_video(&source, &key)
-    })).await.ok()?.ok()?.ok()?
+    tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        tokio::task::spawn_blocking(move || provider.inspect_video(&source, &key)),
+    )
+    .await
+    .ok()?
+    .ok()?
+    .ok()?
 }
 
 pub(crate) async fn open_playback_mp4(
-    state: crate::http::Shared, path: &Path, ticket: String,
+    state: crate::http::Shared,
+    path: &Path,
+    ticket: String,
 ) -> crate::http::ApiResult<(File, u64, u64)> {
     use crate::http::ApiError;
     if ticket.len() != 32 || !ticket.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -210,10 +252,19 @@ async fn hybrid_document_range() -> anyhow::Result<()> {
     }
     impl StorageProvider for Source {
         fn list(&self, _source: &str) -> io::Result<Vec<StorageItem>> {
-            Ok([("stable-document", "Generated.mp4"), ("matroska", "Second.mkv"), ("vp9", "Third.webm")]
-                .into_iter().map(|(key, name)| StorageItem {
-                    key: key.into(), name: name.into(), length: self.size, duration: Some(1.0),
-                }).collect())
+            Ok([
+                ("stable-document", "Generated.mp4"),
+                ("matroska", "Second.mkv"),
+                ("vp9", "Third.webm"),
+            ]
+            .into_iter()
+            .map(|(key, name)| StorageItem {
+                key: key.into(),
+                name: name.into(),
+                length: self.size,
+                duration: Some(1.0),
+            })
+            .collect())
         }
         fn open(&self, _source: &str, key: &str) -> io::Result<ReadRegion> {
             assert!(matches!(key, "stable-document" | "matroska" | "vp9"));
@@ -224,9 +275,19 @@ async fn hybrid_document_range() -> anyhow::Result<()> {
             })
         }
         fn inspect_video(&self, _source: &str, key: &str) -> io::Result<Option<DocumentVideo>> {
-            Ok((key == "vp9").then(|| DocumentVideo { video: "vp9".into(), audio: Some("opus".into()), height: 1080 }))
+            Ok((key == "vp9").then(|| DocumentVideo {
+                video: "vp9".into(),
+                audio: Some("opus".into()),
+                height: 1080,
+            }))
         }
-        fn prepare_mp4(&self, source: &str, key: &str, max_height: Option<i64>, encode: bool) -> io::Result<Option<String>> {
+        fn prepare_mp4(
+            &self,
+            source: &str,
+            key: &str,
+            max_height: Option<i64>,
+            encode: bool,
+        ) -> io::Result<Option<String>> {
             assert_eq!(source, "content:fixture-root");
             assert_eq!(max_height, Some(720));
             Ok(match (key, encode) {
@@ -236,7 +297,11 @@ async fn hybrid_document_range() -> anyhow::Result<()> {
             })
         }
         fn open_mp4(&self, source: &str, key: &str, ticket: &str) -> io::Result<ReadRegion> {
-            if !matches!((key, ticket), ("matroska", "0123456789abcdef0123456789abcdef") | ("vp9", "0123456789abcdef0123456789abcdee")) {
+            if !matches!(
+                (key, ticket),
+                ("matroska", "0123456789abcdef0123456789abcdef")
+                    | ("vp9", "0123456789abcdef0123456789abcdee")
+            ) {
                 return Err(io::ErrorKind::NotFound.into());
             }
             self.open(source, key)
@@ -293,31 +358,64 @@ async fn hybrid_document_range() -> anyhow::Result<()> {
     assert_eq!(partial.status(), reqwest::StatusCode::PARTIAL_CONTENT);
     assert_eq!(partial.bytes().await?.as_ref(), &bytes[8..24]);
     let offer = |body: serde_json::Value| {
-        client.post(format!("{base}/api/media/2/playback"))
-            .bearer_auth("disposable-viewer").json(&body)
+        client
+            .post(format!("{base}/api/media/2/playback"))
+            .bearer_auth("disposable-viewer")
+            .json(&body)
     };
     let caps = serde_json::json!({"containers":["mp4"],"video":["h264"],"audio":["aac"]});
     let remux: serde_json::Value = offer(serde_json::json!({"caps":caps,"maxHeight":720}))
-        .send().await?.error_for_status()?.json().await?;
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
     let route = remux["url"].as_str().unwrap();
     assert!(route.starts_with("/api/stream/2/mp4/0123456789abcdef0123456789abcdef?"));
     assert_eq!(remux["conversion"], "remux");
-    let partial = client.get(format!("{base}{route}")).header("range", "bytes=8-23").send().await?;
+    let partial = client
+        .get(format!("{base}{route}"))
+        .header("range", "bytes=8-23")
+        .send()
+        .await?;
     assert_eq!(partial.status(), reqwest::StatusCode::PARTIAL_CONTENT);
     assert_eq!(partial.headers()["content-type"], "video/mp4");
     assert_eq!(partial.bytes().await?.as_ref(), &bytes[8..24]);
-    let own_container: serde_json::Value = offer(serde_json::json!({"caps":{"containers":["mkv"]}}))
-        .send().await?.error_for_status()?.json().await?;
-    assert!(own_container["url"].as_str().unwrap().starts_with("/api/stream/2?"));
-    assert_eq!(offer(serde_json::json!({"caps":caps,"maxHeight":720,"forceTranscode":true}))
-        .send().await?.status(), reqwest::StatusCode::FORBIDDEN);
-    let transcode: serde_json::Value = client.post(format!("{base}/api/media/3/playback"))
+    let own_container: serde_json::Value =
+        offer(serde_json::json!({"caps":{"containers":["mkv"]}}))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+    assert!(
+        own_container["url"]
+            .as_str()
+            .unwrap()
+            .starts_with("/api/stream/2?")
+    );
+    assert_eq!(
+        offer(serde_json::json!({"caps":caps,"maxHeight":720,"forceTranscode":true}))
+            .send()
+            .await?
+            .status(),
+        reqwest::StatusCode::FORBIDDEN
+    );
+    let transcode: serde_json::Value = client
+        .post(format!("{base}/api/media/3/playback"))
         .bearer_auth("disposable-viewer")
         .json(&serde_json::json!({"caps":caps,"maxHeight":720}))
-        .send().await?.error_for_status()?.json().await?;
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
     assert_eq!(transcode["conversion"], "transcode");
-    let partial = client.get(format!("{base}{}", transcode["url"].as_str().unwrap()))
-        .header("range", "bytes=8-23").send().await?;
+    let partial = client
+        .get(format!("{base}{}", transcode["url"].as_str().unwrap()))
+        .header("range", "bytes=8-23")
+        .send()
+        .await?;
     assert_eq!(partial.status(), reqwest::StatusCode::PARTIAL_CONTENT);
     assert_eq!(partial.bytes().await?.as_ref(), &bytes[8..24]);
     host.stop().await

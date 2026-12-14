@@ -278,8 +278,15 @@ impl Auth {
             && bool::from(sha(&self.sign_stream(id, expiration)).ct_eq(&sha(signature)))
     }
 
-    pub(crate) fn verify_live_transport(&self, channel: i64, expiration: i64, signature: &str) -> bool {
+    pub(crate) fn verify_live_transport(
+        &self,
+        channel: i64,
+        expiration: i64,
+        signature: &str,
+    ) -> bool {
         expiration.saturating_mul(1000) >= now_ms()
-            && bool::from(sha(&self.sign_live_transport(channel, expiration)).ct_eq(&sha(signature)))
+            && bool::from(
+                sha(&self.sign_live_transport(channel, expiration)).ct_eq(&sha(signature)),
+            )
     }
 }
