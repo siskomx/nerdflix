@@ -2,7 +2,7 @@
 
 Nerdflix is a self-hosted media library for the web, Windows, Android phones and Android TV. Browse movies, shows, music, photos, books and Live TV from one server, or combine libraries from several paired servers.
 
-**[v0.2.0](https://github.com/siskomx/nerdflix/releases/tag/v0.2.0) makes Rust the default server** for Docker Compose and the published AMD64 and ARM64 images. The Windows download uses Electron. The separate Tauri desktop and Android host builds remain previews.
+**[v0.2.1](https://github.com/siskomx/nerdflix/releases/tag/v0.2.1) is the current release.** Since v0.2.0, Rust is the default server for Docker Compose and the published AMD64 and ARM64 images. The Windows download uses Electron. The separate Tauri desktop and Android host builds remain previews.
 
 ## Choose a setup
 
@@ -16,7 +16,7 @@ For `nerdflix.local` and automatic discovery on TV, phone and desktop, see [LAN 
 
 For an existing installation, back up the data volume and database before upgrading. Stop the old server before opening its database with another build. Keep media read-only unless you intend to enable writes.
 
-To use the published image, set `HMP_IMAGE=ghcr.io/siskomx/nerdflix-server:0.2.0` in `.env`, run `docker compose pull server`, then `docker compose up -d --no-build`. The checkout mounts its own web assets, so use the matching tag. To build from source instead, run the following commands.
+To use the published image, set `HMP_IMAGE=ghcr.io/siskomx/nerdflix-server:0.2.1` in `.env`, run `docker compose pull server`, then `docker compose up -d --no-build`. The checkout mounts its own web assets, so use the matching tag. To build from source instead, run the following commands.
 
 ```bash
 cp .env.example .env     # edit MEDIA_DIR at least
@@ -36,7 +36,7 @@ npm test
 
 ### Windows without Docker
 
-**Windows app with hosting** — use the separate **Nerdflix Desktop Hybrid** installer. The original `Nerdflix.Setup.0.2.0.exe` is the Electron client and has no hosting controls. The two apps keep separate settings.
+**Windows app with hosting** — use the separate **Nerdflix Desktop Hybrid** installer. The original `Nerdflix.Setup.0.2.1.exe` is the Electron client and has no hosting controls. The two apps keep separate settings.
 
 1. In **Servers**, select **Host this device** to run a local library or **Mesh** to keep access to other paired servers too.
 2. Choose **Save mode**, then **Start hosting** and pick a media folder.
