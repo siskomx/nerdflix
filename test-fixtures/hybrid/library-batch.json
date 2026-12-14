@@ -1,0 +1,179 @@
+{
+  "request": {
+    "version": 1,
+    "generation": 8,
+    "mode": "home",
+    "sources": [
+      {
+        "owner": {
+          "serverId": "alpha",
+          "profileId": "1",
+          "session": "alpha-session"
+        },
+        "rows": {
+          "recent": [
+            {
+              "kind": "movie",
+              "id": "7",
+              "tmdbId": "41"
+            },
+            {
+              "kind": "movie",
+              "id": "9223372036854775807",
+              "tmdbId": "42"
+            },
+            {
+              "kind": "movie",
+              "id": "9223372036854775807",
+              "tmdbId": "42"
+            },
+            {
+              "kind": "episode",
+              "id": "9",
+              "tmdbId": "61",
+              "season": 0
+            },
+            {
+              "kind": "episode",
+              "id": "10",
+              "tmdbId": "62",
+              "season": 0,
+              "episode": 1
+            }
+          ],
+          "resume": [
+            {
+              "kind": "movie",
+              "id": "9223372036854775807",
+              "tmdbId": "42",
+              "progress": {
+                "pos": 180,
+                "duration": 1200,
+                "watched": false,
+                "resumable": true
+              }
+            }
+          ]
+        }
+      },
+      {
+        "owner": {
+          "serverId": "beta",
+          "profileId": "4",
+          "session": "beta-session"
+        },
+        "rows": {
+          "recent": [
+            {
+              "kind": "movie",
+              "id": "7",
+              "tmdbId": "43"
+            },
+            {
+              "kind": "movie",
+              "id": "9223372036854775807",
+              "tmdbId": "42",
+              "watchlist": true
+            },
+            {
+              "kind": "episode",
+              "id": "9",
+              "tmdbId": "61",
+              "season": 0
+            },
+            {
+              "kind": "episode",
+              "id": "10",
+              "tmdbId": "62",
+              "season": 0,
+              "episode": 1
+            }
+          ],
+          "resume": [
+            {
+              "kind": "movie",
+              "id": "9223372036854775807",
+              "tmdbId": "42",
+              "progress": {
+                "pos": 420,
+                "duration": 1200,
+                "watched": false,
+                "resumable": true
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "selections": {
+      "[\"movie\",\"42\"]": {
+        "owner": {
+          "serverId": "beta",
+          "profileId": "4",
+          "session": "beta-session"
+        },
+        "kind": "movie",
+        "id": "9223372036854775807"
+      }
+    },
+    "action": {
+      "reference": {
+        "owner": {
+          "serverId": "beta",
+          "profileId": "4",
+          "session": "beta-session"
+        },
+        "kind": "movie",
+        "id": "9223372036854775807"
+      },
+      "saved": false
+    }
+  },
+  "expected": {
+    "recentOwners": [
+      [
+        "alpha"
+      ],
+      [
+        "alpha",
+        "beta"
+      ],
+      [
+        "alpha"
+      ],
+      [
+        "alpha",
+        "beta"
+      ],
+      [
+        "beta"
+      ],
+      [
+        "beta"
+      ]
+    ],
+    "selected": {
+      "owner": {
+        "serverId": "beta",
+        "profileId": "4",
+        "session": "beta-session"
+      },
+      "kind": "movie",
+      "id": "9223372036854775807"
+    }
+  },
+  "progress": {
+    "rewind": {
+      "pos": 90,
+      "duration": 1200,
+      "watched": false,
+      "resumable": true
+    },
+    "complete": {
+      "pos": 1200,
+      "duration": 1200,
+      "watched": true,
+      "resumable": false
+    }
+  }
+}
