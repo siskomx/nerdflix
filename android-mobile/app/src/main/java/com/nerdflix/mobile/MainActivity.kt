@@ -25,6 +25,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.core.content.pm.PackageInfoCompat
 import org.json.JSONObject
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
+import com.nerdflix.discovery.advertisedServers
 
 /** The phone app is the web UI in a WebView: ask for the server address once, then load it. Pairing and everything else happens in the page. */
 class MainActivity : ComponentActivity() {
@@ -85,7 +88,7 @@ class MainActivity : ComponentActivity() {
 
     private fun askAddress(error: String? = null) {
         val box = EditText(this).apply {
-            hint = "192.168.1.20:8080 or your tailnet name"; setTextColor(Color.WHITE); setHintTextColor(Color.GRAY)
+            hint = "nerdflix.local:8080 or your tailnet name"; setTextColor(Color.WHITE); setHintTextColor(Color.GRAY)
             inputType = InputType.TYPE_TEXT_VARIATION_URI; setSingleLine(); setText(prefs.getString("url", ""))
         }
         val msg = TextView(this).apply { setTextColor(Color.LTGRAY); text = error ?: "Enter the address of your Nerdflix server." }
@@ -93,10 +96,30 @@ class MainActivity : ComponentActivity() {
             text = "Connect"
             setOnClickListener { if (box.text.isNotBlank()) { val u = normalize(box.text.toString()); prefs.edit().putString("url", u).apply(); openWeb(u) } }
         }
+        val search = Button(this).apply {
+            text = "Find servers nearby"
+            setOnClickListener {
+                isEnabled = false
+                text = "Searching…"
+                lifecycleScope.launch {
+                    val choices = advertisedServers(this@MainActivity)
+                    if (!box.isAttachedToWindow) return@launch
+                    isEnabled = true
+                    text = "Find servers nearby"
+                    if (choices.isEmpty()) {
+                        msg.text = "No servers found. Check Wi-Fi or enter the address."
+                    } else {
+                        android.app.AlertDialog.Builder(this@MainActivity).setTitle("Choose a server")
+                            .setItems(choices.toTypedArray()) { _, index -> box.setText(choices[index]) }
+                            .show()
+                    }
+                }
+            }
+        }
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(64, 64, 64, 64); setBackgroundColor(Color.BLACK)
             addView(TextView(context).apply { text = "Nerdflix"; textSize = 28f; setTextColor(Color.WHITE) })
-            addView(msg); addView(box); addView(go)
+            addView(msg); addView(box); addView(go); addView(search)
         })
     }
 

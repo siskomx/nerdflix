@@ -304,6 +304,14 @@ fn discovery_client() -> Result<Client> {
 }
 
 pub async fn discover_servers() -> Result<Vec<String>> {
+    let client = discovery_client()?;
+    let origins = tokio::task::spawn_blocking(nerdflix_client::mdns::browse)
+        .await
+        .unwrap_or_default();
+    let advertised = discover(&client, origins).await;
+    if !advertised.is_empty() {
+        return Ok(advertised);
+    }
     let ips = if_addrs::get_if_addrs()?.into_iter().filter_map(|address| {
         if let std::net::IpAddr::V4(ip) = address.ip() {
             Some(ip)
@@ -311,7 +319,7 @@ pub async fn discover_servers() -> Result<Vec<String>> {
             None
         }
     });
-    Ok(discover(&discovery_client()?, addresses(private_prefixes(ips))).await)
+    Ok(discover(&client, addresses(private_prefixes(ips))).await)
 }
 
 async fn discover(client: &Client, origins: Vec<String>) -> Vec<String> {

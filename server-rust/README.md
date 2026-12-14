@@ -1,5 +1,7 @@
 # Nerdflix Rust server
 
+To advertise `nerdflix.local` and the server's HTTP port on a trusted LAN, see [mDNS for native, Docker and Unraid deployments](../docs/mdns.md).
+
 See the [release checklist](../docs/rust-port/release.md) for the packaged checks, deployment sequence and rollback procedure. The [verification ledger](../docs/rust-port/progress.md) records the tested platforms and remaining environment checks.
 
 The Rust binary serves the existing web client and API and opens the existing Nerdflix SQLite database. The compatibility suite runs both servers against copies of the same SQLite fixture. The published image and default Compose file still select the TypeScript server. The Rust Compose override selects the native binary.

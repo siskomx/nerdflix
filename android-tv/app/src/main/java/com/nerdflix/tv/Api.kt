@@ -161,8 +161,9 @@ object Api {
 
     class Unauthorized : Exception("unauthorized")
 
-    suspend fun startPairing(name: String) = json.decodeFromString<Pairing>(call("POST", "/api/pair/start", """{"name":"$name"}"""))
-    suspend fun poll(p: Pairing) = json.decodeFromString<Poll>(call("POST", "/api/pair/poll", """{"code":"${p.code}","pollSecret":"${p.pollSecret}"}"""))
+    // A newly selected server is unpaired. Don't send a saved bearer or fail over to another server.
+    suspend fun startPairing(name: String) = json.decodeFromString<Pairing>(callOnce("POST", "/api/pair/start", """{"name":"$name"}""", tok = ""))
+    suspend fun poll(p: Pairing) = json.decodeFromString<Poll>(callOnce("POST", "/api/pair/poll", """{"code":"${p.code}","pollSecret":"${p.pollSecret}"}""", tok = ""))
     /** Per-profile PIN (set in the web app): asked before switching to a saved profile that has one. Checked with that profile's own token. */
     suspend fun lockedFor(a: Account) = runCatching { json.decodeFromString<Me>(call("GET", "/api/me", tok = a.token)).locked }.getOrDefault(false)
     suspend fun verifyPin(a: Account, pin: String) = runCatching { call("POST", "/api/profile/pin/verify", """{"pin":"$pin"}""", a.token) }.isSuccess

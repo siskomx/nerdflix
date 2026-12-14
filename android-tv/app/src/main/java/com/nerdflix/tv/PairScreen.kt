@@ -60,7 +60,9 @@ fun PairScreen(onPaired: () -> Unit) {
     var search by remember { mutableIntStateOf(0) }
     // Look for the server on this network: on opening, and again on request. One hit fills the address in.
     LaunchedEffect(search) {
-        searching = true; found = runCatching { findServers() }.getOrDefault(emptyList()); searching = false
+        searching = true
+        found = com.nerdflix.discovery.advertisedServers(ctx).ifEmpty { findServers() }
+        searching = false
         if (found.size == 1 && (address.isBlank() || address == Api.base)) address = found[0]
     }
 
@@ -85,7 +87,7 @@ fun PairScreen(onPaired: () -> Unit) {
             Text("Nerdflix", fontSize = 36.sp)
             val p = pairing
             if (p == null) {
-                Text("Type the server address (digits and dots with the keypad, or a tailnet name with the keyboard)", color = Color(0xFFAAAAAA))
+                Text("Choose a server or enter an address such as nerdflix.local:8080", color = Color(0xFFAAAAAA))
                 Box(Modifier.background(Color(0xFF222222), RoundedCornerShape(8.dp)).padding(16.dp)) {
                     BasicTextField(address, { address = it }, singleLine = true, modifier = Modifier.onPreviewKeyEvent { if (it.type == KeyEventType.KeyDown && it.key == Key.DirectionDown) { focus.moveFocus(FocusDirection.Down); true } else false }, textStyle = TextStyle(color = Color.White, fontSize = 24.sp),
                         cursorBrush = SolidColor(Color.White), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go), keyboardActions = KeyboardActions(onGo = { if (address.isNotBlank()) attempt++ }))

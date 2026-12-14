@@ -8,6 +8,7 @@ plugins {
 }
 
 android {
+    sourceSets["main"].java.srcDir("../../android-shared/src/main/java")
     namespace = "com.nerdflix.tv"
     compileSdk = 36
     defaultConfig {

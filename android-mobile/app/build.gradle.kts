@@ -6,6 +6,7 @@ plugins {
 }
 
 android {
+    sourceSets["main"].java.srcDir("../../android-shared/src/main/java")
     namespace = "com.nerdflix.mobile"
     compileSdk = 36
     defaultConfig {
@@ -25,6 +26,7 @@ android {
 }
 
 dependencies {
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("androidx.activity:activity:1.10.1")
     implementation("androidx.core:core-ktx:1.16.0")
 }

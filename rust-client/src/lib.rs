@@ -1,3 +1,5 @@
+pub mod mdns;
+
 use std::{collections::HashSet, future::Future, time::Duration};
 
 use serde::{Deserialize, Serialize};

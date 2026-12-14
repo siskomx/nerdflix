@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+mdns-sd = { version = "0.21.7", default-features = false }
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["time"] }
 url = "2"
