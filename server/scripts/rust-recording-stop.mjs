@@ -96,16 +96,21 @@ function verifyStopped(recording, scheduled) {
 
 try {
   for (const path of [data, media, inputs]) mkdirSync(path);
-  // Docker runs the candidate as UID 1000, which may differ from the test runner.
-  chmodSync(data, 0o777);
-  chmodSync(media, 0o777);
+  // The host probes private recordings and removes the bind mounts after shutdown.
+  // Match the Linux runner's identity without ever switching the image to root.
+  const user = process.platform === "linux" && process.getuid() !== 0
+    ? ["--user", `${process.getuid()}:${process.getgid()}`] : [];
+  if (!user.length) {
+    chmodSync(data, 0o777);
+    chmodSync(media, 0o777);
+  }
   execFileSync("ffmpeg", [
     "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25",
     "-t", "90", "-c:v", "libx264", "-threads", "2", "-preset", "ultrafast", "-g", "50", "-pix_fmt", "yuv420p",
     "-b:v", "1400k", "-minrate", "1400k", "-maxrate", "1400k", "-bufsize", "1400k", "-f", "mpegts", join(inputs, "feed.ts"),
   ], { timeout: 40000 });
   writeFileSync(join(inputs, "lineup.m3u"), "#EXTM3U\n#EXTINF:-1,Recording shutdown fixture\n" + upstream + "/feed.ts\n");
-  container = docker("run", "-d", "--publish", "127.0.0.1::8080", "--env", "HW_ENCODER=off", "--env", "ADMIN_TOKEN=" + token,
+  container = docker("run", "-d", ...user, "--publish", "127.0.0.1::8080", "--env", "HW_ENCODER=off", "--env", "ADMIN_TOKEN=" + token,
     "--mount", "type=bind,source=" + data + ",target=/data",
     "--mount", "type=bind,source=" + media + ",target=/media",
     "--mount", "type=bind,source=" + inputs + ",target=/fixture,readonly", image);
