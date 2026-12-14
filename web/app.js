@@ -558,9 +558,9 @@ const views = {
     const guideAt = () => api(`/api/tv/guide?at=${at}&hours=${hours}`).catch(() => []);
     let lib = await guideAt();
     let group = "", q = "", country = "", language = "", onlyFavs = false, rows = [], groups = [];
-    let countries = [], languages = [], recent = [];
+    let countries = [], languages = [], recent = [], showUnavailable = false;
     const recentRail = h("div", { class: "actions" });
-    const liveQuery = () => { const p = new URLSearchParams({ at, hours, limit: 200, radio: "no" }); if (group) p.set("group", group); if (q) p.set("q", q); if (country) p.set("country", country); if (language) p.set("lang", language); if (onlyFavs) p.set("ids", [...favs].filter((k) => k[0] === "l").map((k) => k.slice(1)).join(",") || "0"); return p; };
+    const liveQuery = () => { const p = new URLSearchParams({ at, hours, limit: 200, radio: "no" }); if (group) p.set("group", group); if (q) p.set("q", q); if (country) p.set("country", country); if (language) p.set("lang", language); if (showUnavailable) p.set("unavailable", "1"); if (onlyFavs) p.set("ids", [...favs].filter((k) => k[0] === "l").map((k) => k.slice(1)).join(",") || "0"); return p; };
     const pct = (t) => Math.max(0, Math.min(100, ((t - at) / win) * 100));
     const clock = (t) => new Date(t).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
     const onNow = (b) => b.start <= Date.now() && Date.now() < b.end;
@@ -579,7 +579,7 @@ const views = {
     // The preview video follows the channel you rest on after a short pause (so a quick sweep does not churn tuners); the first favourite, else the first live channel, starts by itself.
     let dwell = 0, onair = null, timer = 0, generation = 0;
     leave = () => { clearTimeout(dwell); clearTimeout(timer); prev.stop(); };
-    const follow = (r) => { clearTimeout(dwell); if (r.live && r.key !== onair) dwell = setTimeout(() => { if (current()) { onair = r.key; prev.live({ id: r.id, name: r.name }); } }, 300); };
+    const follow = (r) => { clearTimeout(dwell); if (r.live && r.available !== false && r.key !== onair) dwell = setTimeout(() => { if (current()) { onair = r.key; prev.live({ id: r.id, name: r.name }); } }, 300); };
     const stopThen = (f) => () => { if (current()) { prev.stop(); onair = null; f(); } };
     const show = (r, b) => b ? prev.show({ title: b.title + (b.n > 1 ? ` (+${b.n - 1} more)` : ""), meta: `${r.label} ${r.name} · ${clock(b.start)}–${clock(b.end)}${onNow(b) ? " · on now" : ""}`, text: b.text, image: b.image, watch: r.tune, record: canRecord && r.live && b.n === 1 && b.end > Date.now() ? (series, o) => session.action("/api/recordings", { method: "POST", body: { channelId: r.id, title: b.title, start: b.start, stop: b.end, series, ...o } }).then(() => toast(series ? "Every airing will be recorded" : "Scheduled"), (e) => toast(e.message)) : null }) : prev.show({ title: r.name, meta: `${r.label} ${r.name} · no guide data`, watch: r.tune });
     const draw = () => {
@@ -593,7 +593,7 @@ const views = {
             saveFavs().catch((e) => toast(e.message));
             onlyFavs ? load() : draw();
           } }, "★"),
-          h("span", { class: "tvn" }, r.label), h("button", { class: "tvname linkish", onclick: r.tune }, r.name),
+          h("span", { class: "tvn" }, r.label), h("button", { class: "tvname linkish", onclick: r.tune }, r.name + (r.available === false ? " · Unavailable" : "")),
           isAdmin && r.live ? h("button", { class: "star hide", title: "Hide this channel", "aria-label": "Hide " + r.name, onclick: async () => { try { await session.action("/api/live/channels/" + r.id, { method: "PUT", body: { hidden: true } }); load(); } catch (e) { toast(e.message); } } }, "✕") : null),
         h("div", { class: "tvtrack" }, r.slots.length ? r.slots.map((b) => {
           const l = pct(b.start), w = pct(b.end) - l;
@@ -663,7 +663,7 @@ const views = {
       h("div", { class: "actions" }, search, groups.length ? sel : null,
         countries.length ? picker("Country", countries.map(c => [c, c]), c => country = c) : null,
         languages.length ? picker("Language", [["mine", "My languages"], ...languages.map(l => [l, l])], l => language = l) : null,
-        btn("Retry", "", load), jump, h("label", null, h("input", { type: "checkbox", onchange: (e) => { onlyFavs = e.target.checked; load(); } }), " Favourites only"), importButton, recordingsLink(), note),
+        btn("Retry", "", load), btn("Unavailable channels", "", () => { showUnavailable = !showUnavailable; load(); }), jump, h("label", null, h("input", { type: "checkbox", onchange: (e) => { onlyFavs = e.target.checked; load(); } }), " Favourites only"), importButton, recordingsLink(), note),
       grid);
   },
   live(arg, session) { return views.tv(arg, session); },
@@ -1224,7 +1224,7 @@ const views = {
       admin ? keysPanel(await api("/api/keys")) : null, admin ? dnsPanel(await api("/api/dns")) : null, mgr ? await librariesPanel() : null, mgr ? await uploadPanel() : null, admin ? await webSourcesPanel(session) : null, issues && issuesPanel(issues), mgr ? duplicatesPanel() : null, admin ? backupPanel() : null),
     admin ? await remoteTab() : null,
     mgr ? tab("Channels", await channelsPanel()) : null,
-    mgr ? tab("Live TV", await liveSourcesPanel(), admin ? await vpnPanel(session) : null, admin ? await sharingAppsPanel() : null) : null,
+    mgr ? tab("Live TV", await liveSourcesPanel(admin), admin ? await vpnPanel(session) : null, admin ? await sharingAppsPanel() : null) : null,
     admin ? tab("Profiles", profilesPanel(profiles), pinPanel((await api("/api/pin")).set)) : null,
     tab("Audio", languagePanel(prefs), levelingPanel(admin), equalizerPanel(), admin ? scrobblePanel(await api("/api/scrobble")) : null)].filter(Boolean);
     const names = panes.map((p) => p.dataset.tab);
@@ -1752,7 +1752,7 @@ async function sharingAppsPanel() {
 }
 
 // Live TV sources (admin): HDHomeRun tuner, Xtream Codes login or an M3U list. Passwords are write-only; the server never sends them back.
-async function liveSourcesPanel() {
+async function liveSourcesPanel(admin) {
   const srcs = await api("/api/live/sources");
   const type = h("select", { "aria-label": "Source type" }, [["hdhomerun", "HDHomeRun tuner"], ["xtream", "IPTV (Xtream Codes)"], ["m3u", "M3U list"]].map(([v, l]) => h("option", { value: v }, l)));
   const name = h("input", { placeholder: "Name", maxLength: 60, "aria-label": "Source name" });
@@ -1761,8 +1761,13 @@ async function liveSourcesPanel() {
   const pass = h("input", { type: "password", placeholder: "Password", "aria-label": "Password", autocomplete: "new-password" });
   const epg = h("input", { placeholder: "Guide (XMLTV) address, optional", "aria-label": "Guide address", autocomplete: "off" });
   const paste = h("textarea", { placeholder: "…or paste the M3U list here", rows: 3, "aria-label": "M3U list text" });
+  const vpn = h("input", { type: "checkbox" });
+  const publicStreams = h("input", { type: "checkbox" });
+  const publicOption = h("label", null, publicStreams, " Public unauthenticated streams");
+  vpn.onchange = () => { if (vpn.checked) publicStreams.checked = false; publicStreams.disabled = vpn.checked; };
   const sync = () => {
     const t = type.value;
+    publicOption.hidden = t !== "m3u";
     url.placeholder = t === "hdhomerun" ? "Tuner IP, e.g. 192.168.1.50" : t === "xtream" ? "Server, e.g. http://host:8080" : "List address (http…)";
     for (const e of [user, pass]) e.hidden = t !== "xtream";
     for (const e of [epg, paste]) e.hidden = t !== "m3u";
@@ -1777,7 +1782,7 @@ async function liveSourcesPanel() {
   });
   const add = btn("Add source", "primary", async () => {
     try {
-      const body = { type: type.value, name: name.value, url: url.value || undefined, username: user.value || undefined, password: pass.value || undefined, epgUrl: epg.value || undefined, content: paste.value || undefined };
+      const body = { type: type.value, name: name.value, url: url.value || undefined, username: user.value || undefined, password: pass.value || undefined, epgUrl: epg.value || undefined, content: paste.value || undefined, vpn: vpn.checked, publicStreams: type.value === "m3u" && publicStreams.checked };
       const s = await api("/api/live/sources", { method: "POST", body });
       pass.value = ""; paste.value = "";
       await refresh(s.id);
@@ -1801,10 +1806,23 @@ async function liveSourcesPanel() {
         if (!Object.keys(body).length) return;
         try { await api("/api/live/sources/" + s.id, { method: "PUT", body }); toast("Saved"); route(); } catch (e) { toast(e.message); }
       }),
+      btn(s.vpn ? "Turn VPN off" : "Use VPN", "", async () => {
+        try { await api("/api/live/sources/" + s.id, { method: "PUT", body: { vpn: !s.vpn } }); route(); }
+        catch (e) { toast(e.message); }
+      }),
+      s.type === "m3u" && !s.vpn ? btn(s.publicStreams ? "Keep streams private" : "Allow offline streams", "", async () => {
+        if (!s.publicStreams && !confirm("This shares unauthenticated public stream URLs with signed-in viewers.")) return;
+        try { await api("/api/live/sources/" + s.id, { method: "PUT", body: { publicStreams: !s.publicStreams } }); route(); }
+        catch (e) { toast(e.message); }
+      }) : null,
       btn(s.enabled ? "Turn off" : "Turn on", "", async () => { await api("/api/live/sources/" + s.id, { method: "PUT", body: { enabled: !s.enabled } }); route(); }),
       btn("Delete", "", async () => { if (confirm(`Delete “${s.name}” and its channels?`)) { await api("/api/live/sources/" + s.id, { method: "DELETE" }); route(); } })))) : h("p", { class: "note" }, "No sources yet."),
     hiddenChannels,
-    h("div", { class: "actions" }, type, name, url, user, pass, epg), paste, h("div", { class: "actions" }, add, find));
+    h("div", { class: "actions" }, type, name, url, user, pass, epg, h("label", null, vpn, " Use VPN"), publicOption), paste,
+    h("div", { class: "actions" }, add, find, admin ? btn("Check live channels", "", async () => {
+      try { await api("/api/live/check", { method: "POST" }); toast("Checking enabled playlist channels."); }
+      catch (e) { toast(e.message); }
+    }) : null));
 }
 
 // Preview strip above a guide grid: shows the programme under the pointer/focus (or the one on now), with a Watch button.
@@ -1838,7 +1856,7 @@ function guidePreview(sourceSession = null) {
     const mine = ++gen; cur = ch.id; owner = session; sid = null;
     drop(); who.textContent = ch.name; vbox.hidden = false;
     try {
-      const pb = await session.api(`/api/live/channels/${ch.id}/playback`, { method: "POST", body: { replace: old, transport: liveTransport() } });
+      const pb = await session.api(`/api/live/channels/${ch.id}/playback`, { method: "POST", body: { replace: old, transport: liveTransport(), preview: true } });
       if (mine !== gen || !session.isCurrent()) {
         release(session, pb.sid);
         if (mine === gen) stop();

@@ -53,7 +53,7 @@ fun LiveChannel.asItem() = Item(id = -id, type = "live", title = name, art = log
 @Serializable data class LiveGuide(val channels: List<LiveChannel> = emptyList(),
     val countries: List<String> = emptyList(), val langs: List<String> = emptyList(), val recent: List<Int> = emptyList())
 @Serializable data class Found(val items: List<Item> = emptyList(), val shows: List<Show> = emptyList())
-@Serializable data class Me(val profileName: String = "Profile", val locked: Boolean = false)
+@Serializable data class Me(val profileName: String = "Profile", val locked: Boolean = false, val profile: Int = 0, val kind: String? = null)
 @Serializable data class Account(val name: String, val token: String)
 @Serializable data class Pairing(val code: String, val pollSecret: String)
 @Serializable data class Poll(val status: String, val token: String? = null)
@@ -345,6 +345,11 @@ object Api {
 
     internal suspend fun saveLook(owner: PlaybackOwner, field: String, value: JsonPrimitive): TvLook =
         json.decodeFromString(mediaCall(owner, "PUT", "/api/profile/look", buildJsonObject { put(field, value) }.toString()))
+
+    internal suspend fun profileViewer(owner: PlaybackOwner): Me = json.decodeFromString(mediaCall(owner, "GET", "/api/me"))
+
+    internal suspend fun saveAvatar(owner: PlaybackOwner, profile: Int, avatar: String) =
+        mediaCall(owner, "PUT", "/api/profiles/$profile", buildJsonObject { put("avatar", avatar) }.toString())
 
     internal suspend fun contentLanguages(owner: PlaybackOwner): TvLanguages =
         json.decodeFromString(mediaCall(owner, "GET", "/api/profile/langs"))

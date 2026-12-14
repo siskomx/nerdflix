@@ -3,7 +3,7 @@
   "identifier": "local.nerdflix.desktop.hybrid",
   "bundle": { "active": false },
   "app": {
-    "security": { "csp": "default-src 'none'; script-src 'self'; style-src 'self'; img-src http: https:; media-src http://127.0.0.1:*; base-uri 'none'; connect-src ipc: http://ipc.localhost; form-action 'none'; frame-ancestors 'none'" },
+    "security": { "csp": "default-src 'none'; script-src 'self'; style-src 'self'; img-src http: https:; media-src http://127.0.0.1:*; base-uri 'none'; connect-src ipc: http://ipc.localhost https://api.themoviedb.org; form-action 'none'; frame-ancestors 'none'" },
     "windows": [{ "label": "setup", "create": false, "title": "Nerdflix libraries", "url": "index.html", "width": 980, "height": 720, "resizable": true }]
   }
 }

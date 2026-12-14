@@ -22,6 +22,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
 import com.nerdflix.host.browserAddress
+import com.nerdflix.host.browserShield
+import com.nerdflix.host.saveBrowserShield
 import com.nerdflix.host.configureExternalBrowser
 import com.nerdflix.host.protectedPlayback
 import androidx.compose.foundation.shape.CircleShape
@@ -249,7 +251,11 @@ fun BrowserTab(onPlayUrl: (url: String, referer: String, title: String) -> Unit 
             Button(onClick = { cursor = !cursor; if (cursor) web?.requestFocus() }) { Text(if (cursor) "◎ ●" else "◎") }
             if (found.isNotEmpty()) Button(onClick = { vidPanel = !vidPanel; panel = false }) { Text("▶ ${found.size}") }
             Button(onClick = { panel = !panel; vidPanel = false }) { Text(if (panel) "★ ●" else "★") }
-            Button(onClick = { ads = !ads }) { Text(if (ads) "Hide ads ✓" else "Hide ads") }
+            Button(onClick = {
+                ads = !ads
+                (ctx as? android.app.Activity)?.let { saveBrowserShield(it, web?.url, ads) }
+                web?.reload()
+            }) { Text(if (ads) "Hide ads ✓" else "Hide ads") }
             Button(onClick = { zoom(1f / 1.15f) }) { Text("－") }
             Button(onClick = { zoom(1.15f) }) { Text("＋") }
             Button(onClick = { goFull() }) { Text(if (videos > 0) "⛶ ●" else "⛶") }
@@ -289,8 +295,8 @@ fun BrowserTab(onPlayUrl: (url: String, referer: String, title: String) -> Unit 
             }
         }) {
         AndroidView(factory = { c -> WebView(c).apply {
-            settings.javaScriptEnabled = true; settings.domStorageEnabled = true; settings.mediaPlaybackRequiresUserGesture = false
             (ctx as? android.app.Activity)?.let { configureExternalBrowser(this, it) }
+            settings.javaScriptEnabled = true; settings.domStorageEnabled = true; settings.mediaPlaybackRequiresUserGesture = false
             settings.setSupportZoom(true); settings.builtInZoomControls = true; settings.displayZoomControls = false
             settings.loadWithOverviewMode = true; settings.useWideViewPort = true
             settings.userAgentString = settings.userAgentString.replace("; wv", "").replace(Regex(" Version/[0-9.]+"), "") // look like a full browser, as Firefox TV did; "wv" makes some sites serve a degraded page
@@ -316,7 +322,9 @@ fun BrowserTab(onPlayUrl: (url: String, referer: String, title: String) -> Unit 
                     return if (blk) WebResourceResponse("text/plain", "utf-8", java.io.ByteArrayInputStream(ByteArray(0))) else null
                 }
                 override fun onPageFinished(v: WebView, url: String?) { if (zoomPct != 100) applyZoom(v) }
-                override fun doUpdateVisitedHistory(v: WebView, url: String, isReload: Boolean) { if (url != lastUrl) found.clear(); lastUrl = url; addr = url; canBack = v.canGoBack(); canFwd = v.canGoForward() }
+                override fun doUpdateVisitedHistory(v: WebView, url: String, isReload: Boolean) { if (url != lastUrl) found.clear()
+                    lastUrl = url; addr = url; canBack = v.canGoBack(); canFwd = v.canGoForward()
+                    ads = (ctx as? android.app.Activity)?.let { browserShield(it, url) } ?: true }
             }
             loadUrl(lastUrl); web = this
         } }, modifier = Modifier.fillMaxSize(), onRelease = { it.destroy() })

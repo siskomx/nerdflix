@@ -302,14 +302,14 @@ impl Playback {
         }
     }
 
-    fn start(&self, path: &Path, plan: &Plan, start: f64) -> std::io::Result<String> {
+    fn start(&self, path: &Path, plan: &Plan, start: f64, candidate: Encoder) -> std::io::Result<String> {
         let dir = tempfile::Builder::new()
             .prefix("session-")
             .tempdir_in(&self.dir)?;
         let mut command = command(&self.ffmpeg);
         command.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
         let encoder = if plan.video == "h264" {
-            self.encoder
+            candidate
         } else {
             Encoder::Software
         };
@@ -445,6 +445,27 @@ impl Playback {
             }),
         );
         Ok(id)
+    }
+
+    async fn start_file(&self, path: &Path, plan: &Plan, start: f64) -> std::io::Result<(String, Encoder)> {
+        if plan.video != "h264" || self.encoder == Encoder::Software {
+            return self.start(path, plan, start, Encoder::Software).map(|id| (id, Encoder::Software));
+        }
+        if let Ok(id) = self.start(path, plan, start, self.encoder) {
+            // A missing or rejected hardware context tends to fail at startup.
+            // Keep normal HLS startup asynchronous once the child accepts it.
+            sleep(Duration::from_millis(400)).await;
+            if let Some(session) = self.session(&id, false) {
+                let rejected = session.child.lock().unwrap().try_wait().is_ok_and(|status| {
+                    status.is_some_and(|exit| !exit.success())
+                });
+                if !rejected {
+                    return Ok((id, self.encoder));
+                }
+            }
+            self.stop(&id);
+        }
+        self.start(path, plan, start, Encoder::Software).map(|id| (id, Encoder::Software))
     }
 
     pub async fn live(
@@ -2178,11 +2199,12 @@ fn preferred_subtitle(subs: &[Value], heard: Option<&Value>, prefs: &Value) -> O
 async fn play(
     State(state): State<Shared>,
     Extension(p): Extension<Principal>,
+    Extension(peer): Extension<std::net::IpAddr>,
     RoutePath(id): RoutePath<i64>,
     headers: HeaderMap,
     body: Option<Json<Value>>,
 ) -> ApiResult<Response> {
-    let (row, prefs, limits) = with_db(state.clone(), move |db, _| {
+    let (row, prefs, limits, pangolin) = with_db(state.clone(), move |db, _| {
         let limits = db
             .query_row(
                 "SELECT max_streams, max_height, hours_from, hours_to FROM profiles WHERE id = ?",
@@ -2202,6 +2224,7 @@ async fn play(
             playback_row(db, id, p.profile)?,
             prefs(db, p.profile)?,
             limits,
+            crate::db::setting(db, "pangolin_url")?,
         ))
     })
     .await?;
@@ -2248,7 +2271,29 @@ async fn play(
         row["acodec"] = json!(format.audio);
         row["height"] = json!(format.height);
     }
-    let opts = body.map_or(Value::Null, |Json(value)| value);
+    let mut opts = body.map_or_else(|| json!({}), |Json(value)| value);
+    let peer = match peer {
+        std::net::IpAddr::V6(address) => address.to_ipv4_mapped().map_or(peer, std::net::IpAddr::V4),
+        _ => peer,
+    };
+    let incoming = (if state.trust_proxy { headers.get("x-forwarded-host") } else { None })
+        .or_else(|| headers.get("host")).and_then(|value| value.to_str().ok())
+        .and_then(|value| axum::http::uri::Authority::try_from(value).ok());
+    let connector = pangolin.as_deref().and_then(|url| url::Url::parse(url).ok());
+    let connected = incoming.as_ref().zip(connector.as_ref()).is_some_and(|(incoming, base)| {
+        base.host_str().is_some_and(|host| host.eq_ignore_ascii_case(incoming.host()))
+    });
+    let remote_default = state.capabilities.transcode && opts["cast"] != true && row["kind"] != "audio"
+        && opts["maxHeight"].as_i64().is_none_or(|height| height <= 0)
+        && (connected || crate::network::public_ip(peer));
+    if remote_default && let Some(options) = opts.as_object_mut() {
+        options.insert("maxHeight".into(), json!(720));
+        let seconds = row["duration"].as_f64().unwrap_or(0.0);
+        let bytes = row["size"].as_f64().unwrap_or(0.0);
+        if seconds > 0.0 && bytes * 8.0 / seconds > 6_000_000.0 {
+            options.insert("forceTranscode".into(), json!(true));
+        }
+    }
     let (plan, direct_audio) = plan_playback(&row, &path, &opts, &prefs, limits.1);
     let mut converted = None;
     let mut encoded = false;
@@ -2349,15 +2394,13 @@ async fn play(
         response["url"] = json!(format!("{stream}?exp={exp}&sig={sig}"));
         response["start"] = json!(0);
     } else {
-        let sid = state
-            .playback
-            .start(&path, &plan, start)
+        let (sid, encoder) = state.playback.start_file(&path, &plan, start).await
             .map_err(ApiError::internal)?;
         response["mode"] = json!("hls");
         response["url"] = json!(format!("{base}/api/hls/{sid}/index.m3u8"));
         response["sid"] = json!(sid);
         response["start"] = json!(start);
-        response["encoder"] = json!((plan.video == "h264").then(|| state.playback.encoder_name()));
+        response["encoder"] = json!((plan.video == "h264").then(|| encoder.name()));
         response["plan"] =
             json!({ "video": plan.video, "audio": plan.audio, "reasons": plan.reasons });
     }

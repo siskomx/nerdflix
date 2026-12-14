@@ -28,6 +28,7 @@ internal fun ProfileSettings(owner: Api.PlaybackOwner, look: TvLook, onLook: (Tv
     val scope = rememberCoroutineScope()
     var languages by remember { mutableStateOf("") }
     var supported by remember { mutableStateOf(false) }
+    var avatarProfile by remember { mutableIntStateOf(0) }
     var message by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
 
@@ -35,6 +36,8 @@ internal fun ProfileSettings(owner: Api.PlaybackOwner, look: TvLook, onLook: (Tv
         try {
             languages = Api.contentLanguages(owner).langs.joinToString(", ")
             supported = true
+            val viewer = Api.profileViewer(owner)
+            avatarProfile = viewer.profile.takeIf { viewer.kind == "admin" } ?: 0
         } catch (error: CancellationException) { throw error }
         catch (_: Exception) { message = "Profile settings are unavailable on this server." }
     }
@@ -54,6 +57,24 @@ internal fun ProfileSettings(owner: Api.PlaybackOwner, look: TvLook, onLook: (Tv
             Text("Version " + runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull().orEmpty())
             Pill("Change server", onClick = onServer)
             Pill("On this device") { context.startActivity(Intent(context, DeviceLibraryActivity::class.java)) }
+        }
+        if (avatarProfile > 0) item {
+            Text("Profile avatar")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("sol" to "Sun", "jaguar" to "Jaguar", "aguila" to "Eagle", "nopal" to "Cactus").forEach { (id, label) ->
+                    Pill(label) {
+                        if (!busy) {
+                            busy = true
+                            scope.launch {
+                                try { Api.saveAvatar(owner, avatarProfile, id); message = "Avatar saved" }
+                                catch (error: CancellationException) { throw error }
+                                catch (error: Exception) { message = error.message ?: "Couldn't save avatar." }
+                                finally { busy = false }
+                            }
+                        }
+                    }
+                }
+            }
         }
         if (supported) {
             item {

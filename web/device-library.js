@@ -81,6 +81,63 @@ export function deviceLibrary(root, call = bridgeForPage()) {
     player.replaceChildren();
   }
 
+  async function lookupPoster(item, panel, control) {
+    const token = panel.querySelector("input").value.trim();
+    if (!token) {
+      panel.querySelector("input").focus();
+      return;
+    }
+    const result = panel.querySelector("[role=status]");
+    const query = item.series || item.title;
+    const address = new URL("https://api.themoviedb.org/3/search/" + (item.series ? "tv" : "movie"));
+    address.searchParams.set("query", query);
+    address.searchParams.set("include_adult", "false");
+    control.disabled = true;
+    result.textContent = "Looking up poster…";
+    try {
+      const response = await fetch(address, {
+        headers: { Authorization: "Bearer " + token },
+        credentials: "omit", redirect: "error", signal: AbortSignal.timeout(10000),
+      });
+      if (!response.ok) throw Error("TMDB could not complete the lookup.");
+      const data = await response.json();
+      const match = data.results?.find(entry => {
+        const names = [entry.name, entry.title, entry.original_name, entry.original_title];
+        return names.some(name => name?.toLowerCase() === query.toLowerCase()) &&
+          /^\/[A-Za-z0-9_-]+\.jpg$/.test(entry.poster_path);
+      });
+      if (!panel.isConnected) return;
+      if (!match) {
+        result.textContent = "No matching poster found.";
+        return;
+      }
+      const image = element("img");
+      image.src = "https://image.tmdb.org/t/p/w185" + match.poster_path;
+      image.alt = "TMDB poster for " + query;
+      image.width = 185;
+      result.replaceChildren(image, element("p", "Poster provided by TMDB"));
+    } catch {
+      if (panel.isConnected) result.textContent = "Poster lookup failed. Check your TMDB token or try again online.";
+    } finally {
+      control.disabled = false;
+    }
+  }
+
+  function posterControls(item) {
+    const panel = element("details");
+    const token = element("input");
+    token.type = "password";
+    token.autocomplete = "off";
+    token.setAttribute("aria-label", "TMDB API read access token");
+    token.placeholder = "TMDB API read access token";
+    const result = element("div");
+    result.setAttribute("role", "status");
+    const control = button("Look up poster", () => lookupPoster(item, panel, control));
+    panel.append(element("summary", "Find a poster on TMDB"),
+      element("p", "Looking up a poster sends this item's title to TMDB."), token, control, result);
+    return panel;
+  }
+
   async function open(item) {
     try {
       close();
@@ -107,6 +164,7 @@ export function deviceLibrary(root, call = bridgeForPage()) {
         media.onended = save;
       } else media.alt = item.title;
       player.replaceChildren(element("h2", item.title), button("Close", close), media);
+      if (item.kind === "video") player.append(posterControls(item));
       playing = media;
       player.scrollIntoView({ block: "nearest" });
     } catch (error) { notice.textContent = error.message; }

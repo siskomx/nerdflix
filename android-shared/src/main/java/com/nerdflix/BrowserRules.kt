@@ -6,6 +6,8 @@ import android.content.Intent
 import android.net.Uri
 import android.webkit.PermissionRequest
 import android.webkit.WebView
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import org.json.JSONObject
 
 internal fun browserAddress(raw: String, page: String? = null, shield: Boolean = false, redirect: Boolean = false): String? {
@@ -21,7 +23,19 @@ internal fun browserAddress(raw: String, page: String? = null, shield: Boolean =
     return raw.takeIf { uri.scheme in setOf("http", "https") && uri.host != null && uri.userInfo.isNullOrEmpty() }
 }
 
+private fun shieldKey(page: String?): String = "shield:" + page?.let { Uri.parse(it).host }.orEmpty()
+
+internal fun browserShield(context: Activity, page: String?): Boolean =
+    context.getSharedPreferences("browser", Activity.MODE_PRIVATE).getBoolean(shieldKey(page), true)
+
+internal fun saveBrowserShield(context: Activity, page: String?, enabled: Boolean) {
+    context.getSharedPreferences("browser", Activity.MODE_PRIVATE).edit().putBoolean(shieldKey(page), enabled).apply()
+}
+
 internal fun configureExternalBrowser(view: WebView, context: Activity) {
+    if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+        WebViewCompat.setProfile(view, "NerdflixExternalBrowser")
+    }
     view.settings.allowFileAccess = false
     view.settings.allowContentAccess = false
     view.settings.setSupportMultipleWindows(false)

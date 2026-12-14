@@ -52,6 +52,13 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm, cache-dependency-path: desktop/package-lock.json }
       - run: npm ci
+      - name: Stage the Rust device library helper
+        shell: pwsh
+        run: |
+          cargo build --locked --release --manifest-path ../desktop-native/Cargo.toml --bin nerdflix-agent
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force -Path native-runtime | Out-Null
+          Copy-Item ../desktop-native/target/release/nerdflix-agent.exe native-runtime/
       - run: npm run installer
         env: { CSC_IDENTITY_AUTO_DISCOVERY: "false" } # ponytail: unsigned installer (SmartScreen warns); add a code-signing cert when one exists
       - uses: actions/upload-artifact@v4
@@ -71,6 +78,20 @@ jobs:
           for d in android-tv android-mobile; do
             printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=nerdflix\nkeyPassword=%s\n' "$RUNNER_TEMP/release.keystore" "$PW" "$PW" > $d/keystore.properties
           done
+      - name: Prepare Rust client JNI libraries
+        shell: pwsh
+        run: |
+          $ndkVersion = '29.0.14206865'
+          sdkmanager "ndk;$ndkVersion"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup target add aarch64-linux-android x86_64-linux-android armv7-linux-androideabi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./library-core/jni/prepare.ps1 -Ndk "$env:ANDROID_HOME/ndk/$ndkVersion"
+          foreach ($abi in 'arm64-v8a', 'armeabi-v7a', 'x86_64') {
+            if (!(Test-Path "library-core/jni/build/android/$abi/libnerdflix_library_jni.so")) {
+              throw "Missing release client JNI library for $abi"
+            }
+          }
       - run: cd android-tv && bash ./gradlew --no-daemon assembleRelease
       - run: cd android-mobile && bash ./gradlew --no-daemon assembleRelease
       - run: |

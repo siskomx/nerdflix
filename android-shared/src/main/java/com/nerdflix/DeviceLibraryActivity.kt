@@ -104,8 +104,9 @@ class DeviceLibraryActivity : ComponentActivity() {
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
                     request.url.toString() != LOCAL_PAGE
-                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
+                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                     val url = request.url
+                    if (url.scheme == "https" && url.port == -1 && url.host in setOf("api.themoviedb.org", "image.tmdb.org")) return null
                     if (url.scheme != "https" || url.host != "appassets.androidplatform.net" || url.port != -1) return denied()
                     val path = url.path.orEmpty()
                     if (path.startsWith("/media/")) return media(request, path.removePrefix("/media/"))

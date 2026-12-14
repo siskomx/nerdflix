@@ -91,7 +91,7 @@ pub fn start(state: &Shared) -> Option<JoinHandle<()>> {
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null());
-                for key in ["PATH", "SystemRoot", "WINDIR"] {
+                for key in ["PATH", "SystemRoot", "WINDIR", "NEWT_SYSTEM_SUBSTRATE"] {
                     if let Some(value) = std::env::var_os(key) {
                         command.env(key, value);
                     }

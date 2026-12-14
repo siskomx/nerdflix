@@ -48,6 +48,8 @@ import com.nerdflix.host.ServerRegistry
 import com.nerdflix.host.SourceConnection
 import com.nerdflix.host.DeviceLibraryActivity
 import com.nerdflix.host.browserAddress
+import com.nerdflix.host.browserShield
+import com.nerdflix.host.saveBrowserShield
 import com.nerdflix.host.configureExternalBrowser
 import com.nerdflix.host.protectedPlayback
 import com.nerdflix.host.checkedOrigin
@@ -713,14 +715,12 @@ class MainActivity : ComponentActivity() {
         if (browser != null) return
         val root = rootView ?: return
         val bw = WebView(this).apply {
-            settings.javaScriptEnabled = true; settings.domStorageEnabled = true; settings.mediaPlaybackRequiresUserGesture = false
             configureExternalBrowser(this, this@MainActivity)
-            val preferences = getSharedPreferences("browser", MODE_PRIVATE)
+            settings.javaScriptEnabled = true; settings.domStorageEnabled = true; settings.mediaPlaybackRequiresUserGesture = false
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     if (!request.isForMainFrame) return false
-                    val host = view.url?.let { Uri.parse(it).host }.orEmpty()
-                    return browserAddress(request.url.toString(), view.url, preferences.getBoolean("shield:$host", true), request.isRedirect) == null
+                    return browserAddress(request.url.toString(), view.url, browserShield(this@MainActivity, view.url), request.isRedirect) == null
                 }
             }
             val playerChrome = web?.webChromeClient
@@ -759,11 +759,9 @@ class MainActivity : ComponentActivity() {
             text = "Site settings"
             setOnClickListener {
                 val host = bw.url?.let { Uri.parse(it).host } ?: return@setOnClickListener
-                val options = getSharedPreferences("browser", MODE_PRIVATE)
-                val key = "shield:$host"
                 AlertDialog.Builder(this@MainActivity).setTitle(host)
-                    .setSingleChoiceItems(arrayOf("Block ad redirects", "Allow redirects"), if (options.getBoolean(key, true)) 0 else 1) { dialog, choice ->
-                        options.edit().putBoolean(key, choice == 0).apply()
+                    .setSingleChoiceItems(arrayOf("Block ad redirects", "Allow redirects"), if (browserShield(this@MainActivity, bw.url)) 0 else 1) { dialog, choice ->
+                        saveBrowserShield(this@MainActivity, bw.url, choice == 0)
                         dialog.dismiss()
                     }.setNegativeButton("Cancel", null).show()
             }

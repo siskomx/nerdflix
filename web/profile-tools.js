@@ -95,12 +95,6 @@ export async function vpnPanel(session) {
     btn("Test connection", "", e => call(e.currentTarget, "POST", "/api/vpn/test")),
     btn("Remove VPN", "", e => {
       if (confirm("Remove the saved Live TV VPN configuration?")) call(e.currentTarget, "DELETE");
-    }),
-    btn("Check live channels", "", async e => {
-      e.currentTarget.disabled = true;
-      try { await session.action("/api/live/check", { method: "POST" }); note.textContent = "Checking enabled playlist channels."; }
-      catch (error) { toast(error.message); }
-      finally { e.target.disabled = false; }
     })));
   return panel;
 }
