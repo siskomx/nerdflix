@@ -315,7 +315,6 @@ async fn credentials(data: &Path) -> Result<Credentials, String> {
 // installed client/preview identifier keeps its existing setup and tray.
 pub fn enabled(app: &tauri::App) -> bool {
     app.config().identifier == "local.nerdflix.desktop.hybrid"
-        && std::env::var_os("NERDFLIX_HYBRID_WEB").is_some()
 }
 
 pub async fn show(app: &AppHandle) -> Result<(), String> {
@@ -516,7 +515,9 @@ async fn open_host(
     }
     let web = std::env::var_os("NERDFLIX_HYBRID_WEB")
         .map(PathBuf::from)
-        .ok_or("Set NERDFLIX_HYBRID_WEB to the packaged web assets directory")?;
+        .or_else(|| app.path().resource_dir().ok().map(|dir| dir.join("web")))
+        .filter(|dir| dir.join("index.html").is_file() && dir.join("app.js").is_file())
+        .ok_or("Nerdflix web files are missing. Reinstall Nerdflix Desktop Hybrid.")?;
     let LocalLibrary {
         host,
         origin,

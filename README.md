@@ -36,6 +36,16 @@ npm test
 
 ### Windows without Docker
 
+**Windows app with hosting** — use the separate **Nerdflix Desktop Hybrid** installer. The original `Nerdflix.Setup.0.2.0.exe` is the Electron client and has no hosting controls. The two apps keep separate settings.
+
+1. In **Servers**, select **Host this device** to run a local library or **Mesh** to keep access to other paired servers too.
+2. Choose **Save mode**, then **Start hosting** and pick a media folder.
+3. For TV or phone access, open **LAN sharing and pairing**, enter this PC’s private IPv4 address, enable sharing and approve the pairing code. Keep the desktop app running.
+
+The embedded server supports direct play. For FFmpeg transcoding, run the standalone server below.
+
+#### Standalone Rust server
+
 Install stable Rust with the MSVC build tools and FFmpeg. From the repository root, set your media directory and start the server in PowerShell.
 
 ```powershell
