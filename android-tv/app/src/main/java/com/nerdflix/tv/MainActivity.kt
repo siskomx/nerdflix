@@ -2,6 +2,7 @@ package com.nerdflix.tv
 
 import android.os.Bundle
 import android.content.Intent
+import com.nerdflix.host.DeviceLibraryActivity
 import com.nerdflix.host.HostEntry
 import com.nerdflix.host.CombinedSource
 import com.nerdflix.host.LibraryMode
@@ -11,7 +12,9 @@ import com.nerdflix.host.selectLibrarySources
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -29,7 +32,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.tv.material3.MaterialTheme
@@ -60,7 +68,10 @@ class MainActivity : ComponentActivity() {
             var look by remember { mutableStateOf(TvLook()) }
             val accent = look.accent.removePrefix("#").toLongOrNull(16)?.let { Color(0xff000000L or it) } ?: Color(0xFFD32F42)
             val light = look.theme == "light"
-            MaterialTheme(colorScheme = if (light) lightColorScheme(primary = accent) else darkColorScheme(primary = accent)) {
+            val onAccent = if (accent.luminance() > 0.179f) Color.Black else Color.White
+            val scheme = if (light) lightColorScheme(primary = accent, onPrimary = onAccent)
+                else darkColorScheme(primary = accent, onPrimary = onAccent)
+            MaterialTheme(colorScheme = scheme) {
                 val background = if (light) Color(0xFFF4F4F4) else if (look.theme == "oled") Color.Black else Color(0xFF101010)
                 Surface(Modifier.fillMaxSize(), shape = RectangleShape, colors = SurfaceDefaults.colors(containerColor = background,
                     contentColor = if (light) Color.Black else Color.White)) {
@@ -83,6 +94,7 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val activity = ctx as? MainActivity
     val hostSettings: (() -> Unit)? = activity?.takeIf(HostEntry::available)?.let { a -> { HostEntry.open(a, HostEntry.REQUEST) } }
+    val openDevice: () -> Unit = { ctx.startActivity(Intent(ctx, DeviceLibraryActivity::class.java)) }
     var paired by remember { mutableStateOf(Api.token.isNotEmpty()) }
     var playing by remember { mutableStateOf<Item?>(null) }
     var mini by remember { mutableStateOf(false) } // an audio track keeps playing while you browse (the player stays composed, 1 dp, out of focus)
@@ -395,23 +407,29 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
     fun chooseServer() {
         val a = activity ?: return
         val sources = Api.servers()
-        val labels = sources.map { it.label } + listOf("Add server", "Server settings", "All libraries")
-        android.app.AlertDialog.Builder(a).setTitle("Libraries").setItems(labels.toTypedArray()) { _, index ->
-            if (index < sources.size) {
-                val server = sources[index]
-                if (server.local) hostSettings?.invoke()
-                else if (Api.selectServer(server.id)) {
-                    resetProfileView(keepPlayback = true)
-                    paired = Api.token.isNotEmpty()
-                    rev++
-                }
-            } else if (index == sources.size) {
+        val choices = buildList<Pair<String, () -> Unit>> {
+            for (server in sources) {
+                if (server.local) {
+                    hostSettings?.let { add(server.label to it) }
+                } else add(server.label to {
+                    if (Api.selectServer(server.id)) {
+                        resetProfileView(keepPlayback = true)
+                        paired = Api.token.isNotEmpty()
+                        rev++
+                    }
+                })
+            }
+            add("Add server" to {
                 resetProfileView(keepPlayback = true)
                 adding = true
-            } else if (index == sources.size + 1) hostSettings?.invoke() else enterCombined()
-        }.setNeutralButton("Manage server") { _, _ ->
-            val remotes = Api.servers().filterNot { it.local }
-            if (remotes.isEmpty()) return@setNeutralButton
+            })
+            hostSettings?.let { add("Server settings" to it) }
+            add("All libraries" to { enterCombined() })
+        }
+        val dialog = android.app.AlertDialog.Builder(a).setTitle("Libraries")
+            .setItems(choices.map { it.first }.toTypedArray()) { _, index -> choices[index].second() }
+        val remotes = sources.filterNot { it.local }
+        if (remotes.isNotEmpty()) dialog.setNeutralButton("Manage server") { _, _ ->
             android.app.AlertDialog.Builder(a).setTitle("Manage a saved server")
                 .setItems(remotes.map { it.label }.toTypedArray()) { _, index ->
                     val server = remotes[index]
@@ -435,7 +453,8 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
                                 }.show()
                         }.show()
                 }.show()
-        }.show()
+        }
+        dialog.show()
     }
 
     val signOut: () -> Unit = {
@@ -487,9 +506,20 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
     val goTab: (String) -> Unit = { tab = it }
     val key = show
     val alb = album
+    val languagePrompt = rememberTvLanguagePrompt(featureOwner, paired && !adding && !picking &&
+        pinFor == null && combinedPin == null && combined == null && !browserFs && item == null &&
+        webv == null && yt == null && webTitle == null && person == null && movie == null &&
+        key == null && read == null && pod == null && game == null && lst == null && alb == null)
     Box(Modifier.fillMaxSize()) {
     when {
-        !paired || adding -> { if (adding) BackHandler { adding = false }; PairScreen(onPaired = { paired = true; adding = false; picking = false; rev++ }, onHost = hostSettings) }
+        !paired || adding -> {
+            BackHandler(enabled = adding) { adding = false }
+            PairScreen(
+                onPaired = { paired = true; adding = false; picking = false; rev++ },
+                onDevice = openDevice,
+                onHost = hostSettings,
+            )
+        }
         webv != null -> { BackHandler { webv = null }; WebPlayer(webv!!.first, webv!!.second, webv!!.third) }
         yt != null -> { BackHandler { yt = null }; YtPlayer(yt!!.first, yt!!.second) }
         item != null && !mini -> { BackHandler { if (item.isAudioTrack) mini = true else stopPlayback() } } // the player itself is drawn after this `when`, so Mini player does not restart it
@@ -545,7 +575,25 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
                 onSignOut = signOut,
             )
         }
-        else -> androidx.compose.foundation.layout.Column {
+        languagePrompt != null -> TvLanguageOnboarding(languagePrompt)
+        else -> Column {
+            val topSelection = remember { FocusRequester() }
+            val subSelection = remember { FocusRequester() }
+            var navHasFocus by remember { mutableStateOf(false) }
+            var homeFocusRequest by remember { mutableIntStateOf(0) }
+            val hasSubmenu = SUBS.values.any { tab in it }
+            fun focusSelectedTab() = runCatching {
+                (if (hasSubmenu) subSelection else topSelection).requestFocus()
+            }.getOrDefault(false)
+            LaunchedEffect(homeFocusRequest, rev) {
+                if (!browserFs) focusSelectedTab()
+            }
+            BackHandler(enabled = !browserFs && !(navHasFocus && tab == "Home")) {
+                if (navHasFocus || !focusSelectedTab()) {
+                    tab = "Home"
+                    homeFocusRequest++
+                }
+            }
             val bookmarks = remember(featureOwner) { TvBookmarks(ctx, featureOwner) }
             val update = androidx.compose.runtime.key(featureOwner) {
                 val updateScope = rememberCoroutineScope()
@@ -555,9 +603,22 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
                 if (tab == "Browser" || tab == "Settings") bookmarks.refresh()
             }
             LaunchedEffect(update) { update?.check(manual = false) }
-            if (!browserFs) { TopBar(tab, { tab = it }, { picking = true }, nowPlaying = item?.takeIf { mini && it.isAudioTrack }?.title, onNowPlaying = { mini = false })
-            if (hostSettings != null) Pill("Libraries") { chooseServer() }
-            if (update != null && tab != "Settings") UpdateBanner(update) }
+            if (!browserFs) {
+                Column(Modifier.onFocusChanged { navHasFocus = it.hasFocus }.focusGroup()) {
+                    TopBar(
+                        tab, goTab, onProfile = { picking = true }, onLibraries = ::chooseServer,
+                        onDevice = openDevice, topSelection = topSelection, subSelection = subSelection,
+                        nowPlaying = item?.takeIf { mini && it.isAudioTrack }?.title,
+                        onNowPlaying = { mini = false },
+                    )
+                }
+                if (update != null && tab != "Settings") UpdateBanner(update)
+            }
+            Box(Modifier.fillMaxSize().focusProperties {
+                onExit = {
+                    if (!browserFs && requestedFocusDirection == FocusDirection.Up) focusSelectedTab()
+                }
+            }.focusGroup()) {
             androidx.compose.runtime.key(rev) { androidx.compose.animation.Crossfade(tab, animationSpec = androidx.compose.animation.core.tween(200), label = "tab") { tab -> when (tab) {
                 "Movies" -> MoviesTab({ movie = it }, playSingle)
                 "Web" -> WebCatalogue(featureOwner) { webTitle = it }
@@ -596,6 +657,7 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
                     }
                 }, onSignedOut = signOut)
             } } }
+            }
         }
     }
     if (item != null) androidx.compose.runtime.key(item.source?.owner ?: item.id) {
