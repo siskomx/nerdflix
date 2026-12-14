@@ -1,18 +1,30 @@
 # All libraries on web, Windows and Android
 
+## Choose how this device works
+
+| Mode | What happens |
+| --- | --- |
+| Client only | Browse the remote libraries you have paired. Returning to client mode stops the local host. |
+| Own server | Open media from folders you grant to the local server. It starts on this device only. |
+| Mesh | Use All libraries to browse this device together with paired remote libraries. Each source keeps its own media, permissions, progress and watchlist. |
+
+Mesh combines results on the client. It does not copy libraries, share credentials between servers or publish a remote library through the local host. To let another client reach this device, separately enable **LAN sharing** on a trusted network and approve the pairing code on the host. Keep LAN sharing off for local-only use.
+
 ## Windows hybrid preview
 
-Sign in to each server first. From the tray choose **Switch server → All libraries**, then select the saved libraries to include. Select a library again to remove it from the view. **Back to connections** clears the selection.
+Launch the extracted Windows hybrid package with **Start Nerdflix.cmd**. For a development build, set `NERDFLIX_HYBRID_WEB` to the absolute path of the updated `web` directory before launching the hybrid executable.
 
-For local media, launch the hybrid build with `NERDFLIX_HYBRID_WEB` set to the absolute path of the updated `web` directory. Start **This device** in the connection window before selecting it in All libraries.
+Open **Settings · Servers** from the tray. Connect and sign in to remote libraries in client mode first. Choose **Own server** or **Mesh**, save the mode, then **Start local host** and grant access to your media. Use **All libraries** in mesh mode to select paired libraries. For LAN sharing, select the private IPv4 address of the local network interface and the port. Revoking a device stops LAN sharing and interrupts remote streams. Enable sharing again when ready.
 
 ## Web
 
-Serve the updated web assets on each server. From your profile menu open **All libraries** (`#/libraries`). Enter a trusted server address including its port and choose **Add server**. Allow the pop-up, sign in if prompted, verify the requesting origin and choose **Allow**. Keep the tab open. Reloading the main page ends the connections.
+Serve the updated web assets on each server. Open **Settings → Servers** or **Profile → All libraries** (`#/libraries`). Enter a trusted server address including its port and choose **Add server**. Allow the pop-up, sign in if prompted, verify the requesting origin and choose **Allow**. Keep the tab open. Reloading the main page ends the connections. Browsers can combine approved servers. Starting a server requires a hosting-enabled native app.
 
 Approval lets the requesting site read catalog results and progress, open titles, and change your watchlist. Each server keeps its own credentials. Use **Disconnect** to end sharing. Signing out or switching browser profiles also disconnects the link.
 
 ## Android TV and phone
+
+In the hosting-enabled app, open **Server on this device** from Settings or the initial connection screen. Choose a folder, start the local server and choose **Open this library** or **Open mesh with paired libraries**. To use mesh, pair a remote library first. Use **Stop hosting and return to client only** when finished. Android hosting runs while Nerdflix is visible. It is unsuitable for unattended background service.
 
 Open **Libraries → All libraries** and select the profiles to include. TV keeps its PIN check on the owning server. The phone uses paired, unlocked adult device profiles and opens each title in that library's WebView. Add or remove a title using the Watchlist action for its source. From a phone title opened in All libraries, use Back to return to the native library list.
 
@@ -24,6 +36,8 @@ Open **Libraries → All libraries** and select the profiles to include. TV keep
 - Use an unlocked adult profile. Admin sessions with an admin PIN are excluded.
 
 ## Build and diagnostics
+
+The manual [hybrid artifact workflow](../.github/workflows/hybrid-artifacts.yml) builds a Linux AMD64 Rust Docker archive, a portable Windows hybrid app, and separate Android TV and phone hostDebug APKs. The APKs use the isolated `.host` application IDs. This workflow uploads CI artifacts only. Standard tag releases still use the TypeScript server, Electron installer and regular Android apps.
 
 The browser lazily loads the checked-in Wasm JS and binary from the same origin. Both server images and Android host assets include these files through the existing web directory copy. To regenerate them from the locked Rust sources, install the `wasm32-unknown-unknown` Rust target and put `wasm-bindgen-cli` version `0.2.123` on PATH. Run the following from the repository root.
 
