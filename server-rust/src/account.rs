@@ -197,6 +197,11 @@ async fn pair_approve(
         principal.profile
     };
     let code = text(&body["code"]);
+    if !nerdflix_library_core::client_actions::valid_pair_code(&code) {
+        return Err(ApiError::bad(
+            "Enter the six digits shown on the other device.",
+        ));
+    }
     with_db(state, move |db, state| {
         if !profile_exists(db, profile)? {
             return Err(ApiError::bad("unknown profile"));

@@ -358,7 +358,7 @@ async function checkOfflineUpgrade(browser, base, admin) {
       return entries.filter((entry) => new URL(entry.url).pathname.startsWith("/api/")).map((entry) => entry.url);
     }), [], "the worker leaves API fetches out of the app-shell cache");
 
-    await page.goto(base + "/#/settings");
+    await page.goto(base + "/#/settings/advanced");
     const reload = page.waitForEvent("load");
     await page.getByRole("button", { name: "Reload app (clear cache)", exact: true }).click();
     await reload;
@@ -801,7 +801,7 @@ export async function webCheck(base, admin, podcastAudio) {
       route.fulfill({ json: { ...data, movies, continueWatching: [], recentlyAdded: movies } }),
     );
     await page.route("**/api/img/*/test.jpg", (route) => route.abort());
-    await page.getByText("Customize", { exact: true }).click();
+    await page.getByText("Appearance & playback", { exact: true }).click();
     await page.getByText("TV cover carousel", { exact: true }).locator("../..").getByRole("checkbox").check();
     await page.goto(base + "/#/");
     await page.locator(".cflow").press("ArrowLeft");
@@ -840,7 +840,7 @@ export async function webCheck(base, admin, podcastAudio) {
     await page.goto(base + "/#/");
     await requested;
     await page.goto(base + "/#/settings");
-    await page.getByText("General", { exact: true }).click();
+    await page.getByText("Account & profiles", { exact: true }).click();
     const finished = page.waitForResponse("**/api/collections");
     releaseCollections();
     await finished;

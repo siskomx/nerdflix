@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 pub mod browser_filter;
+pub mod client_actions;
 mod client_ops;
 mod device_sequence;
 pub use client_ops::{media_kind, MediaKind};

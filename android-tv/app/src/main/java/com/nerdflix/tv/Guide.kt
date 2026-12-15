@@ -79,20 +79,27 @@ fun TvTab(favs: List<String>, favsReady: Boolean, onFav: (String) -> Unit, onPla
     val at = if (shift == 0) null else (System.currentTimeMillis() + shift * 3_600_000L).let { it - it % 1_800_000L }
     val times = listOf(0 to "Now", 3 to "+3 h", 6 to "+6 h", 12 to "+12 h", 24 to "Tomorrow")
     fun leaveRecordings() { if (kind == "Recordings") kind = "All" }
+    fun resetFilters() {
+        kind = "All"
+        shift = 0
+        q = ""
+        language = ""
+        country = ""
+    }
+    val filtersActive = kind !in listOf("All", "Recordings") || shift != 0 || q.isNotBlank() || country.isNotEmpty() || language.isNotEmpty()
     Row(Modifier.fillMaxSize()) {
         // Category rail: what to show is one press away.
         LazyColumn(Modifier.width(206.dp).fillMaxHeight().padding(start = 48.dp, top = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            items((guideTabs + groups + "Recordings").distinct(), key = { it }) { k ->
+            items((guideTabs + "Recordings" + groups).distinct(), key = { it }) { k ->
                 Pill(k, kind == k, Modifier.fillMaxWidth().focusProperties { right = timeFocus }) { kind = k }
             }
         }
         Column(Modifier.weight(1f).fillMaxHeight()) {
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(start = 24.dp, end = 48.dp, top = 4.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Button(onClick = { pick = "time" }, modifier = Modifier.focusRequester(timeFocus)) {
-                    Text("Time: " + times.first { it.first == shift }.second, fontSize = 14.sp, maxLines = 1)
-                }
-                if (countries.isNotEmpty()) Button(onClick = { pick = "country" }) { Text("Country: " + country.ifEmpty { "All" }, fontSize = 14.sp, maxLines = 1) }
+                Pill(times.first { it.first == shift }.second, shift != 0, Modifier.focusRequester(timeFocus)) { pick = "time" }
+                if (countries.isNotEmpty()) Pill(country.ifEmpty { "All countries" }, country.isNotEmpty()) { pick = "country" }
                 Pill("My languages", language == "mine") { language = if (language.isEmpty()) "mine" else ""; leaveRecordings() }
+                if (filtersActive) Pill("Reset filters") { timeFocus.requestFocus(); resetFilters() }
                 TvTextField(q, { q = it; leaveRecordings() }, Modifier.width(220.dp).background(Color(0xFF222222)).padding(10.dp),
                     textStyle = TextStyle(color = Color.White, fontSize = 16.sp), cursorBrush = SolidColor(Color.White), singleLine = true,
                     decorationBox = { inner -> if (q.isEmpty()) Text("Search…", color = DIM, fontSize = 16.sp); inner() })
@@ -102,7 +109,7 @@ fun TvTab(favs: List<String>, favsReady: Boolean, onFav: (String) -> Unit, onPla
                     favs, favsReady, language, country, revision,
                     { countries = it.countries.ifEmpty { countries } }, { groups = it },
                     onReload = { timeFocus.requestFocus(); revision++ },
-                    onBrowseAll = { timeFocus.requestFocus(); kind = "All"; q = "" }, onFav = onFav, onPlay = onPlay)
+                    onBrowseAll = { timeFocus.requestFocus(); resetFilters() }, onFav = onFav, onPlay = onPlay)
             }
         }
     }
@@ -230,13 +237,15 @@ private fun GuideBody(
                         recentOnly -> "Recently watched live channels will appear here."
                         rows.isEmpty() && kind == "All" && language.isEmpty() && country.isEmpty() ->
                             "Add a live source or build a channel in the web app."
-                        else -> "No channels match this view."
+                        else -> "No channels match this view. Reset filters to see more channels."
                     },
                     color = TvMuted,
                 )
                 if (note.isNotEmpty()) Text(note, color = TvMuted)
                 if (next != null) Button(onClick = ::loadMore) { Text(moreLabel) }
-                if (kind != "All" || q.isNotBlank()) Pill("Browse all channels", onClick = onBrowseAll)
+                if (kind != "All" || q.isNotBlank() || shift != 0 || country.isNotEmpty() || language.isNotEmpty()) {
+                    Pill("Reset filters", onClick = onBrowseAll)
+                }
             }
             return@Load
         }
@@ -263,10 +272,20 @@ private fun GuideBody(
         fun record(r: Row, p: Prog) {
             val ch = r.chId
             if (!r.key.startsWith("v") || ch == null) note = "Recording works on live channels with guide data."
-            else scope.launch { note = runCatching { Api.record(owner.forMedia("live", ch.toString()), ch, p.title, p.start, p.end); "Scheduled: ${p.title}" }.getOrElse { "Could not schedule (${it.message}; needs an admin profile)" } }
+            else scope.launch {
+                note = try {
+                    Api.record(owner.forMedia("live", ch.toString()), ch, p.title, p.start, p.end)
+                    "Scheduled: ${p.title}"
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    recordingError(e, "Couldn't schedule this recording.")
+                }
+            }
         }
         panel?.let { (r, p, index) ->
-            ProgPanel(owner, r, p, System.currentTimeMillis(), r.fav in favs, { panel = null },
+            ProgPanel(owner, r, p, System.currentTimeMillis(), r.fav in favs, note,
+                { panel = null; returnRow = r.key; returnProgramme = index },
                 { panel = null; returnRow = r.key; returnProgramme = index; r.tune() }, { record(r, p) }, { onFav(r.fav) })
         }
         Column(Modifier.fillMaxSize().onPreviewKeyEvent { e ->
@@ -359,7 +378,7 @@ private fun GuideBody(
 /** Programme sheet opened with OK in the guide: what it is, when, and the actions. */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun ProgPanel(owner: Api.PlaybackOwner, r: Row, p: Prog, now: Long, fav: Boolean, onDismiss: () -> Unit, onWatch: () -> Unit, onRecord: () -> Unit, onFav: () -> Unit) {
+private fun ProgPanel(owner: Api.PlaybackOwner, r: Row, p: Prog, now: Long, fav: Boolean, recordingNote: String, onDismiss: () -> Unit, onWatch: () -> Unit, onRecord: () -> Unit, onFav: () -> Unit) {
     val start = remember { FocusRequester() }
     androidx.compose.ui.window.Popup(alignment = Alignment.CenterEnd, onDismissRequest = onDismiss, properties = androidx.compose.ui.window.PopupProperties(focusable = true)) {
         LaunchedEffect(Unit) { delay(60); runCatching { start.requestFocus() } }
@@ -368,10 +387,11 @@ private fun ProgPanel(owner: Api.PlaybackOwner, r: Row, p: Prog, now: Long, fav:
             Text(p.title, color = Color.White, fontSize = 26.sp, maxLines = 2)
             Text("${r.label} ${r.name} · ${clock(p.start)}–${clock(p.end)}" + if (p.start <= now && now < p.end) " · on now" else "", fontSize = 13.sp, color = DIM)
             if (p.text.isNotEmpty()) Text(p.text, fontSize = 16.sp, maxLines = 4, color = Color(0xFFCCCCCC))
+            if (recordingNote.isNotEmpty()) Text(recordingNote, fontSize = 17.sp, color = DIM)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 6.dp)) {
                 Button(onClick = onWatch, modifier = Modifier.focusRequester(start)) { Text("Watch live", fontSize = 15.sp) }
                 Button(onClick = onFav) { Text(if (fav) "★ Favourite" else "☆ Favourite", fontSize = 15.sp) }
-                if (r.key.startsWith("v")) Button(onClick = onRecord) { Text("Record", fontSize = 15.sp) }
+                if (r.key.startsWith("v")) Button(onClick = onRecord) { Text("Record", fontSize = 17.sp) }
             }
         }
     }
@@ -407,18 +427,126 @@ fun SearchTab(onPlay: (Item) -> Unit, onShow: (String) -> Unit) {
     }
 }
 
-/** Scheduled and finished recordings (admin profile); OK removes or cancels the entry. Finished videos stay in the library. */
+private fun recordingError(error: Exception, fallback: String): String = when {
+    error.message?.startsWith("HTTP 403") == true -> "Switch to a server manager profile to manage recordings."
+    else -> "$fallback ${loadFailureMessage(error)}"
+}
+
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 private fun RecordingsList(owner: Api.PlaybackOwner) {
-    var rev by remember { mutableIntStateOf(0) }
+    var recordings by remember(owner) { mutableStateOf<List<Rec>?>(null) }
+    var revision by remember(owner) { mutableIntStateOf(0) }
+    var loadError by remember(owner) { mutableStateOf("") }
+    var selected by remember(owner) { mutableStateOf<Rec?>(null) }
+    var confirm by remember(owner) { mutableStateOf(false) }
+    var saving by remember(owner) { mutableStateOf(false) }
+    var actionError by remember(owner) { mutableStateOf("") }
     val scope = rememberCoroutineScope()
-    Load(rev, { Api.recordings(owner) }) { list ->
-        if (list.isEmpty()) { Text("No recordings. In the guide, press the red button on a live programme.", Modifier.padding(48.dp), color = TvMuted); return@Load }
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 48.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(list, key = { it.id }) { r ->
-                Button(onClick = { scope.launch { runCatching { Api.deleteRecording(owner.forMedia("recording", r.id.toString()), r.id) }; rev++ } }, modifier = Modifier.fillMaxWidth()) {
-                    Text("${clock(r.start)}  ${r.title}  ·  ${r.channel ?: ""}  ·  ${r.status}${r.error?.let { " ($it)" } ?: ""}   [OK = ${if (r.status == "scheduled" || r.status == "recording") "cancel" else "remove"}]", fontSize = 15.sp, maxLines = 1)
+    val closeFocus = remember { FocusRequester() }
+    val rows = remember { mutableMapOf<Int, FocusRequester>() }
+    var restore by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(owner, revision) {
+        try {
+            recordings = Api.recordings(owner)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Api.Unauthorized) {
+            Api.onSignedOut?.invoke()
+        } catch (e: Exception) {
+            loadError = recordingError(e, "Couldn't load recordings.")
+        }
+    }
+    val list = recordings
+    LaunchedEffect(selected, list, restore) {
+        val id = restore ?: return@LaunchedEffect
+        if (selected != null) return@LaunchedEffect
+        withFrameNanos { }
+        (rows[id] ?: list?.firstOrNull()?.let { rows[it.id] })?.let { runCatching { it.requestFocus() } }
+        restore = null
+    }
+    if (loadError.isNotEmpty()) {
+        Problem(loadError) { loadError = ""; revision++ }
+    } else if (list == null) {
+        Skeleton()
+    } else if (list.isEmpty()) {
+        Text("No recordings yet. Open a live programme in the guide and choose Record.", Modifier.padding(48.dp), color = TvMuted, fontSize = 18.sp)
+    } else {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 48.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(list, key = { it.id }) { recording ->
+                val focus = remember { FocusRequester() }
+                DisposableEffect(recording.id) {
+                    rows[recording.id] = focus
+                    onDispose { rows.remove(recording.id) }
+                }
+                Button(onClick = { selected = recording }, modifier = Modifier.fillMaxWidth().focusRequester(focus)) {
+                    Text(listOfNotNull(recording.title, recording.channel, recording.status.replaceFirstChar { it.uppercase() }).joinToString(" · "), fontSize = 18.sp, maxLines = 2)
+                }
+            }
+        }
+    }
+    val recording = selected ?: return
+    val cancel = when (recording.action) {
+        "cancel" -> true
+        "remove" -> false
+        else -> recording.status in setOf("scheduled", "recording")
+    }
+    val action = if (cancel) "Cancel recording" else "Remove recording"
+    fun dismiss() {
+        if (saving) return
+        if (confirm) {
+            confirm = false
+        } else {
+            restore = recording.id
+            selected = null
+            actionError = ""
+        }
+    }
+    androidx.compose.ui.window.Popup(
+        alignment = Alignment.Center,
+        onDismissRequest = ::dismiss,
+        properties = androidx.compose.ui.window.PopupProperties(focusable = true),
+    ) {
+        LaunchedEffect(confirm, saving) {
+            if (!saving) {
+                withFrameNanos { }
+                closeFocus.requestFocus()
+            }
+        }
+        Column(
+            Modifier.width(520.dp).background(Color(0xFF1E1E1E), androidx.compose.foundation.shape.RoundedCornerShape(12.dp)).padding(28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(recording.title, fontSize = 25.sp)
+            Text(listOfNotNull(recording.channel, "${clock(recording.start)}–${clock(recording.stop)}", recording.status.replaceFirstChar { it.uppercase() }).joinToString(" · "), color = DIM, fontSize = 18.sp)
+            recording.error?.let { Text(it, fontSize = 17.sp) }
+            if (confirm) Text(if (cancel) "Cancel this recording?" else "Remove this entry from Recordings?", fontSize = 20.sp)
+            if (actionError.isNotBlank()) Text(actionError, fontSize = 17.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Pill(if (confirm) "Go back" else "Close", modifier = Modifier.focusRequester(closeFocus), onClick = ::dismiss)
+                Pill(if (saving) "Saving…" else if (confirm) "Confirm" else action) {
+                    if (!confirm) {
+                        confirm = true
+                    } else if (!saving) {
+                        saving = true
+                        actionError = ""
+                        scope.launch {
+                            try {
+                                Api.deleteRecording(owner.forMedia("recording", recording.id.toString()), recording.id)
+                                recordings = recordings?.filterNot { it.id == recording.id }
+                                revision++
+                                restore = recording.id
+                                selected = null
+                                confirm = false
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                actionError = recordingError(e, if (cancel) "Couldn't cancel the recording." else "Couldn't remove the recording.")
+                            } finally {
+                                saving = false
+                            }
+                        }
+                    }
                 }
             }
         }

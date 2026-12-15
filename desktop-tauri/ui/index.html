@@ -20,28 +20,26 @@
   <section id="connection-settings">
   <h1 id="settings-title">Connect to a server</h1>
   <section id="mode-panel" class="server-panel" hidden>
-  <form id="host-mode" hidden>
-    <label for="mode">Operating mode</label>
-    <select id="mode" aria-describedby="mode-description">
-      <option value="client">Client only</option>
-      <option value="server">Host this device</option>
-      <option value="mesh">Mesh</option>
-    </select>
-    <button type="submit" disabled>Save mode</button>
-    <p id="mode-description"></p>
-  </form>
-  <p id="current-mode" role="status"></p>
+  <h2>How do you want to use Nerdflix?</h2>
+  <div class="server-actions" id="setup-choices">
+    <button type="button" data-mode="client" aria-pressed="false">Connect to a server</button>
+    <button type="button" data-mode="server" aria-pressed="false">Share media from this PC</button>
+    <button type="button" data-mode="mesh" aria-pressed="false">Combine libraries</button>
+  </div>
   <p id="host-settings-status" role="status"></p>
   </section>
   <div id="server-panels">
   <section id="local-library" class="server-panel" aria-labelledby="local-library-title" hidden>
-    <h2 id="local-library-title">Host this device</h2>
+    <h2 id="local-library-title">Library on this PC</h2>
     <p id="host-running" role="status"></p>
+    <p id="media-folder"></p>
     <div class="server-actions">
-      <button id="open-local" type="button">Start hosting</button>
-      <button id="stop-local" type="button">Stop hosting</button>
+      <button id="open-local" type="button">Start this library</button>
+      <button id="stop-local" type="button">Stop this library</button>
     </div>
     <details>
+      <summary>Advanced library settings</summary>
+      <details>
       <summary>Add read-only WebDAV library</summary>
       <form id="webdav">
         <label for="webdav-address">Private WebDAV collection address</label>
@@ -55,7 +53,7 @@
     </details>
     <details>
       <summary>Live TV and recordings</summary>
-      <p>Choose a recording folder and start hosting before importing tuner channels.</p>
+      <p>Choose a recording folder and start this library before importing tuner channels.</p>
       <button id="choose-recordings" type="button">Choose recording folder</button>
       <form id="tuner">
         <label for="tuner-url">HDHomeRun address</label>
@@ -65,30 +63,36 @@
         <button type="submit">Import tuner channels</button>
       </form>
     </details>
-    <details id="lan-settings" hidden>
-      <summary>LAN sharing and pairing</summary>
-      <p>Use HTTP on a trusted local network. Pair each device before it can use the library.</p>
+    </details>
+    <section id="lan-settings" aria-labelledby="pair-title" hidden>
+      <h3 id="pair-title">Pair a device</h3>
+      <p>Share over HTTP on a trusted home network. Each device needs approval before it can use this library.</p>
       <form id="lan-enable">
-        <label for="lan-address">Private IPv4 address of this PC</label>
-        <input id="lan-address" list="lan-interfaces" placeholder="Private IPv4 address" required spellcheck="false" aria-describedby="lan-hint">
-        <datalist id="lan-interfaces"></datalist>
-        <p id="lan-hint"></p>
-        <label for="lan-port">Port (0 chooses an available port)</label>
-        <input id="lan-port" type="number" value="0" min="0" max="65535" required>
-        <button type="submit">Enable LAN sharing</button>
+        <button type="submit">Enable home network sharing</button>
+        <details>
+          <summary>Advanced network settings</summary>
+          <label for="lan-address">Private IPv4 address of this PC</label>
+          <input id="lan-address" list="lan-interfaces" placeholder="Choose automatically" spellcheck="false" aria-describedby="lan-hint">
+          <datalist id="lan-interfaces"></datalist>
+          <p id="lan-hint"></p>
+          <label for="lan-port">Port (0 chooses an available port)</label>
+          <input id="lan-port" type="number" value="0" min="0" max="65535" required>
+        </details>
       </form>
       <div id="lan-active" hidden>
-        <p>Open <code id="pair-address"></code> on the device to pair.</p>
-        <button id="lan-disable" type="button">Disable LAN sharing</button>
+        <p>Open <code id="pair-address"></code> on the device you want to pair.</p>
         <form id="approve-device">
           <label for="pair-code">Six-digit code shown on the device</label>
           <input id="pair-code" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" autocomplete="off" required>
-          <button type="submit">Approve for default profile</button>
+          <button type="submit">Approve device</button>
         </form>
+        <button id="lan-disable" type="button">Turn off sharing</button>
       </div>
-      <button id="load-devices" type="button">Show paired devices</button>
+      <h3>Paired devices</h3>
+      <p id="device-count" role="status"></p>
       <ul id="host-devices" aria-label="Paired devices"></ul>
-    </details>
+      <button id="load-devices" type="button">Refresh paired devices</button>
+    </section>
     <p id="local-status" role="status"></p>
   </section>
   <section id="remote-settings" class="server-panel" aria-labelledby="remote-settings-title">
@@ -109,7 +113,7 @@
     <button id="rename-library" type="button">Rename server</button>
     <button id="forget-library" type="button">Forget server</button>
   </p>
-  <p><button id="import" type="button">Import Electron server settings</button></p>
+  <details><summary>Import from Nerdflix Desktop</summary><p><button id="import" type="button">Import Electron server settings</button></p></details>
   <p id="status" role="status"></p>
   </section>
   </div>

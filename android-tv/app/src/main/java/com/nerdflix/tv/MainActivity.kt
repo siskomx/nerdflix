@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -93,6 +94,7 @@ private class CombinedEntryPin(val label: String, val session: SourceConnection,
 private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: (TvLook) -> Unit, selectionHandled: () -> Unit) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val activity = ctx as? MainActivity
+    val runningHost by HostEntry.runningHost.collectAsState()
     val hostSettings: (() -> Unit)? = activity?.takeIf(HostEntry::available)?.let { a -> { HostEntry.open(a, HostEntry.REQUEST) } }
     val openDevice: () -> Unit = { ctx.startActivity(Intent(ctx, DeviceLibraryActivity::class.java)) }
     var paired by remember { mutableStateOf(Api.token.isNotEmpty()) }
@@ -654,6 +656,7 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
                     TopBar(
                         tab, goTab, onProfile = { picking = true }, onLibraries = ::chooseServer,
                         onDevice = openDevice, topSelection = topSelection, subSelection = subSelection,
+                        serverName = Api.selectedServer()?.label, hosting = runningHost != null,
                         nowPlaying = item?.takeIf { mini && it.isAudioTrack }?.title,
                         onNowPlaying = { mini = false },
                     )

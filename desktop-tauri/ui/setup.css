@@ -22,7 +22,8 @@ button { border: 0; padding: 0 14px; font-weight: 600; background: #bdddff; colo
 #webdav input, #tuner input { grid-column: 1 / -1; }
 #webdav button, #tuner button { justify-self: start; }
 #local-status:empty { display: none; }
-#host-mode { margin-bottom: 12px; }
+#setup-choices button[aria-pressed="true"] { outline: 2px solid currentColor; outline-offset: -3px; }
+#media-folder { overflow-wrap: anywhere; }
 #mode-description { grid-column: 1 / -1; margin: 0; }
 #host-settings-status:empty, #host-devices:empty { display: none; }
 #connection-settings h2 { font-size: 18px; margin: 0 0 12px; }
@@ -71,7 +72,6 @@ html:has(.server-setup) { background: #0d0d0d; color: #f4f4f4; }
 .server-setup h1 { margin: 0 0 16px; font-size: 30px; }
 .server-setup .server-panel { min-width: 0; margin: 0; padding: 20px; background: #181818; border-color: #333; }
 .server-setup #mode-panel { margin-bottom: 14px; }
-.server-setup #host-mode { margin: 0; }
 .server-setup label { font-weight: 600; }
 .server-setup .server-panel details { border-color: #393939; }
 .server-setup :is(input, select, button) {

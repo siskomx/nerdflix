@@ -76,6 +76,8 @@ internal fun TopBar(
     onDevice: () -> Unit,
     topSelection: FocusRequester,
     subSelection: FocusRequester,
+    serverName: String?,
+    hosting: Boolean,
     nowPlaying: String?,
     onNowPlaying: () -> Unit,
 ) {
@@ -128,13 +130,15 @@ internal fun TopBar(
                 Text(nowPlaying, fontSize = 12.sp, color = scheme.onSurfaceVariant, maxLines = 1, modifier = Modifier.widthIn(max = 88.dp))
             }
         }
+        if (hosting) Text("Hosting", fontSize = 14.sp, color = ink, modifier = Modifier.padding(end = 6.dp))
         val me = Api.accounts.firstOrNull { it.token == Api.token }?.name ?: "Profile"
         val avatarFocus = remember { FocusRequester() }
         var profileFocused by remember { mutableStateOf(false) }
         var searchFocused by remember { mutableStateOf(false) }
         var menu by remember { mutableStateOf(false) }
         val searchSelected = tab == "Search"
-        val profileSelected = tab in listOf("Watchlist", "History", "Settings")
+        val profileSelected = tab in listOf("Watchlist", "History")
+        val settingsSelected = tab == "Settings"
         Box(
             (if (searchSelected) Modifier.focusRequester(topSelection) else Modifier)
                 .onFocusChanged { searchFocused = it.isFocused }
@@ -148,13 +152,16 @@ internal fun TopBar(
                     drawLine(color, Offset(size.width * 0.66f, size.height * 0.66f), Offset(size.width * 0.95f, size.height * 0.95f), width)
                 },
         )
-        Spacer(Modifier.width(8.dp))
+        NavTab(
+            "Settings", settingsSelected, false,
+            if (settingsSelected) Modifier.focusRequester(topSelection) else Modifier,
+        ) { onTab("Settings") }
         Box {
             Box(
                 Modifier.focusRequester(avatarFocus)
                     .then(if (profileSelected) Modifier.focusRequester(topSelection) else Modifier)
                     .onFocusChanged { profileFocused = it.isFocused }
-                    .semantics { contentDescription = "Profile menu"; selected = profileSelected }
+                    .semantics { contentDescription = "Profile menu, $me"; selected = profileSelected }
                     .clickable(role = Role.Button) { menu = true }
                     .border(3.dp, if (profileFocused) ring else Color.Transparent, CircleShape)
                     .padding(4.dp).size(26.dp)
@@ -176,7 +183,6 @@ internal fun TopBar(
                     val options = listOf<Pair<String, () -> Unit>>(
                         "Watchlist" to { onTab("Watchlist") },
                         "History" to { onTab("History") },
-                        "Settings" to { onTab("Settings") },
                         "Libraries" to onLibraries,
                         "Switch profile" to onProfile,
                     )
@@ -184,6 +190,11 @@ internal fun TopBar(
                         Modifier.width(220.dp).background(scheme.surface, RoundedCornerShape(8.dp)).padding(6.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
+                        Text(me, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp), fontSize = 18.sp)
+                        serverName?.let {
+                            Text(it, modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp), color = muted, fontSize = 16.sp)
+                        }
+                        if (hosting) Text("Hosting on this TV", modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp), color = muted, fontSize = 16.sp)
                         options.forEachIndexed { index, (label, action) ->
                             val focus = if (index == 0) Modifier.focusRequester(firstItem) else Modifier
                             Button(

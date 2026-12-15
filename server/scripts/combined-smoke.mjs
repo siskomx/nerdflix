@@ -87,7 +87,7 @@ try {
     await page.goto(a.origin + "/#/settings/servers");
     await page.getByLabel("Server address").fill(b.origin);
     const pending = page.waitForEvent("popup");
-    await page.getByText("Add server", { exact: true }).click();
+    await page.getByText("Connect library", { exact: true }).click();
     const peer = await pending;
     await peer.getByText("Allow", { exact: true }).click({ timeout: 6000 });
     await page.getByText("Connected. Keep the library tab open.", { exact: true }).waitFor();

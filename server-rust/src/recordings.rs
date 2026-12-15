@@ -94,7 +94,11 @@ pub fn routes(api: &mut Api) {
 async fn list(State(state): State<Shared>, Extension(p): Extension<Principal>) -> ApiResult {
     require_manager(&state, p)?;
     with_db(state,|db,_|{
-        let recordings=rows(db,&format!("SELECT {ROW} FROM recordings ORDER BY start DESC LIMIT 500"),[])?;
+        let mut recordings=rows(db,&format!("SELECT {ROW} FROM recordings ORDER BY start DESC LIMIT 500"),[])?;
+        for row in &mut recordings {
+            let action = nerdflix_library_core::client_actions::recording_action(row["status"].as_str().unwrap_or_default());
+            row["action"] = json!(action);
+        }
         let mut rules=rows(db,"SELECT r.id,r.channel_id channelId,c.name channel,r.title,r.keep,r.pad_before padBefore,r.pad_after padAfter,
             r.delete_watched deleteWatched FROM recording_rules r LEFT JOIN live_channels c ON c.id=r.channel_id ORDER BY r.title",[])?;
         for row in &mut rules{row["deleteWatched"]=json!(row["deleteWatched"]!=0);}

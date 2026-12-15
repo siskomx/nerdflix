@@ -17,10 +17,7 @@ const localStatus = document.querySelector("#local-status");
 const webdavForm = document.querySelector("#webdav");
 const tunerForm = document.querySelector("#tuner");
 const invoke = window.__TAURI__.core.invoke;
-const modeForm = document.querySelector("#host-mode");
-const modeSelect = document.querySelector("#mode");
-const modeSave = modeForm.querySelector("button");
-const modeDescription = document.querySelector("#mode-description");
+const choices = [...document.querySelectorAll("#setup-choices button")];
 const remoteSettings = document.querySelector("#remote-settings");
 const hostStatus = document.querySelector("#host-settings-status");
 const lanSettings = document.querySelector("#lan-settings");
@@ -31,32 +28,22 @@ const lanHint = document.querySelector("#lan-hint");
 const lanActive = document.querySelector("#lan-active");
 const approveForm = document.querySelector("#approve-device");
 const deviceList = document.querySelector("#host-devices");
-const descriptions = {
-  client: "Connect to another Nerdflix server.",
-  server: "Run a local library on this device. You can enable LAN sharing and pair devices below.",
-  mesh: "Host a local library and browse it alongside selected paired servers in All libraries.",
-};
-
 let retry;
 let host = null;
 let hostBusy = false;
-let suggestedAddress = "";
 
 function renderLanAddresses(addresses) {
-  const preferred = addresses[0] || "";
-  if (!lanAddress.value || lanAddress.value === suggestedAddress) lanAddress.value = preferred;
-  suggestedAddress = preferred;
   lanInterfaces.replaceChildren(...addresses.map(address => new Option(address, address)));
-  lanHint.textContent = addresses.length > 1
-    ? "The preferred interface is filled in. Choose a different address from the list if needed."
-    : preferred ? "" : "Enter the private IPv4 address of the interface to share on.";
+  lanHint.textContent = addresses.length
+    ? "Nerdflix chooses a private network address unless you specify one."
+    : "Enter the private IPv4 address of this PC.";
 }
 
-function renderModeSelection() {
-  const changed = modeSelect.value !== host.mode;
-  modeSave.disabled = !changed || hostBusy;
-  const description = descriptions[modeSelect.value];
-  modeDescription.textContent = changed ? `${description} Save mode to apply this selection.` : description;
+function renderChoices() {
+  for (const choice of choices) {
+    choice.disabled = hostBusy;
+    choice.setAttribute("aria-pressed", String(choice.dataset.mode === host?.mode));
+  }
 }
 
 function renderHost(state) {
@@ -64,52 +51,62 @@ function renderHost(state) {
   if (!state) return;
   document.body.dataset.mode = state.mode;
   document.querySelector("#mode-panel").hidden = false;
-  modeForm.hidden = false;
   document.querySelector("#settings-title").textContent = "Servers";
   document.querySelector("#remote-settings-title").hidden = false;
-  modeSelect.value = state.mode;
-  renderModeSelection();
-  document.querySelector("#current-mode").textContent = `Saved mode · ${modeSelect.selectedOptions[0].textContent}`;
+  renderChoices();
   remoteSettings.hidden = state.mode === "server";
   localLibrary.hidden = state.mode === "client";
-  document.querySelector("#host-running").textContent =
-    state.running ? `Local server running · LAN sharing ${state.lan ? "on" : "off"}` : "Local server stopped";
-  openLocal.textContent = state.running ? "Open local library" : "Start hosting";
+  document.querySelector("#host-running").textContent = state.running
+    ? `Library running. Home network sharing is ${state.lan ? "on" : "off"}.`
+    : "Library stopped. Home network sharing is off.";
+  document.querySelector("#media-folder").textContent = state.media_folder
+    ? `Media folder: ${state.media_folder}`
+    : "No media folder selected.";
+  openLocal.textContent = state.running ? "Open this library" : "Start this library";
   stopLocal.hidden = !state.running;
   lanSettings.hidden = !state.running;
   lanForm.hidden = !!state.lan;
   lanActive.hidden = !state.lan;
   if (state.running && !state.lan) renderLanAddresses(state.lan_addresses ?? []);
   document.querySelector("#pair-address").textContent = state.lan ? `http://${state.lan.address}/#/pair` : "";
+  deviceList.replaceChildren();
+  document.querySelector("#device-count").textContent = !state.running
+    ? "" : !state.devices ? "Paired devices unavailable." : state.devices.length
+      ? `${state.devices.length} paired` : "No devices paired yet.";
   if (state.devices) {
-    deviceList.replaceChildren();
     for (const device of state.devices) {
       const row = document.createElement("li");
       const revoke = document.createElement("button");
       revoke.type = "button";
       revoke.textContent = "Revoke access";
+      revoke.setAttribute("aria-label", `Revoke access for ${device.name}`);
       revoke.onclick = () => {
-        if (confirm(`Revoke access for “${device.name}”? This also stops LAN sharing.`)) {
-          void serverSetting({ kind: "revoke", id: device.id }, "Device revoked. LAN sharing is off.");
+        if (confirm(`Revoke access for “${device.name}”? This also stops home network sharing.`)) {
+          void serverSetting({ kind: "revoke", id: device.id }, "Device revoked. Home network sharing is off.");
         }
       };
       row.append(device.name, revoke);
       deviceList.append(row);
     }
   }
-  if (!state.running) deviceList.replaceChildren();
   window.dispatchEvent(new Event("nerdflix-libraries-changed"));
 }
 
 async function serverSetting(action, success) {
   if (hostBusy) return;
   hostBusy = true;
-  const feedback = action.kind === "mode" || action.kind === "status" ? hostStatus : localStatus;
+  renderChoices();
+  const feedback = action.kind === "setup" || action.kind === "status" ? hostStatus : localStatus;
+  if (action.kind === "setup") feedback.textContent = action.mode === "server"
+    ? "Preparing the library on this PC…" : "Updating library setup…";
   try {
     const state = await invoke("host_settings", { action });
     renderHost(state);
     if (action.kind !== "status") feedback.textContent = success || "";
-    if (action.kind === "devices" && !state.devices?.length) feedback.textContent = "No devices paired.";
+    if (action.kind === "setup" && action.mode === "server") {
+      feedback.textContent = state.running ? "Your library is ready."
+        : "Start this library when you are ready to choose a media folder.";
+    }
     return true;
   } catch (error) {
     feedback.textContent = String(error);
@@ -117,30 +114,30 @@ async function serverSetting(action, success) {
     return false;
   } finally {
     hostBusy = false;
-    if (host) renderModeSelection();
+    renderChoices();
   }
 }
 
-modeSelect.addEventListener("change", () => {
-  hostStatus.textContent = "";
-  renderModeSelection();
-});
-modeForm.addEventListener("submit", async event => {
-  event.preventDefault();
-  clearTimeout(retry);
-  if (await serverSetting({ kind: "mode", mode: modeSelect.value }, "Mode saved.")) await loadRemembered();
-});
+for (const choice of choices) {
+  choice.addEventListener("click", async () => {
+    clearTimeout(retry);
+    const mode = choice.dataset.mode;
+    if (mode === "client" && host?.running &&
+        !confirm("Stop the library and home network sharing on this PC?")) return;
+    if (!await serverSetting({ kind: "setup", mode })) return;
+    await loadRemembered();
+    if (mode === "mesh") document.querySelector("#all-libraries").click();
+    if (mode === "client") address.focus();
+  });
+}
 lanForm.addEventListener("submit", event => {
   event.preventDefault();
-  const address = lanAddress.value.trim();
+  const address = lanAddress.value.trim() || null;
   const port = document.querySelector("#lan-port").valueAsNumber;
-  void serverSetting({ kind: "enable_lan", address, port }, "LAN sharing is on.");
-});
-lanSettings.addEventListener("toggle", () => {
-  if (lanSettings.open) void serverSetting({ kind: "status" });
+  void serverSetting({ kind: "enable_lan", address, port }, "Home network sharing is on.");
 });
 document.querySelector("#lan-disable").addEventListener("click", () =>
-  void serverSetting({ kind: "disable_lan" }, "LAN sharing is off."));
+  void serverSetting({ kind: "disable_lan" }, "Home network sharing is off."));
 document.querySelector("#load-devices").addEventListener("click", () => void serverSetting({ kind: "devices" }));
 approveForm.addEventListener("submit", async event => {
   event.preventDefault();
@@ -276,7 +273,11 @@ async function runLocalControl(button, action) {
   }
 }
 openLocal.addEventListener("click", () => void runLocalControl(openLocal, "open"));
-stopLocal.addEventListener("click", () => void runLocalControl(stopLocal, "stop"));
+stopLocal.addEventListener("click", () => {
+  if (confirm("Stop this library? Other devices will lose access and current recordings will stop.")) {
+    void runLocalControl(stopLocal, "stop");
+  }
+});
 document.querySelector("#choose-recordings").addEventListener("click", () => void controlLocalLibrary("recordings"));
 tunerForm.addEventListener("submit", async (event) => {
   event.preventDefault();

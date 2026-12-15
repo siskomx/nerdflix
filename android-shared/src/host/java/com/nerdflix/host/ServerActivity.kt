@@ -204,28 +204,61 @@ class ServerActivity : ComponentActivity() {
                 .filter { it.isSiteLocalAddress }.mapNotNull { it.hostAddress }.distinct()
         }.getOrDefault(emptyList())
         if (addresses.isEmpty()) {
-            libraryMessage.text = "No private IPv4 interface is available."
+            libraryMessage.text = "Connect to your home Wi-Fi or Ethernet, then try sharing again."
             return
         }
-        AlertDialog.Builder(this).setTitle("Choose a trusted LAN interface")
-            .setItems(addresses.toTypedArray()) { _, index ->
-                val prefs = getSharedPreferences("host_display", MODE_PRIVATE)
-                val name = EditText(this).apply { setText(prefs.getString("name", "nerdflix-tv")); hint = "Friendly DNS-SD name" }
-                val port = EditText(this).apply { hint = "Port (0 chooses an available port)"; setText("0"); inputType = InputType.TYPE_CLASS_NUMBER }
-                val message = TextView(this).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }.apply { text = "HTTP is for trusted LAN use. Pair each device explicitly." }
-                val inputs = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(message); addView(name); addView(port) }
-                AlertDialog.Builder(this).setTitle("Enable LAN sharing").setView(inputs).setNegativeButton("Cancel", null)
-                    .setPositiveButton("Enable") { _, _ ->
-                        val label = name.text.toString().trim()
-                        val selectedPort = port.text.toString().toIntOrNull()
-                        if (selectedPort == null || selectedPort !in 0..65535 || !label.matches(Regex("[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"))) {
-                            libraryMessage.text = "Choose a valid name and port."
-                        } else {
-                            prefs.edit().putString("name", label).apply()
-                            share(addresses[index], selectedPort, label)
-                        }
-                    }.show()
-            }.show()
+        fun confirmSharing(address: String) {
+            val prefs = getSharedPreferences("host_display", MODE_PRIVATE)
+            val name = EditText(this).apply {
+                setText(prefs.getString("name", "nerdflix"))
+                hint = "Name on your network"
+            }
+            val port = EditText(this).apply {
+                hint = "Port (automatic)"
+                inputType = InputType.TYPE_CLASS_NUMBER
+                visibility = View.GONE
+            }
+            val advanced = Button(this).apply {
+                text = "Advanced network settings"
+                setOnClickListener {
+                    port.visibility = View.VISIBLE
+                    visibility = View.GONE
+                    port.requestFocus()
+                }
+            }
+            val inputs = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(name)
+                addView(advanced)
+                addView(port)
+            }
+            val dialog = AlertDialog.Builder(this).setTitle("Allow other devices to connect?")
+                .setMessage("Use only a trusted network. Traffic to $address is unencrypted. You approve each new device.")
+                .setView(inputs).setNegativeButton("Cancel", null).setPositiveButton("Allow", null).show()
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val label = name.text.toString().trim()
+                val selectedPort = port.text.toString().ifBlank { "0" }.toIntOrNull()
+                when {
+                    !label.matches(Regex("[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?")) -> {
+                        name.requestFocus()
+                        name.error = "Use 1 to 63 letters or numbers with hyphens only between them."
+                    }
+                    selectedPort == null || selectedPort !in 0..65535 -> {
+                        port.requestFocus()
+                        port.error = "Enter a port from 1 to 65535 or leave blank."
+                    }
+                    else -> {
+                        prefs.edit().putString("name", label).apply()
+                        dialog.dismiss()
+                        share(address, selectedPort, label)
+                    }
+                }
+            }
+        }
+        if (addresses.size == 1) confirmSharing(addresses.single())
+        else AlertDialog.Builder(this).setTitle("Choose your home network address")
+            .setItems(addresses.toTypedArray()) { _, index -> confirmSharing(addresses[index]) }
+            .setNegativeButton("Cancel", null).show()
     }
 
     private suspend fun admin(method: String, route: String, body: JSONObject? = null, readTimeout: Int = 5000): String = withContext(Dispatchers.IO) {
@@ -306,7 +339,7 @@ class ServerActivity : ComponentActivity() {
         }
         lanCode?.dismiss()
         lanCodeAddress = address
-        lanCode = AlertDialog.Builder(this).setTitle("Pair over the LAN").setView(content)
+        lanCode = AlertDialog.Builder(this).setTitle("Pair a device").setView(content)
             .setNegativeButton("Close", null)
             .setPositiveButton("Approve a code") { _, _ -> if (HostSession.state.value.lan == address) pair() }
             .show()
@@ -324,22 +357,54 @@ class ServerActivity : ComponentActivity() {
                 val input = EditText(this@ServerActivity).apply {
                     hint = "Six-digit code shown on the other device"; inputType = InputType.TYPE_CLASS_NUMBER
                 }
-                AlertDialog.Builder(this@ServerActivity).setTitle("Approve device").setView(input)
-                    .setNegativeButton("Cancel", null).setPositiveButton("Approve") { _, _ ->
-                        val code = input.text.toString().trim()
-                        if (!code.matches(Regex("[0-9]{6}"))) return@setPositiveButton
-                        lifecycleScope.launch {
-                            val accepted = runCatching { admin("POST", "pair/approve", JSONObject()
-                                .put("code", code).put("profileId", profiles.getJSONObject(index).getLong("id"))) }.isSuccess
-                            libraryMessage.text = if (accepted) "Device approved." else "Code expired, unavailable, or already used."
+                val dialog = AlertDialog.Builder(this@ServerActivity).setTitle("Pair a device")
+                    .setMessage("Enter a code from a device you trust. It will use the profile " + names[index] + ".")
+                    .setView(input).setNegativeButton("Cancel", null).setPositiveButton("Approve", null).show()
+                val approve = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                approve.setOnClickListener {
+                    val code = input.text.toString().trim()
+                    if (!code.matches(Regex("[0-9]{6}"))) {
+                        input.requestFocus()
+                        input.error = "Enter all six digits from the other device."
+                        return@setOnClickListener
+                    }
+                    approve.isEnabled = false
+                    input.isEnabled = false
+                    dialog.setCancelable(false)
+                    dialog.getButton(AlertDialog.BUTTON_NEGATIVE).isEnabled = false
+                    lifecycleScope.launch submit@{
+                        val accepted = runCatching { admin("POST", "pair/approve", JSONObject()
+                            .put("code", code).put("profileId", profiles.getJSONObject(index).getLong("id"))) }.isSuccess
+                        if (!dialog.isShowing) return@submit
+                        if (accepted) {
+                            dialog.dismiss()
+                            android.widget.Toast.makeText(this@ServerActivity, "Device paired", android.widget.Toast.LENGTH_SHORT).show()
+                        } else {
+                            dialog.setCancelable(true)
+                            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).isEnabled = true
+                            approve.isEnabled = true
+                            input.isEnabled = true
+                            input.requestFocus()
+                            input.selectAll()
+                            input.error = "Could not pair. Check sharing and request a new code."
                         }
-                    }.show()
+                    }
+                }
             }.show()
     }
 
     private fun devices() = lifecycleScope.launch {
-        val devices = runCatching { JSONArray(admin("GET", "devices")) }.getOrNull() ?: return@launch
+        val devices = runCatching { JSONArray(admin("GET", "devices")) }.getOrNull() ?: run {
+            libraryMessage.text = "Could not load devices. Check that the server is running and try again."
+            return@launch
+        }
         val rows = (0 until devices.length()).map(devices::getJSONObject).filter { it.optString("name") != "This device" }
+        if (rows.isEmpty()) {
+            AlertDialog.Builder(this@ServerActivity).setTitle("No paired devices yet")
+                .setMessage("Allow other devices to connect, then choose Pair a device.")
+                .setPositiveButton("OK", null).show()
+            return@launch
+        }
         AlertDialog.Builder(this@ServerActivity).setTitle("Paired devices")
             .setItems(rows.map { it.optString("name") }.toTypedArray()) { _, index ->
                 AlertDialog.Builder(this@ServerActivity).setTitle("Revoke this device?")
@@ -356,17 +421,17 @@ class ServerActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         HostEntry.track(this)
         pendingDocument = savedInstanceState?.getString("pendingDocument")
-        title = "Servers"
-        val titleView = TextView(this).apply { text = "Servers & libraries"; textSize = 28f; setTextColor(Color.WHITE) }
-        val message = TextView(this)
+        title = "My server"
+        val titleView = TextView(this).apply { text = "My server"; textSize = 28f; setTextColor(Color.WHITE) }
+        val message = TextView(this).apply { textSize = 16f; setTextColor(Color.LTGRAY); accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
         libraryMessage = TextView(this).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
         val library = Button(this).apply {
-            text = "Add read-only library"
+            text = "Add media from this device"
             setOnClickListener { chooseDocuments() }
         }
         val webDav = Button(this).apply { text = "Add WebDAV library"; setOnClickListener { chooseWebDav() } }
         val refresh = Button(this).apply {
-            text = "Refresh read-only libraries"
+            text = "Scan libraries again"
             setOnClickListener { refreshReadOnlyLibraries() }
         }
         val encoderMessage = TextView(this)
@@ -391,7 +456,7 @@ class ServerActivity : ComponentActivity() {
         }
         val tuner = Button(this).apply { text = "Add HDHomeRun tuner"; setOnClickListener { chooseTuner() } }
         val start = Button(this).apply {
-            text = "Start hosting"
+            text = "Start server"
             setOnClickListener {
                 isEnabled = false
                 startService(Intent(this@ServerActivity, ServerService::class.java))
@@ -400,18 +465,25 @@ class ServerActivity : ComponentActivity() {
         val stop = Button(this).apply {
             text = "Client only"
             setOnClickListener {
-                stopService(Intent(this@ServerActivity, ServerService::class.java))
-                setResult(RESULT_OK, Intent().putExtra(HostEntry.MODE, HostEntry.CLIENT))
-                finish()
+                fun stopAndReturn() {
+                    stopService(Intent(this@ServerActivity, ServerService::class.java))
+                    setResult(RESULT_OK, Intent().putExtra(HostEntry.MODE, HostEntry.CLIENT))
+                    finish()
+                }
+                if (HostSession.state.value.address == null) stopAndReturn()
+                else AlertDialog.Builder(this@ServerActivity).setTitle("Stop this server?")
+                    .setMessage("Other devices will lose access and any current recording will stop.")
+                    .setNegativeButton("Keep running", null)
+                    .setPositiveButton("Stop server") { _, _ -> stopAndReturn() }.show()
             }
         }
         val lan = Button(this).apply {
             text = "Enable LAN sharing"
             setOnClickListener { if (HostSession.state.value.lan == null) chooseLan() else share("", 0, "") }
         }
-        val pair = Button(this).apply { text = "Approve a pairing code"; setOnClickListener { pair() } }
+        val pair = Button(this).apply { text = "Pair a device by code"; setOnClickListener { pair() } }
         val qr = Button(this).apply { text = "Show pairing QR code"; setOnClickListener { showLanCode() } }
-        val devices = Button(this).apply { text = "Connected devices"; setOnClickListener { devices() } }
+        val devices = Button(this).apply { text = "Paired devices"; setOnClickListener { devices() } }
         fun openLibrary(label: String, mode: String) = Button(this).apply {
             text = label
             setOnClickListener {
@@ -426,8 +498,8 @@ class ServerActivity : ComponentActivity() {
             }
         }
         val open = openLibrary("Open local library", HostEntry.LOCAL)
-        val mesh = openLibrary("Mesh · browse paired libraries", HostEntry.MESH).apply {
-            contentDescription = "Mesh: browse this device and selected paired libraries"
+        val mesh = openLibrary("Combine my libraries", HostEntry.MESH).apply {
+            contentDescription = "Browse this device and selected paired libraries together"
         }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -441,11 +513,13 @@ class ServerActivity : ComponentActivity() {
             orientation = LinearLayout.VERTICAL
             addView(TextView(context).apply {
                 text = label
+                setTextColor(Color.WHITE)
                 textSize = 20f
                 setPadding(0, (16 * resources.displayMetrics.density).toInt(), 0, 0)
             })
             for (view in views) {
                 if (view is Button && view !is CheckBox) {
+                    view.isAllCaps = false
                     view.isAllCaps = false
                     view.minHeight = (48 * resources.displayMetrics.density).toInt()
                     view.setTextColor(android.content.res.ColorStateList(
@@ -462,11 +536,22 @@ class ServerActivity : ComponentActivity() {
             }
             content.addView(this)
         }
-        section("Host this device", start, stop, open, mesh)
-        val mediaSources = section("Media sources", library, webDav, refresh)
-        section("Live TV and recordings", enableDvr, tuner)
-        section("LAN sharing and pairing", lan, qr, pair, devices)
-        section("Diagnostics", encoder, encoderMessage)
+        section("Server controls", start, open, mesh)
+        val mediaSources = section("My media", library, refresh, webDav)
+        val sharingControls = section("Share on my home network", lan, pair, qr, devices)
+        val advanced = Button(this).apply { text = "Show advanced settings" }
+        section("More options", advanced)
+        val dvr = section("Live TV and recordings", enableDvr, tuner)
+        val diagnostics = section("Diagnostics", encoder, encoderMessage)
+        dvr.visibility = View.GONE
+        diagnostics.visibility = View.GONE
+        advanced.setOnClickListener {
+            val show = dvr.visibility == View.GONE
+            dvr.visibility = if (show) View.VISIBLE else View.GONE
+            diagnostics.visibility = dvr.visibility
+            advanced.text = if (show) "Hide advanced settings" else "Show advanced settings"
+        }
+        section("Switch back to watching", stop)
         setContentView(ScrollView(this).apply {
             fitsSystemWindows = true
             setBackgroundColor(Color.rgb(13, 13, 13))
@@ -475,23 +560,29 @@ class ServerActivity : ComponentActivity() {
         lifecycleScope.launch {
             HostSession.state.collect { status ->
                 indexPendingDocument()
-                val mode = when {
-                    status.address != null && HostEntry.mode == HostEntry.MESH -> "Mesh"
-                    status.address != null -> "Host this device"
-                    else -> "Client only"
-                }
-                val sharing = status.lan?.let { "LAN sharing enabled at $it" } ?: "LAN sharing off"
-                message.text = listOfNotNull(mode + " · " + status.phase, sharing,
-                    "Free: ${noBackupFilesDir.usableSpace / (1024 * 1024)} MiB",
-                    status.error, if (status.address == null) "Start hosting to add media. LAN sharing is optional."
-                    else "Keep Nerdflix visible while hosting. Use Mesh to include paired servers.").joinToString("\n")
+                val running = status.address != null
+                val sharing = status.lan?.let { "Sharing on your network at $it" } ?: "Only this device can connect."
+                message.text = listOfNotNull(
+                    if (running) "Running on this device" else status.phase,
+                    status.error,
+                    if (running) sharing else null,
+                    if (running) "Leaving Nerdflix stops the server. Keep it open while sharing or recording."
+                    else "Start the server to add media. You can allow other devices to connect later.",
+                    if (running) null else "For TV recordings, enable the recordings folder in advanced settings before starting."
+                ).joinToString("\n")
+                sharingControls.visibility = if (running) View.VISIBLE else View.GONE
+                open.visibility = sharingControls.visibility
+                mesh.visibility = sharingControls.visibility
+                start.visibility = if (running) View.GONE else View.VISIBLE
                 start.isEnabled = status.phase in setOf("Stopped", "Failed")
                 stop.text = if (status.address != null || status.phase == "Starting")
-                    "Stop hosting and switch to Client only" else "Client only"
+                    "Stop server" else "Connect to a server"
                 stop.isEnabled = status.phase != "Stopping"
                 open.isEnabled = status.address != null
                 mesh.isEnabled = status.address != null
-                lan.text = if (status.lan == null) "Enable LAN sharing" else "Disable LAN sharing"
+                lan.text = if (status.lan == null) "Allow other devices to connect" else "Turn off network sharing"
+                pair.visibility = if (status.lan == null) View.GONE else View.VISIBLE
+                qr.visibility = pair.visibility
                 lan.isEnabled = status.address != null
                 pair.isEnabled = status.lan != null
                 qr.isEnabled = pair.isEnabled

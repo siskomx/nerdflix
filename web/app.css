@@ -484,7 +484,7 @@ body:has(#view .nf-all) #search{display:none}
 .connection-status .btn{padding:.45rem .85rem}
 [hidden]{display:none!important}
 .settings-nav{display:flex;flex-wrap:wrap;gap:6px;max-width:820px}
-.settings-nav .btn{min-height:42px;border-radius:var(--r)}
+.settings-nav .btn{min-height:44px;border-radius:var(--r);white-space:normal;text-align:center}
 .setsearch{width:100%;max-width:420px;margin:0 0 14px}
 .settings-pane{max-width:820px}
 .settings-pane .ep{flex-wrap:wrap}
@@ -520,3 +520,26 @@ body:has(#view .nf-all) #search{display:none}
   .morelist{grid-template-columns:repeat(auto-fit,minmax(min(135px,100%),1fr))}
 }
 dialog{margin:auto;max-width:min(560px,92vw);color:inherit}
+
+#login{overflow:auto;padding:16px 0}
+.login-card{padding:16px 0}
+.login-card>p,.login-admin p{margin:0;line-height:1.5}
+.login-card>.btn,.login-admin .btn,.login-card input{min-height:44px}
+.login-card .code{max-width:100%}
+.login-admin{display:grid;gap:10px;border-top:1px solid var(--bd);padding-top:16px}
+.login-admin h2{font-size:1.1rem;margin:0}
+.login-card [role=status]:empty,#pair-status:empty{display:none}
+#pair-device .actions input,#pair-device .actions select,#pair-device .actions button{min-height:44px}
+#pair-device input[aria-invalid=true]{border-color:#fa8686}
+.host-options{padding-inline-start:1.5em;line-height:1.55}
+.host-options li+li{margin-top:6px}
+.host-capabilities{display:grid;grid-template-columns:auto auto;justify-content:start;column-gap:16px;row-gap:4px;margin:12px 0 0}
+.host-capabilities dd{margin:0;color:var(--mut)}
+.recording-row{flex-wrap:wrap}
+.recording-row .btn{min-height:44px}
+@media(max-width:520px){
+  .login-card input,.settings-pane input:not([type=checkbox]),.settings-pane select,.setsearch{font-size:16px}
+  #pair-device .actions{display:grid;grid-template-columns:minmax(0,1fr)}
+  .recording-row .grow{display:none}
+  .recording-row small{flex-basis:100%}
+}

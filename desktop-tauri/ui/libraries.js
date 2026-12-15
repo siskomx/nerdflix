@@ -77,7 +77,7 @@ browse.onclick = async () => {
   if (!choices.length || mode !== "server") {
     tip.textContent = !choices.length
       ? (mode === "client" ? "Connect to a server and sign in from Servers to add a library."
-        : "Start hosting or add a paired server from Servers to browse its library.")
+        : "Start the library on this PC or add a paired server in Servers.")
       : "Select the signed-in libraries you want to browse together.";
     controls.append(tip);
   }

@@ -77,22 +77,29 @@ async function signIn() {
   document.body.classList.add("signed-out");
   root.hidden = false;
   const tokenIn = h("input", { type: "password", placeholder: "Admin token", autocomplete: "off", "aria-label": "Admin token" });
-  const msg = h("p", { class: "note" });
+  const msg = h("p", { class: "note", role: "status" });
+  const adminStatus = h("p", { class: "note", role: "status" });
   const codeBox = h("div", { class: "code", hidden: true });
   const codeOnly = location.hash === "#/pair";
   const submit = async () => {
+    adminStatus.textContent = "Signing in…";
     setToken(tokenIn.value.trim());
-    try { await api("/api/me"); location.reload(); } catch { setToken(null); msg.textContent = "That token was not accepted."; }
+    try { await api("/api/me"); location.reload(); }
+    catch { setToken(null); adminStatus.textContent = "That token was not accepted."; }
   };
-  const pair = async () => {
+  const pair = async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    msg.textContent = "Getting a pairing code…";
     try {
       const p = await api("/api/pair/start", { method: "POST", body: { name: navigator.userAgentData?.platform ? `Browser on ${navigator.userAgentData.platform}` : "Web browser" } });
       codeBox.hidden = false;
       const qr = codeOnly ? null : await qrCode(`${location.origin}/#/approve/${p.code}`).catch(() => null);
       const instructions = codeOnly
-        ? "Enter this code in Servers on the hosting device."
-        : "Scan with a phone that is signed in, or approve this code in Settings → Servers on a signed-in device.";
+        ? "On the hosting device, open Pair a device and enter this code."
+        : "Scan with a phone that is signed in, or open Pair a device on a signed-in device and enter this code.";
       codeBox.replaceChildren(h("div", { class: "big" }, p.code), qr, h("p", { class: "note" }, instructions));
+      msg.textContent = "Waiting for approval…";
       const t = setInterval(async () => {
         const r = await api("/api/pair/poll", { method: "POST", body: { code: p.code, pollSecret: p.pollSecret } }).catch(() => ({ status: "expired" }));
         if (r.status === "approved" && r.token) {
@@ -101,14 +108,15 @@ async function signIn() {
           if (codeOnly) history.replaceState(history.state, "", "#/");
           location.reload();
         }
-        else if (r.status === "expired" || r.status === "denied") { clearInterval(t); codeBox.hidden = true; msg.textContent = "Code expired. Try again."; }
+        else if (r.status === "expired" || r.status === "denied") { clearInterval(t); codeBox.hidden = true; button.disabled = false; msg.textContent = r.status === "denied" ? "Pairing was declined. Try again." : "Code expired. Try again."; }
       }, 2000);
-    } catch (e) { msg.textContent = e.message; }
+    } catch (e) { msg.textContent = e.message; button.disabled = false; }
   };
+  const pairButton = h("button", { class: "btn primary", type: "button", onclick: pair }, codeOnly ? "Get pairing code" : "Pair this device");
   if (codeOnly) {
     root.replaceChildren(h("div", { class: "login-card" }, h("h1", null, "Pair with Nerdflix"),
       h("p", null, "Ask the hosting device to approve this browser."),
-      btn("Get pairing code", "primary", pair), codeBox, msg));
+      pairButton, codeBox, msg));
     return;
   }
   const invite = location.hash.match(/^#\/join\/([\w-]+)$/)?.[1];
@@ -122,8 +130,11 @@ async function signIn() {
     return;
   }
   root.replaceChildren(h("div", { class: "login-card" }, h("h1", null, "Nerdflix"),
-    h("p", null, "Sign in with the admin token printed in the server log, or pair this browser with a code."),
-    tokenIn, btn("Sign in", "primary", submit), h("div", { class: "or" }, "or"), btn("Pair this browser", "", pair), codeBox, msg));
+    h("p", null, "Use a signed-in device to approve this browser."),
+    pairButton, codeBox, msg,
+    h("section", { class: "login-admin" }, h("h2", null, "Admin sign-in"),
+      h("p", { class: "note" }, "Setting up your server? Use the admin token from the server log."),
+      tokenIn, btn("Sign in", "", submit), adminStatus)));
   tokenIn.addEventListener("keydown", (e) => e.key === "Enter" && submit());
 }
 bus.addEventListener("signout", signIn);
@@ -193,12 +204,22 @@ function hostSettingsButton(session) {
 
 function serverSettings(allowed, host, session, setLeave) {
   const open = allowed ? hostSettingsButton(session) : null;
+  const caps = host?.capabilities;
   return [h("section", { class: "panel" }, secHead("Current server"),
       h("div", { class: "server-status" }, h("strong", { class: "server-address" }, location.host),
         h("span", { class: "chip" }, "Connected")),
-      h("p", { class: "note" }, host?.capabilities ? "Hosted by a Nerdflix app." : "Connected to a Nerdflix server.")),
+      h("p", { class: "note" }, caps ? "Hosted by a Nerdflix app." : "Connected to a Nerdflix server."),
+      caps && h("dl", { class: "host-capabilities" },
+        h("dt", null, "Play files directly"), h("dd", null, caps.directPlay ? "Available" : "Unavailable"),
+        h("dt", null, "Convert video for playback"), h("dd", null, caps.transcode ? "Available" : "Unavailable"),
+        h("dt", null, "Save changes to media"), h("dd", null, caps.writableMedia ? "Available" : "Unavailable"),
+        h("dt", null, "Record live TV"), h("dd", null, caps.dvr ? "Available" : "Unavailable"))),
     open && h("section", { class: "panel" }, secHead("Hosting and sharing"),
-      h("p", { class: "note" }, "Choose whether this device connects as a client, hosts on your local network, or shares through a mesh."), open),
+      h("ul", { class: "host-options" },
+        h("li", null, h("strong", null, "Connect to a server"), " to browse and play media already hosted elsewhere."),
+        h("li", null, h("strong", null, "Host on your local network"), " to share folders with devices on the same network."),
+        h("li", null, h("strong", null, "Share over a private mesh"), " to reach your server from devices on the same mesh network.")),
+      open),
     allowed && manageLinkedServers(session, setLeave),
     !allowed && h("p", { class: "note" }, "Server linking and device hosting require an unlocked adult profile.")];
 }
@@ -551,7 +572,7 @@ const views = {
       h("p", { class: "overview" }, d.bio || "No biography available."),
       rail("Movies in your library", d.movies),
       rail("Shows in your library", d.shows, { render: (s) => card({ ...s, id: undefined }, { href: "#/show/" + encodeURIComponent(s.key) }) }),
-      !d.movies.length && !d.shows.length ? empty("Nothing in your library yet.", "Add a library in Settings → Library (admins), or ask whoever runs the server.") : null, tmdbNote());
+      !d.movies.length && !d.shows.length ? empty("Nothing in your library yet.", "Add a library in Settings → My libraries (admins), or ask whoever runs the server.") : null, tmdbNote());
   },
 
   // Open personal feeds in YouTube so account credentials stay with the provider.
@@ -584,7 +605,7 @@ const views = {
     return h("div", null, h("h1", null, "More"),
       h("div", { class: "morelist" },
         h("a", { href: "#/settings" }, "Settings"),
-        h("a", { href: "#/settings/servers" }, "Servers"),
+        h("a", { href: "#/settings/servers" }, "Servers & devices"),
         h("a", { href: "#/browser" }, "Browser bookmarks"),
         h("a", { href: "#/device" }, "On this device"),
         ...links.map(link => h("a", { href: link.hash }, link.textContent))));
@@ -1273,18 +1294,25 @@ const views = {
 
   async recordings(_arg, session) {
     const { recordings, rules } = await session.api("/api/recordings");
-    const remove = async (path) => {
-      try { await session.action(path, { method: "DELETE" }); if (session.isCurrent()) route(); }
-      catch (e) { toast(e.message); }
+    const remove = async (path, question, feedback) => {
+      if (!confirm(question)) return;
+      try {
+        await session.action(path, { method: "DELETE" });
+        if (session.isCurrent()) { toast(feedback); route(); }
+      } catch (e) { toast(e.message); }
     };
     const when = (r) => new Date(r.start).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit", day: "numeric", month: "short" });
     const label = { scheduled: "Scheduled", recording: "Recording now", done: "Saved to library", failed: "Failed", cancelled: "Cancelled" };
     return h("div", null, h("h1", null, "Recordings"),
-      recordings.length ? h("div", { class: "list" }, recordings.map((r) => h("div", { class: "mi" },
-        h("span", null, r.title), h("span", { class: "grow" }), h("small", null, [r.channel, when(r), label[r.status] + (r.error ? ": " + r.error : "")].join(" · ")),
-        btn(r.status === "scheduled" || r.status === "recording" ? "Cancel" : "Remove", "", () => remove("/api/recordings/" + r.id))))) : empty("Nothing scheduled. Pick a programme in the TV guide and choose Record."),
-      rules.length ? h("div", null, h("h2", null, "Every airing"), h("div", { class: "list" }, rules.map((r) => h("div", { class: "mi" }, h("span", null, r.title), h("span", { class: "grow" }), h("small", null, [r.channel, r.keep ? "keep newest " + r.keep : "", r.deleteWatched ? "delete after watching" : ""].filter(Boolean).join(" · ")),
-        btn("Stop", "", () => remove("/api/recordings/rules/" + r.id)))))) : null);
+      recordings.length ? h("div", { class: "list" }, recordings.map((r) => {
+        const cancel = r.action ? r.action === "cancel" : r.status === "scheduled" || r.status === "recording";
+        const action = cancel ? "Cancel recording" : "Remove from list";
+        return h("div", { class: "mi recording-row" },
+          h("span", null, r.title), h("span", { class: "grow" }), h("small", null, [r.channel, when(r), label[r.status] + (r.error ? ": " + r.error : "")].join(" · ")),
+          btn(action, "", () => remove("/api/recordings/" + r.id, cancel ? `Cancel the recording of “${r.title}”?` : `Remove “${r.title}” from the recordings list?`, cancel ? "Recording cancelled" : "Recording removed")));
+      })) : empty("Nothing scheduled. Pick a programme in the TV guide and choose Record."),
+      rules.length ? h("div", null, h("h2", null, "Every airing"), h("div", { class: "list" }, rules.map((r) => h("div", { class: "mi recording-row" }, h("span", null, r.title), h("span", { class: "grow" }), h("small", null, [r.channel, r.keep ? "keep newest " + r.keep : "", r.deleteWatched ? "delete after watching" : ""].filter(Boolean).join(" · ")),
+        btn("Stop recording every airing", "", () => remove("/api/recordings/rules/" + r.id, `Stop recording future airings of “${r.title}”?`, "Recording rule stopped")))))) : null);
   },
 
   async activity() {
@@ -1353,50 +1381,82 @@ const views = {
       b.disabled = false;
     });
     const forProfile = h("select", { "aria-label": "Profile for the new device" }, (profiles ?? []).map((p) => h("option", { value: p.id }, p.name)));
-    const code = h("input", { placeholder: "6-digit code", inputMode: "numeric", maxLength: 6, "aria-label": "Pairing code" });
+    const code = h("input", { placeholder: "6-digit code", inputMode: "numeric", maxLength: 6, autocomplete: "one-time-code", "aria-label": "Pairing code", "aria-describedby": "pair-status" });
     const s = home?.stats;
     const tab = (name, ...panels) => h("div", { class: "settings-pane", dataset: { tab: name } }, ...panels);
-    const panes = [tab("Servers", serverSettings(allowed, host, session, setLeave),
-      adult && !embedded && h("section", { class: "panel" }, secHead("Pair a device"), h("p", { class: "note" }, "On the new device choose “Pair”, then enter its code here."),
-        h("div", { class: "actions" }, code, admin ? forProfile : null, btn("Approve", "primary", async () => { try { const r = await session.action("/api/pair/approve", { method: "POST", body: { code: code.value.trim(), profileId: Number(forProfile.value || 1) } }); toast(`Approved ${r.name ?? "device"}`); route(); } catch (e) { toast(e.message); } }))),
-      adult && !embedded && devices && h("section", { class: "panel" }, secHead("Devices"),
-        devices.length ? h("div", { class: "eps" }, devices.map((d) => h("div", { class: "ep" }, h("span", { class: "et" }, d.name + (d.admin === 1 ? " (admin)" : d.admin === 2 ? " (manager)" : ""), d.id === me.id ? h("span", { class: "chip", style: { marginLeft: "8px" } }, "This device") : null), h("span", { class: "ed" }, d.last_seen ? "seen " + new Date(d.last_seen).toLocaleDateString() : ""),
-          admin ? btn("Rename", "pill", async () => { const n = prompt("Rename device", d.name); if (!n?.trim()) return; try { await session.action("/api/devices/" + d.id, { method: "PUT", body: { name: n } }); route(); } catch (e) { toast(e.message); } }) : null,
-          admin ? devProfile(d, profiles) : null, admin && me.root ? h("select", { "aria-label": "Role of " + d.name, onchange: async (e) => { const r = e.target.value; if (r !== "admin" || confirm(`Give “${d.name}” full admin rights? It can manage the server like you.`)) { await api("/api/devices/" + d.id, { method: "PUT", body: { role: r } }); } route(); } }, [["device", "Device"], ["manager", "Manager"], ["admin", "Admin"]].map(([v, t]) => h("option", { value: v, selected: (d.admin === 1 ? "admin" : d.admin === 2 ? "manager" : "device") === v }, t))) : d.admin ? h("span", { class: "ed" }, d.admin === 2 ? "manager" : "admin") : null, admin ? btn("Revoke", "", async () => { await api("/api/devices/" + d.id, { method: "DELETE" }); route(); }) : null))) : h("p", { class: "note" }, "No paired devices."),
-      )),
-    tab("General",
-      h("section", { class: "panel" }, secHead("Shortcuts"), h("div", { class: "actions" },
-        h("a", { class: "btn", href: "#/browser" }, "Browser bookmarks"), h("a", { class: "btn", href: "#/device" }, "On this device"))),
-      h("section", { class: "panel" }, secHead("This app"),
-        btn("Reload app (clear cache)", "", async () => { try { for (const r of await navigator.serviceWorker?.getRegistrations() ?? []) await r.unregister(); for (const k of await caches?.keys() ?? []) if (k.startsWith("hmp-shell-")) await caches.delete(k); } catch { /* ignore */ } location.reload(); }), btn("Sign out this browser", "", () => { setToken(null); location.reload(); })),
-      h("section", { class: "panel" }, secHead("Casting"),
-        h("p", { class: "note" }, "Cast uses Chrome's cast button on the player. The server must be reachable from the TV: set BIND=0.0.0.0 (and PUBLIC_URL when running in Docker). Casts are limited to H.264/AAC at up to 1080p.")),
-      !embedded && tmdbNote()),
-    adult && tab("Customize", displayPanel(session), await optional(() => languagesPanel(session))),
-    tab("Library",
+    const pairStatus = h("p", { id: "pair-status", class: "note", role: "status" });
+    const pairSubmit = h("button", { class: "btn primary", type: "submit" }, "Approve device");
+    const pairForm = h("form", { class: "actions", noValidate: true, onsubmit: async (event) => {
+      event.preventDefault();
+      if (pairSubmit.disabled) return;
+      code.removeAttribute("aria-invalid");
+      if (!/^\d{6}$/.test(code.value.trim())) {
+        code.setAttribute("aria-invalid", "true");
+        pairStatus.textContent = "Enter the 6-digit pairing code shown on the new device.";
+        code.focus();
+        return;
+      }
+      pairSubmit.disabled = true;
+      pairStatus.textContent = "Approving device…";
+      try {
+        const r = await session.action("/api/pair/approve", { method: "POST", body: { code: code.value.trim(), profileId: Number(forProfile.value || 1) } });
+        if (session.isCurrent()) { toast(`Approved ${r.name ?? "device"}`); route(); }
+      } catch (e) { pairStatus.textContent = e.message; }
+      finally { pairSubmit.disabled = false; }
+    } }, code, admin ? forProfile : null, pairSubmit);
+    const pairPanel = adult && h("section", {
+      class: arg === "pair-device" ? "panel route-focus" : "panel",
+      id: "pair-device", tabIndex: arg === "pair-device" ? -1 : null, "aria-labelledby": "pair-heading",
+    }, h("h2", { class: "sec", id: "pair-heading" }, "Pair a device"),
+      h("p", { class: "note" }, "Choose “Pair this device” on your new device. Approve its code here to give it access to this server."),
+      embedded ? hostSettingsButton(session) || h("p", { class: "note" }, "Approve the code in Server settings on the hosting app.") : [pairForm, pairStatus]);
+    const remotePanels = admin && !embedded ? await optional(remoteSettings) : null;
+    const panes = [
+    tab("Account & profiles",
+      admin && !embedded && profilesPanel(profiles), admin && !embedded && pin && pinPanel(pin.set),
+      h("section", { class: "panel" }, secHead("This browser"), btn("Sign out this browser", "", () => { setToken(null); location.reload(); }))),
+    tab("Appearance & playback", adult && displayPanel(session), adult && await optional(() => languagesPanel(session)),
+      adult && !embedded && prefs && languagePanel(prefs), levelingPanel(admin && !embedded), equalizerPanel(),
+      admin && !embedded ? await optional(async () => scrobblePanel(await session.api("/api/scrobble"))) : null),
+    tab("My libraries",
       s && h("section", { class: "panel" }, secHead("Library"),
         h("p", { class: "note" }, `${s.items} items · ${s.movies} movies · ${s.shows} shows · ${s.music} tracks · ${fmtBytes(s.bytes)} · ${Math.round(s.durationSec / 3600)} h`),
         h("p", { class: "note" }, `Source: ${s.source}` + (s.disk ? ` · ${fmtBytes(s.disk.free)} free of ${fmtBytes(s.disk.total)}` : "")),
         mgr && !embedded && h("div", { class: "actions" }, run("Scan library", "/api/scan"), run("Refresh metadata", "/api/metadata/refresh"), run("Detect intros", "/api/library/detect-markers")), out),
-      admin && !embedded ? await optional(async () => keysPanel(await session.api("/api/keys"))) : null,
-      admin && !embedded ? await optional(async () => dnsPanel(await session.api("/api/dns"))) : null,
       mgr && !embedded ? await optional(() => librariesPanel(arg === "add-library")) : null,
       mgr && !embedded ? await optional(uploadPanel) : null,
       admin && !embedded ? await optional(() => webSourcesPanel(session)) : null,
-      issues && issuesPanel(issues), mgr && !embedded ? duplicatesPanel() : null, admin && !embedded ? backupPanel() : null),
-    admin && !embedded ? await optional(remoteTab) : null,
-    mgr && !embedded ? await optional(async () => tab("Channels", await channelsPanel())) : null,
-    mgr && (!embedded || host.capabilities.dvr) ? await optional(async () => tab("Live TV",
-      await liveSourcesPanel(admin && !embedded),
-      admin && !embedded ? await optional(() => vpnPanel(session)) : null,
-      admin && !embedded ? await optional(sharingAppsPanel) : null)) : null,
-    admin && !embedded ? tab("Profiles", profilesPanel(profiles), pin && pinPanel(pin.set)) : null,
-    tab("Audio", adult && !embedded && prefs && languagePanel(prefs), levelingPanel(admin && !embedded), equalizerPanel(),
-      admin && !embedded ? await optional(async () => scrobblePanel(await session.api("/api/scrobble"))) : null)].filter(Boolean);
+      issues && issuesPanel(issues), mgr && !embedded ? duplicatesPanel() : null),
+    tab("Servers & devices", pairPanel, serverSettings(allowed, host, session, setLeave),
+      adult && !embedded && devices && h("section", { class: "panel" }, secHead("Devices"),
+        devices.length ? h("div", { class: "eps" }, devices.map((d) => h("div", { class: "ep" }, h("span", { class: "et" }, d.name + (d.admin === 1 ? " (admin)" : d.admin === 2 ? " (manager)" : ""), d.id === me.id ? h("span", { class: "chip", style: { marginLeft: "8px" } }, "This device") : null), h("span", { class: "ed" }, d.last_seen ? "seen " + new Date(d.last_seen).toLocaleDateString() : ""),
+          admin ? btn("Rename", "pill", async () => { const n = prompt("Rename device", d.name); if (!n?.trim()) return; try { await session.action("/api/devices/" + d.id, { method: "PUT", body: { name: n } }); route(); } catch (e) { toast(e.message); } }) : null,
+          admin ? devProfile(d, profiles) : null, admin && me.root ? h("select", { "aria-label": "Role of " + d.name, onchange: async (e) => { const r = e.target.value; if (r !== "admin" || confirm(`Give “${d.name}” full admin rights? It can manage the server like you.`)) { await api("/api/devices/" + d.id, { method: "PUT", body: { role: r } }); } route(); } }, [["device", "Device"], ["manager", "Manager"], ["admin", "Admin"]].map(([v, t]) => h("option", { value: v, selected: (d.admin === 1 ? "admin" : d.admin === 2 ? "manager" : "device") === v }, t))) : d.admin ? h("span", { class: "ed" }, d.admin === 2 ? "manager" : "admin") : null, admin ? btn("Revoke", "", async () => { await api("/api/devices/" + d.id, { method: "DELETE" }); route(); }) : null))) : h("p", { class: "note" }, "No paired devices.")), remotePanels),
+    mgr && (!embedded || host.capabilities.dvr) ? tab("Live TV",
+      !embedded && await optional(channelsPanel),
+      await optional(() => liveSourcesPanel(admin && !embedded)),
+      admin && !embedded && await optional(() => vpnPanel(session)),
+      admin && !embedded && await optional(sharingAppsPanel)) : null,
+    tab("Advanced",
+      h("section", { class: "panel" }, secHead("Shortcuts"), h("div", { class: "actions" },
+        h("a", { class: "btn", href: "#/browser" }, "Browser bookmarks"), h("a", { class: "btn", href: "#/device" }, "On this device"))),
+      h("section", { class: "panel" }, secHead("This app"),
+        btn("Reload app (clear cache)", "", async () => { try { for (const r of await navigator.serviceWorker?.getRegistrations() ?? []) await r.unregister(); for (const k of await caches?.keys() ?? []) if (k.startsWith("hmp-shell-")) await caches.delete(k); } catch { /* ignore */ } location.reload(); })),
+      h("section", { class: "panel" }, secHead("Casting"),
+        h("p", { class: "note" }, "Cast uses Chrome's cast button on the player. The server must be reachable from the TV: set BIND=0.0.0.0 (and PUBLIC_URL when running in Docker). Casts are limited to H.264/AAC at up to 1080p.")),
+      !embedded && tmdbNote(),
+      admin && !embedded && await optional(async () => keysPanel(await session.api("/api/keys"))),
+      admin && !embedded && await optional(async () => dnsPanel(await session.api("/api/dns"))),
+      admin && !embedded && backupPanel())].filter(Boolean);
     const names = panes.map(pane => pane.dataset.tab);
-    const slug = name => name.toLowerCase().replaceAll(" ", "-");
-    const current = names.find(name => slug(name) === (arg === "add-library" ? "library" : arg))
-      ?? sessionStorage.getItem("hmp_settab");
+    const slug = name => name.toLowerCase().replaceAll(" & ", " ").replaceAll(" ", "-");
+    const legacy = {
+      general: "Advanced", customize: "Appearance & playback", audio: "Appearance & playback",
+      library: "My libraries", "add-library": "My libraries", servers: "Servers & devices",
+      "pair-device": "Servers & devices", remote: "Servers & devices", profiles: "Account & profiles", channels: "Live TV",
+    };
+    const saved = sessionStorage.getItem("hmp_settab");
+    const current = legacy[arg] ?? names.find(name => slug(name) === arg) ?? legacy[saved?.toLowerCase()] ?? saved;
     const bar = h("div", { class: "settings-nav", role: "group", "aria-label": "Settings sections" });
     let selected;
     const show = name => {
@@ -1413,7 +1473,7 @@ const views = {
       show(name);
       history.replaceState(history.state, "", "#/settings/" + slug(name));
     } }, name)));
-    show(names.includes(current) ? current : "General");
+    show(names.includes(current) ? current : "Account & profiles");
     const checklist = admin && !embedded ? await optional(() => setupChecklist(devices)) : null;
     const noMatches = h("p", { class: "note", role: "status", hidden: true }, "No settings match your search.");
     const search = h("input", { type: "search", placeholder: "Search settings", "aria-label": "Search settings", class: "setsearch" });
@@ -1652,9 +1712,9 @@ async function updateNote() {
   return h("p", { class: "note" }, !u ? "" : u.available ? `Update available: ${u.latest} (running ${u.current}). Unraid pulls it on its schedule, or run deploy/update.sh.` : u.error ? `Update check failed: ${u.error}` : `Version ${u.current}${u.latest ? ", up to date" : ""}.`);
 }
 // Remote tab: a summary of every way in and which one this page came through, then one panel per method.
-async function remoteTab() {
+async function remoteSettings() {
   const [ts, dom, dir, pan, tun] = await Promise.all([api("/api/tailscale"), api("/api/domain"), api("/api/direct").catch(() => ({})), api("/api/pangolin").catch(() => ({ url: "" })), api("/api/tunnel")]);
-  return h("div", { class: "settings-pane", dataset: { tab: "Remote" } }, await updateNote(), remoteSummary({ ts, dom, dir, pan, tun }), tailscalePanel(ts), domainPanel(dom), directPanel(dir), pangolinPanel(pan), remotePanel(tun));
+  return [await updateNote(), remoteSummary({ ts, dom, dir, pan, tun }), tailscalePanel(ts), domainPanel(dom), directPanel(dir), pangolinPanel(pan), remotePanel(tun)];
 }
 function remoteSummary({ ts, dom, dir, pan, tun }) {
   const host = (u) => { try { return new URL(u).host; } catch { return ""; } };
@@ -2253,14 +2313,27 @@ async function profileSwitcher(me, accountSession = null) {
       const ok = pin != null && await api("/api/pin/verify", { method: "POST", body: { pin } }).then(() => true, (e) => { toast(e.message); return false; });
       if (!ok) return;
     }
-    setProfile(p.id === 1 ? null : String(p.id)); await profileSwitcher(me); route();
+    setProfile(p.id === 1 ? null : String(p.id));
+    const next = await api("/api/me").catch(() => me);
+    await profileSwitcher(next);
+    route();
   };
   const cur = list.find((p) => String(p.id) === (getProfile() ?? "1")) || list[0] || { id: 0, name: me.name || "Profile" };
   const menu = h("div", { class: "pmenu", hidden: true },
-    h("div", { class: "plinks" }, h("a", { href: "#/libraries" }, "All libraries"), h("a", { href: "#/watchlist" }, "Watchlist"), h("a", { href: "#/history" }, "History"), h("a", { href: "#/browser" }, "Browser bookmarks"), h("a", { href: "#/device" }, "On this device"), h("a", { href: "#/settings" }, "Settings"), list.length > 1 ? h("a", { href: "#/profiles" }, "Who's watching?") : null),
+    h("div", { class: "plinks" }, h("a", { href: "#/libraries" }, "All libraries"), h("a", { href: "#/watchlist" }, "Watchlist"), h("a", { href: "#/history" }, "History"), h("a", { href: "#/browser" }, "Browser bookmarks"), h("a", { href: "#/device" }, "On this device"), me.profileKids === false && me.locked === false ? h("a", { href: "#/settings/pair-device" }, "Pair a device") : null, h("a", { href: "#/settings" }, "Settings"), list.length > 1 ? h("a", { href: "#/profiles" }, "Who's watching?") : null),
     list.length > 1 ? h("div", { class: "prow" }, list.map((p) => h("button", { class: "pitem" + (p === cur ? " on" : ""), onclick: () => choose(p) }, avatar(p), h("span", null, p.name)))) : null);
-  const btnEl = h("button", { class: "pbtn", "aria-label": "Profile: " + cur.name, "aria-haspopup": "true", onclick: (e) => { e.stopPropagation(); menu.hidden = !menu.hidden; } }, avatar(cur));
-  document.addEventListener("click", () => { menu.hidden = true; });
+  const setMenu = open => {
+    menu.hidden = !open;
+    btnEl.setAttribute("aria-expanded", String(open));
+  };
+  const btnEl = h("button", { class: "pbtn", "aria-label": "Profile: " + cur.name,
+    "aria-expanded": "false", onclick: (e) => { e.stopPropagation(); setMenu(menu.hidden); } }, avatar(cur));
+  menu.addEventListener("keydown", event => {
+    if (event.key !== "Escape") return;
+    setMenu(false);
+    btnEl.focus();
+  });
+  document.addEventListener("click", () => setMenu(false));
   document.getElementById("search").after(h("div", { id: "profile" }, btnEl, menu));
 }
 

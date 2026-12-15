@@ -194,7 +194,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun hostButton() = Button(this).apply {
-        text = if (web == null) "Host this device" else "Servers & libraries"
+        text = if (web == null) "Share media from this device" else "Servers & libraries"
         isAllCaps = false
         setOnClickListener {
             if (web == null) {
@@ -204,12 +204,13 @@ class MainActivity : ComponentActivity() {
             val sources = registry?.available().orEmpty()
             val actions = buildList {
                 add("All libraries" to { chooseCombinedLibraries() })
-                add("Add server" to { askAddress() })
+                add("Connect another library" to { askAddress() })
                 if (HostEntry.available(this@MainActivity)) {
-                    add("Server settings" to { HostEntry.open(this@MainActivity, HostEntry.REQUEST) })
+                    val title = if (HostEntry.runningHost.value == null) "Share media from this device" else "My server (running)"
+                    add(title to { HostEntry.open(this@MainActivity, HostEntry.REQUEST) })
                 }
             }
-            val menu = AlertDialog.Builder(this@MainActivity).setTitle("Libraries")
+            val menu = AlertDialog.Builder(this@MainActivity).setTitle(registry?.selected()?.label?.let { "Watching from $it" } ?: "Libraries")
                 .setItems((actions.map { it.first } + sources.map { it.label }).toTypedArray()) { _, index ->
                     if (index < actions.size) actions[index].second()
                     else {
@@ -485,16 +486,19 @@ class MainActivity : ComponentActivity() {
 
     private fun askAddress(error: String? = null) {
         val box = EditText(this).apply {
-            hint = "nerdflix.local:8080 or your tailnet name"; setTextColor(Color.WHITE); setHintTextColor(Color.GRAY)
+            hint = "Server address"; setTextColor(Color.WHITE); setHintTextColor(Color.LTGRAY)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             setSingleLine()
             if (error != null) setText(registry?.selected()?.takeUnless { it.local }?.origin ?: prefs.getString("url", ""))
         }
-        val msg = TextView(this).apply { setTextColor(Color.LTGRAY); text = error ?: "Enter the address of your Nerdflix server." }
+        val msg = TextView(this).apply { setTextColor(Color.LTGRAY); textSize = 16f; accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE; text = error ?: "Find your server on the same Wi-Fi or enter its address." }
         val go = Button(this).apply {
             text = "Connect"
             setOnClickListener {
-                if (box.text.isNotBlank()) {
+                if (box.text.isBlank()) {
+                    box.requestFocus()
+                    box.error = "Enter an address such as nerdflix.local:8080"
+                } else {
                     val address = normalize(box.text.toString())
                     if (registry != null) {
                         val selected = checkedOrigin(address)?.let { registry?.ensureRemote(it) }
@@ -511,7 +515,7 @@ class MainActivity : ComponentActivity() {
             text = "Find servers nearby"
             setOnClickListener {
                 isEnabled = false
-                text = "Searchingâ€¦"
+                text = "Looking for nearby servers..."
                 lifecycleScope.launch {
                     val choices = advertisedServers(this@MainActivity)
                     if (!box.isAttachedToWindow) return@launch
@@ -521,7 +525,7 @@ class MainActivity : ComponentActivity() {
                         msg.text = "No servers found. Check Wi-Fi or enter the address."
                     } else {
                         android.app.AlertDialog.Builder(this@MainActivity).setTitle("Choose a server")
-                            .setItems(choices.toTypedArray()) { _, index -> box.setText(choices[index]) }
+                            .setItems(choices.toTypedArray()) { _, index -> box.setText(choices[index]); go.performClick() }
                             .show()
                     }
                 }
@@ -533,9 +537,24 @@ class MainActivity : ComponentActivity() {
             val pad = (24 * resources.displayMetrics.density).toInt()
             setPadding(pad, pad, pad, pad)
             addView(TextView(context).apply { text = "Nerdflix"; textSize = 28f; setTextColor(Color.WHITE) })
-            go.backgroundTintList = android.content.res.ColorStateList.valueOf(Color.rgb(190, 34, 48))
-            go.setTextColor(Color.WHITE)
-            addView(msg); addView(box); addView(go); addView(search)
+            search.backgroundTintList = android.content.res.ColorStateList.valueOf(Color.rgb(190, 34, 48))
+            search.setTextColor(Color.WHITE)
+            val manual = Button(context).apply {
+                text = "Enter address manually"
+                isAllCaps = false
+                setOnClickListener {
+                    visibility = View.GONE
+                    box.visibility = View.VISIBLE
+                    go.visibility = View.VISIBLE
+                    box.requestFocus()
+                }
+            }
+            search.isAllCaps = false
+            if (error == null) {
+                box.visibility = View.GONE
+                go.visibility = View.GONE
+            } else manual.visibility = View.GONE
+            addView(msg); addView(search); addView(manual); addView(box); addView(go)
             if (HostEntry.available(this@MainActivity) && web == null) addView(hostButton())
         }
         val form = android.widget.ScrollView(this).apply {

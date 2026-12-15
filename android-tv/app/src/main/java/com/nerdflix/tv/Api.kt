@@ -117,7 +117,7 @@ internal fun Me.withKnownKids() = if (profileKids == null && profile == 1) copy(
 @Serializable data class PhotoAlbum(val album: String, val count: Int = 0, val cover: String)
 @Serializable data class Photo(val id: Int, val full: String)
 
-@Serializable data class Rec(val id: Int, val title: String, val channel: String? = null, val start: Long, val stop: Long, val status: String = "", val error: String? = null)
+@Serializable data class Rec(val id: Int, val title: String, val channel: String? = null, val start: Long, val stop: Long, val status: String = "", val error: String? = null, val action: String? = null)
 @Serializable data class RecList(val recordings: List<Rec> = emptyList())
 
 @Serializable data class Chapter(val title: String = "", val start: Double, val end: Double)

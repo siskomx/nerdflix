@@ -38,15 +38,21 @@ npm test
 
 **Windows app with hosting** — use the separate **Nerdflix Desktop Hybrid** installer. The original `Nerdflix.Setup.0.2.1.exe` is the Electron client and has no hosting controls. The two apps keep separate settings.
 
-1. In **Servers**, select **Host this device** to run a local library or **Mesh** to keep access to other paired servers too.
-2. Choose **Save mode**, then **Start hosting** and pick a media folder.
-3. For TV or phone access, open **LAN sharing and pairing**, choose or enter this PC’s private IPv4 address, enable sharing and approve the pairing code. Keep the desktop app running.
+For builds from this branch, open **Servers** and choose how to use Nerdflix.
+
+- **Connect to a server** finds an existing library or lets you enter its address.
+- **Share media from this PC** opens the folder picker or starts your saved library. To share with a TV or phone, choose **Enable home network sharing** on a trusted network and approve the device code. Keep the app running.
+- **Combine libraries** opens **All libraries** so you can browse your paired servers together.
+
+In the v0.2.1 Hybrid installer, choose **Host this device** or **Mesh**, then **Save mode** and **Start hosting**.
 
 The embedded server supports direct play. For FFmpeg transcoding, run the standalone server below.
 
-**Android TV and phone hosting from source** — [Build the release APKs](docs/release.md#android-host-builds). Select **Host this device** during setup or **Server settings** from the libraries menu. On a phone, open **Servers & libraries** first.
+**Android TV and phone hosting from source** — [Build the release APKs](docs/release.md#android-host-builds). Choose **Share media from this TV** or **Share media from this device** during setup. On a connected phone, open **Servers & libraries** first.
 
-Choose **Start hosting**, then **Open local library** or **Mesh** to include paired libraries. LAN sharing requires a separate opt-in. Keep Nerdflix in the foreground while hosting. Choose **Client only** to stop.
+Choose **Start server**, then **Add media from this device**. Open the local library or choose **Combine my libraries** to include paired servers. To share over a trusted network, choose **Allow other devices to connect**. Leaving Nerdflix stops the Android server, so keep the app visible while sharing or recording. Choose **Stop server** to stop manually.
+
+To pair a TV with the standalone server, sign in on your phone and choose **Pair a device** in the profile menu. You can also find it under **Settings → Servers & devices**. Enter the code shown on the TV and approve the profile you want to use.
 
 #### Standalone Rust server
 
@@ -70,7 +76,7 @@ This example listens on loopback. Set `BIND` to a trusted LAN interface to allow
 |---|---|
 | `MEDIA_DIR` | Host folder mounted read-only at `/media`. Prefer a WSL/Linux path on Windows; `C:\` bind mounts are slow. |
 
-Several folders under it can be added as separate libraries (Movies, Anime, Music, Books or your own categories) in Settings > Library. Remote shares: see [docs/external-libraries.md](docs/external-libraries.md).
+Several folders under it can be added as separate libraries (Movies, Anime, Music, Books or your own categories) in Settings > My libraries. Remote shares: see [docs/external-libraries.md](docs/external-libraries.md).
 | `PORT`, `BIND` | Host port and bind address. Default `127.0.0.1`. |
 | `TMDB_API_KEY` | Your own TMDB key, for posters and metadata. |
 | `BACKUP_COPY_DIR` | A folder (mounted NAS/cloud share) that also receives each nightly database backup. |

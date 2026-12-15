@@ -144,7 +144,7 @@ export async function allLibraries(session, setLeave) {
     origin: location.origin, call: localRequest(),
   };
   const sources = [localSource, ...links.values()];
-  const controls = h("div", { class: "nf-controls" }, h("a", { class: "btn", href: "#/settings/servers" }, isLibraryWebView() ? "Servers" : "Link a server"));
+  const controls = h("div", { class: "nf-controls" }, h("a", { class: "btn", href: "#/settings/servers" }, isLibraryWebView() ? "Servers" : "Connect another library"));
   view = combinedView(root, sources, controls, { batch: browserBatch, engine: "wasm", state: viewState });
   window.addEventListener("focus", onFocus);
   window.addEventListener("nerdflix:progress-saved", onProgress);
@@ -156,12 +156,12 @@ export function manageLinkedServers(session, setLeave) {
   const native = nativeLibrariesButton(session);
   if (native) return h("section", { class: "panel" }, h("h2", { class: "sec" }, "All libraries"),
     h("p", { class: "note" }, "Choose which connected servers to browse in the Nerdflix app."), native);
-  if (isLibraryWebView()) return h("section", { class: "panel" }, h("h2", { class: "sec" }, "Linked servers"),
+  if (isLibraryWebView()) return h("section", { class: "panel" }, h("h2", { class: "sec" }, "Connect another library"),
     h("p", { class: "note" }, "Open this server in your browser to link it with other Nerdflix servers."),
     h("a", { class: "btn", href: "#/libraries" }, "Browse this library"));
   const address = h("input", { type: "text", placeholder: "http://nerdflix.local:8080", "aria-label": "Server address", autocomplete: "off", autocapitalize: "off", spellcheck: false, required: true });
   const tip = h("p", { class: "note", role: "status" });
-  const form = h("form", { class: "actions" }, address, h("button", { class: "btn", type: "submit" }, "Add server"));
+  const form = h("form", { class: "actions" }, address, h("button", { class: "btn", type: "submit" }, "Connect library"));
   const list = h("div", { class: "eps" });
   let pending, approvalTimer;
   let stopped = false;
@@ -224,12 +224,12 @@ export function manageLinkedServers(session, setLeave) {
     approvalTimer = setInterval(() => {
       if (!tab.closed) return;
       cancelPending();
-      tip.textContent = "The approval tab closed. Add the server again to retry.";
+      tip.textContent = "The approval tab closed. Reconnect the library to try again.";
     }, 1000);
     tip.textContent = "Sign in and approve in the new tab.";
   };
-  return h("section", { class: "panel" }, h("h2", { class: "sec" }, "Linked servers"),
-    h("p", { class: "note" }, "Add a trusted server to browse in All libraries. Approve the request in the new tab and keep that tab open."),
+  return h("section", { class: "panel" }, h("h2", { class: "sec" }, "Connect another library"),
+    h("p", { class: "note" }, "Enter the address of an existing Nerdflix server to browse its media in All libraries. Approve the connection in the new tab and keep it open."),
     form, tip, list, h("a", { class: "btn primary", href: "#/libraries" }, "All libraries"));
 }
 
@@ -240,7 +240,7 @@ export async function approveLibrary(session, setLeave) {
   }
   const opener = window.opener;
   const box = h("section", { class: "panel" }, h("h1", null, "Connect this library"),
-    h("p", null, opener ? "Waiting for the requesting tab…" : "Open Settings → Servers on your main server to connect."));
+    h("p", null, opener ? "Waiting for the requesting tab…" : "Open Settings → Servers & devices on your main server to connect."));
   if (!opener) return box;
   function receive(e) {
     if (e.source !== opener || !/^https?:\/\//.test(e.origin) || e.data !== "nerdflix-request-link" ||

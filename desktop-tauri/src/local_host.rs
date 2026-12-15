@@ -26,18 +26,31 @@ struct State {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SettingsAction {
     Status,
-    Mode { mode: HostMode },
-    EnableLan { address: Ipv4Addr, port: u16 },
+    Mode {
+        mode: HostMode,
+    },
+    Setup {
+        mode: HostMode,
+    },
+    EnableLan {
+        address: Option<Ipv4Addr>,
+        port: u16,
+    },
     DisableLan,
-    Approve { code: String },
+    Approve {
+        code: String,
+    },
     Devices,
-    Revoke { id: i64 },
+    Revoke {
+        id: i64,
+    },
 }
 
 #[derive(Serialize)]
 pub struct Settings {
     mode: HostMode,
     running: bool,
+    media_folder: Option<String>,
     lan: Option<nerdflix_server::LanStatus>,
     lan_addresses: Vec<Ipv4Addr>,
     devices: Option<Vec<Device>>,
@@ -76,26 +89,19 @@ impl LocalHost {
 }
 
 pub async fn settings(app: &AppHandle, action: SettingsAction) -> Result<Settings, String> {
-    let state = app.state::<LocalHost>();
-    let mut state = state.0.lock().await;
+    let host_state = app.state::<LocalHost>();
+    let mut state = host_state.0.lock().await;
     let mut devices = None;
     match action {
         SettingsAction::Status => {}
-        SettingsAction::Mode { mode } => {
-            let data = data_directory(app)?;
-            tokio::fs::create_dir_all(&data)
-                .await
-                .map_err(|_| "Could not create the private host directory.")?;
-            crate::sharing_resume::save(&data.join("mode.bin"), &mode).await?;
-            state.mode = mode;
-            if mode == HostMode::Client {
-                stop_host(app, &mut state).await?;
-            } else if mode == HostMode::Server {
-                let connection = app.state::<crate::Connection>();
-                let player = connection.active_remote.lock().unwrap().take();
-                if let Some(player) = player.and_then(|label| app.get_webview_window(&label)) {
-                    let _ = player.hide();
-                }
+        SettingsAction::Mode { mode } => set_mode(app, &mut state, mode).await?,
+        SettingsAction::Setup { mode } => {
+            set_mode(app, &mut state, mode).await?;
+            if mode == HostMode::Server {
+                drop(state);
+                show(app).await?;
+                crate::activate(app, "setup");
+                state = host_state.0.lock().await;
             }
         }
         action => {
@@ -103,9 +109,12 @@ pub async fn settings(app: &AppHandle, action: SettingsAction) -> Result<Setting
                 .host
                 .as_mut()
                 .filter(|host| host.status().running)
-                .ok_or("Start the local host first.")?;
+                .ok_or("Start the library on this PC first.")?;
             match action {
                 SettingsAction::EnableLan { address, port } => {
+                    let address = address
+                        .or_else(|| nerdflix_server::private_lan_addresses().into_iter().next())
+                        .ok_or("Choose a private network address in Advanced network settings.")?;
                     host.enable_lan(address, port, "nerdflix-windows")
                         .await
                         .map_err(|_| "Could not listen on that private IPv4 interface and port.")?;
@@ -113,9 +122,9 @@ pub async fn settings(app: &AppHandle, action: SettingsAction) -> Result<Setting
                 SettingsAction::DisableLan => disable_lan(host).await?,
                 SettingsAction::Approve { code } => {
                     if host.status().lan.is_none() {
-                        return Err("Enable LAN sharing first.".into());
+                        return Err("Turn on home network sharing first.".into());
                     }
-                    if code.len() != 6 || !code.bytes().all(|byte| byte.is_ascii_digit()) {
+                    if !nerdflix_library_core::client_actions::valid_pair_code(&code) {
                         return Err("Enter the six-digit code shown on the device.".into());
                     }
                     let admin = LocalAdmin::new(app, host).await?;
@@ -147,15 +156,31 @@ pub async fn settings(app: &AppHandle, action: SettingsAction) -> Result<Setting
                         .map_err(|_| "Could not revoke the paired device.")?;
                     devices = Some(admin.devices().await?);
                 }
-                SettingsAction::Mode { .. } | SettingsAction::Status => unreachable!(),
+                SettingsAction::Mode { .. }
+                | SettingsAction::Setup { .. }
+                | SettingsAction::Status => unreachable!(),
             }
         }
     }
     let current = state.host.as_ref().map(|host| host.status());
     let running = current.as_ref().is_some_and(|status| status.running);
+    if devices.is_none()
+        && let Some(host) = state.host.as_ref().filter(|_| running)
+        && let Ok(admin) = LocalAdmin::new(app, host).await
+    {
+        devices = admin.devices().await.ok();
+    }
+    let media_folder =
+        crate::sharing_resume::load::<SavedSources>(&data_directory(app)?.join("sources.bin"))
+            .await
+            .ok()
+            .flatten()
+            .and_then(|saved| saved.folder)
+            .map(|folder| folder.to_string_lossy().into_owned());
     Ok(Settings {
         mode: state.mode,
         running,
+        media_folder,
         lan: current.and_then(|status| status.lan),
         lan_addresses: if running {
             nerdflix_server::private_lan_addresses()
@@ -164,6 +189,25 @@ pub async fn settings(app: &AppHandle, action: SettingsAction) -> Result<Setting
         },
         devices,
     })
+}
+
+async fn set_mode(app: &AppHandle, state: &mut State, mode: HostMode) -> Result<(), String> {
+    let data = data_directory(app)?;
+    tokio::fs::create_dir_all(&data)
+        .await
+        .map_err(|_| "Could not create the private host directory.")?;
+    crate::sharing_resume::save(&data.join("mode.bin"), &mode).await?;
+    state.mode = mode;
+    if mode == HostMode::Client {
+        stop_host(app, state).await?;
+    } else if mode == HostMode::Server {
+        let connection = app.state::<crate::Connection>();
+        let player = connection.active_remote.lock().unwrap().take();
+        if let Some(player) = player.and_then(|label| app.get_webview_window(&label)) {
+            let _ = player.hide();
+        }
+    }
+    Ok(())
 }
 
 async fn disable_lan(host: &mut nerdflix_server::ServerHandle) -> Result<(), String> {
@@ -374,7 +418,7 @@ async fn save_recording_folder(app: &AppHandle, folder: PathBuf) -> Result<(), S
     let state = app.state::<LocalHost>();
     let state = state.0.lock().await;
     if state.mode == HostMode::Client {
-        return Err("Select a hosting mode in Settings first.".into());
+        return Err("Choose Share media from this PC in Servers first.".into());
     }
     if state
         .host
@@ -483,7 +527,7 @@ async fn open_host(
     let state = app.state::<LocalHost>();
     let mut state = state.0.lock().await;
     if state.mode == HostMode::Client {
-        return Err("Select a hosting mode in Settings first.".into());
+        return Err("Choose Share media from this PC in Servers first.".into());
     }
     let running = &mut state.host;
     let data = data_directory(app)?;

@@ -22,11 +22,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.input.key.*
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.TextStyle
@@ -62,7 +60,12 @@ fun QrCode(text: String, size: androidx.compose.ui.unit.Dp) {
 fun PairScreen(onPaired: () -> Unit, onDevice: () -> Unit, onHost: (() -> Unit)? = null) {
     val ctx = LocalContext.current
     val focus = LocalFocusManager.current
-    val deviceFocus = remember { FocusRequester() }
+    val connectFocus = remember { FocusRequester() }
+    val serverFocus = remember { FocusRequester() }
+    val manualFocus = remember { FocusRequester() }
+    val addressFocus = remember { FocusRequester() }
+    var connecting by remember { mutableStateOf(false) }
+    var manual by remember { mutableStateOf(false) }
     val cancelFocus = remember { FocusRequester() }
     val pairFocus = remember { FocusRequester() }
     val scheme = MaterialTheme.colorScheme
@@ -79,9 +82,9 @@ fun PairScreen(onPaired: () -> Unit, onDevice: () -> Unit, onHost: (() -> Unit)?
         pairingOrigin = null
         pairing = null
     }
-    fun beginPairing() {
+    fun beginPairing(input: String = address) {
         if (pairingOrigin != null) return
-        val origin = address.takeIf { it.isNotBlank() }?.let { checkedOrigin(Api.normalise(it)) }
+        val origin = input.takeIf { it.isNotBlank() }?.let { checkedOrigin(Api.normalise(it)) }
         if (origin == null) {
             error = "Enter a server address such as nerdflix.local:8080."
             return
@@ -92,13 +95,22 @@ fun PairScreen(onPaired: () -> Unit, onDevice: () -> Unit, onHost: (() -> Unit)?
         pairingOrigin = origin
     }
     val pending = pairingOrigin != null
-    BackHandler(enabled = pending) { cancelPairing() }
-    LaunchedEffect(pending) {
+    BackHandler(enabled = connecting) {
+        when {
+            pending -> cancelPairing()
+            manual -> { manual = false; error = "" }
+            else -> { connecting = false; error = ""; attempted = false }
+        }
+    }
+    LaunchedEffect(connecting, pending, manual) {
         withFrameNanos { }
         when {
             pending -> cancelFocus.requestFocus()
-            attempted -> pairFocus.requestFocus()
-            else -> deviceFocus.requestFocus()
+            !connecting -> connectFocus.requestFocus()
+            manual && attempted -> pairFocus.requestFocus()
+            manual -> addressFocus.requestFocus()
+            found.isNotEmpty() && runCatching { serverFocus.requestFocus() }.getOrDefault(false) -> Unit
+            else -> manualFocus.requestFocus()
         }
     }
     LaunchedEffect(search) {
@@ -111,7 +123,6 @@ fun PairScreen(onPaired: () -> Unit, onDevice: () -> Unit, onHost: (() -> Unit)?
             emptyList()
         }
         searching = false
-        if (pairingOrigin == null && found.size == 1 && address.isBlank()) address = found.first()
     }
 
     LaunchedEffect(pairingOrigin) {
@@ -150,15 +161,21 @@ fun PairScreen(onPaired: () -> Unit, onDevice: () -> Unit, onHost: (() -> Unit)?
         Column(Modifier.weight(1f), Arrangement.spacedBy(12.dp)) {
             Text("Nerdflix", fontSize = 36.sp)
             val p = pairing
-            if (!pending) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Pill("Device library", modifier = Modifier.focusRequester(deviceFocus), onClick = onDevice)
-                    if (onHost != null) Pill("Host this device", onClick = onHost)
+            if (!connecting) {
+                Text("How would you like to get started?", fontSize = 23.sp)
+                Pill("Connect to a server", modifier = Modifier.focusRequester(connectFocus)) { connecting = true }
+                Text("Watch from a Nerdflix server on your network.", color = TvMuted, fontSize = 18.sp)
+                Pill("Open device library", onClick = onDevice)
+                Text("Browse media on this TV or a connected USB drive.", color = TvMuted, fontSize = 18.sp)
+                if (onHost != null) {
+                    Pill("Share media from this TV", onClick = onHost)
+                    Text("Set up a server for other devices on your network.", color = TvMuted, fontSize = 18.sp)
                 }
-                Text("Choose a server or enter an address such as nerdflix.local:8080", color = TvMuted)
+            } else if (!pending && manual) {
+                Text("Enter the server address, such as nerdflix.local:8080.", color = TvMuted, fontSize = 18.sp)
                 TvTextField(
                     address, { address = it }, singleLine = true,
-                    modifier = Modifier.fillMaxWidth().onFocusChanged { addressFocused = it.isFocused }
+                    modifier = Modifier.fillMaxWidth().focusRequester(addressFocus).onFocusChanged { addressFocused = it.isFocused }
                         .semantics { contentDescription = "Server address" }
                         .border(2.dp, if (addressFocused) TvRing else Color.Transparent, RoundedCornerShape(8.dp))
                         .padding(2.dp).background(scheme.surfaceVariant, RoundedCornerShape(8.dp)).padding(12.dp),
@@ -167,23 +184,33 @@ fun PairScreen(onPaired: () -> Unit, onDevice: () -> Unit, onHost: (() -> Unit)?
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
                     keyboardActions = KeyboardActions(onGo = { beginPairing() }),
                 )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Pill("Pair this TV", modifier = Modifier.focusRequester(pairFocus)) { beginPairing() }
+                    Pill("Back to servers") { manual = false; error = "" }
+                }
+            } else if (!pending) {
+                Text("Connect to a server", fontSize = 23.sp)
                 val status = when {
                     searching -> "Looking for servers on this network…"
-                    found.isEmpty() -> "No servers found on this network."
-                    else -> "Servers found on this network"
+                    found.isEmpty() -> "No servers found. Check that both devices are on the same network, or enter the address."
+                    else -> "Choose a server to request a pairing code."
                 }
-                Text(status, color = TvMuted)
+                Text(status, color = TvMuted, fontSize = 18.sp)
                 if (found.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(found, key = { it }) { server -> Pill(server, server == address) { address = server } }
+                    items(found, key = { it }) { server ->
+                        val target = if (server == found.first()) Modifier.focusRequester(serverFocus) else Modifier
+                        Pill(server, modifier = target) { beginPairing(server) }
+                    }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Pill("Pair this TV", true, Modifier.focusRequester(pairFocus), ::beginPairing)
+                    Pill("Enter address", modifier = Modifier.focusRequester(manualFocus)) { manual = true; error = ""; attempted = false }
                     if (!searching) Pill("Find again") { search++ }
+                    Pill("Back") { connecting = false; error = "" }
                 }
             } else if (p == null) {
                 Text("Requesting a pairing code…", color = TvMuted)
             } else {
-                Text("Scan with your phone to approve, or enter this code under Settings → Servers in the web app.", color = TvMuted)
+                Text("Scan with your phone to approve, or enter this code under Settings → Servers & devices → Pair a device in the web app.", color = TvMuted)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     for (digit in p.code) Text(
                         "$digit", fontSize = 34.sp, color = scheme.onSurfaceVariant,
@@ -197,10 +224,27 @@ fun PairScreen(onPaired: () -> Unit, onDevice: () -> Unit, onHost: (() -> Unit)?
         }
         val p = pairing
         val origin = pairingOrigin
-        if (p != null && origin != null) QrCode("$origin/#/approve/${p.code}", 210.dp)
-        else if (!pending) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (row in listOf("123", "456", "789", ".0:")) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { for (k in row) Button({ address += k }, Modifier.size(64.dp), shape = CircleShape, contentPadding = PaddingValues(0.dp)) { Text("$k", fontSize = 24.sp) } }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { Pill("⌫ Delete") { address = address.dropLast(1) }; Pill("Clear") { address = "" } }
+        if (p != null && origin != null) {
+            QrCode("$origin/#/approve/${p.code}", 210.dp)
+        } else if (manual && !pending) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (row in listOf("123", "456", "789", ".0:")) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (key in row) {
+                            Button(
+                                onClick = { address += key },
+                                modifier = Modifier.size(54.dp),
+                                shape = CircleShape,
+                                contentPadding = PaddingValues(0.dp),
+                            ) { Text("$key", fontSize = 22.sp) }
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Pill("Delete") { address = address.dropLast(1) }
+                    Pill("Clear") { address = "" }
+                }
+            }
         }
     }
 }

@@ -451,10 +451,10 @@ async function verifyPairedProfile(binary) {
     await handleLanguageSetup(player);
     const pairStarted = player.waitForResponse((response) =>
       response.url() === base + "/api/pair/start" && response.request().method() === "POST");
-    await player.getByRole("button", { name: "Pair this browser" }).click();
+    await player.getByRole("button", { name: "Pair this device" }).click();
     const pair = await (await pairStarted).json();
     await adminWrite("/api/pair/approve", { code: pair.code, profileId: member.id });
-    await player.getByRole("button", { name: "Pair this browser" }).waitFor({ state: "hidden" });
+    await player.getByRole("button", { name: "Pair this device" }).waitFor({ state: "hidden" });
     const account = (page) => page.evaluate(async () => {
       const token = localStorage.getItem("hmp_token");
       if (!token) return null;
