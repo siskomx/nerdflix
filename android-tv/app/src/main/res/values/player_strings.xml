@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="player_back">←  Back</string>
+    <string name="player_music">←  Music</string>
+    <string name="player_audio">Audio</string>
+    <string name="player_captions">Subtitles</string>
+</resources>

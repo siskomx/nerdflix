@@ -2,6 +2,8 @@ package com.nerdflix.tv
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.ui.draw.clipToBounds
@@ -118,6 +120,9 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
     var tp by remember { mutableStateOf<Trickplay?>(null) }
     var force by remember { mutableStateOf(false) } // set after a decoder error: the server then transcodes
     var view by remember { mutableStateOf<PlayerView?>(null) }
+    val exitPlayer by rememberUpdatedState(onExit)
+    val minimizePlayer by rememberUpdatedState(onMini)
+    var seekable by remember(player) { mutableStateOf(player.isCurrentMediaItemSeekable) }
     var ctrl by remember { mutableStateOf(false) } // the on-screen controller is showing
     var scrub by remember { mutableStateOf<Long?>(null) } // seconds under the seek-bar handle while scrubbing
     val live = item.type == "live"
@@ -130,8 +135,17 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
     var heard by remember(item.id) { mutableStateOf<String?>(null) } // radio "now playing" from the stream's own metadata
     LaunchedEffect(item.id) { while (radio) { heard = runCatching { Api.nowPlaying(-item.id, owner) }.getOrNull(); delay(15_000) } }
     val scope = rememberCoroutineScope()
+    var trackPanel by remember { mutableStateOf<String?>(null) }
+    val audioOption = remember { androidx.compose.ui.focus.FocusRequester() }
     val firstOption = remember { androidx.compose.ui.focus.FocusRequester() }
-    LaunchedEffect(menu, pb, cast) { if (menu && pb != null) { delay(100); runCatching { firstOption.requestFocus() } } } // the player view holds focus otherwise
+    LaunchedEffect(menu, pb, cast, trackPanel) {
+        if (!menu) trackPanel = null
+        else if (pb != null) {
+            delay(100)
+            val focus = if (trackPanel == "audio") audioOption else firstOption
+            runCatching { focus.requestFocus() }
+        }
+    } // the player view holds focus otherwise
 
     // YouTube-style: paused for a moment -> a row of "More like this" on top; Up from the controls moves into it.
     var similar by remember { mutableStateOf<List<Item>>(emptyList()) }
@@ -278,12 +292,13 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
     }
     LaunchedEffect(item.id) { markers = if (live || webVideo) emptyList() else runCatching { Api.markers(item.id, owner) }.getOrDefault(emptyList()) }
     LaunchedEffect(item.id) { while (!live) { now = absolutePos(); delay(500) } }
+    var nextCanceled by remember(item.id) { mutableStateOf(false) }
     var upNext by remember(item.id) { mutableStateOf<Item?>(null) }
     LaunchedEffect(item.id) { if (!live && !webVideo && item.type != "audio" && item.type != "track") upNext = queueNext(item) ?: runCatching { Api.next(item.id, owner) }.getOrNull() }
     // Up next: when an episode (or track) ends, start the one the server says follows it.
     DisposableEffect(item.id) {
         val l = object : Player.Listener { override fun onPlaybackStateChanged(st: Int) {
-            if (st == Player.STATE_ENDED && !live && !webVideo) scope.launch { val n = queueNext(item) ?: runCatching { Api.next(item.id, owner) }.getOrNull(); if (n != null) onNext(n) else if (item.isAudioTrack) onExit() } // last track: the mini player goes away
+            if (st == Player.STATE_ENDED && !live && !webVideo && !nextCanceled) scope.launch { val n = queueNext(item) ?: runCatching { Api.next(item.id, owner) }.getOrNull(); if (n != null) onNext(n) else if (item.isAudioTrack) onExit() } // last track: the mini player goes away
         } }
         player.addListener(l); onDispose { player.removeListener(l) }
     }
@@ -354,8 +369,15 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
     LaunchedEffect(noChan) { if (noChan.isNotEmpty()) { delay(1200); noChan = "" } } // its own effect: clearing `typed` above cancels the one that set it
     val upDur = item.duration ?: if (player.duration > 0) player.duration / 1000.0 else 0.0
     val upLeft = (upDur - now).toInt() + 1
-    val upShown = cast == null && !live && upNext != null && upDur > 60 && upLeft in 1..15 // the "Up next" card is on screen
+    val upShown = cast == null && !live && !nextCanceled && upNext != null && upDur > 60 && upLeft in 1..15 // the "Up next" card is on screen
     val pillFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    var showPlaybackShortcuts by remember { mutableStateOf(false) }
+    LaunchedEffect(showPlaybackShortcuts) {
+        if (showPlaybackShortcuts) runCatching { pillFocus.requestFocus() }
+    }
+    LaunchedEffect(menu, hidden) {
+        if (menu || hidden) showPlaybackShortcuts = false
+    }
     var pillsHasFocus by remember { mutableStateOf(false) } // the bottom pill row has focus (the controller may time out meanwhile; the row stays)
     PlayerCanvas((if (hidden) Modifier.size(1.dp).clipToBounds() else Modifier.fillMaxSize()).onPreviewKeyEvent { e ->
         val digit = if (live && !menu && e.type == KeyEventType.KeyUp) (e.key.nativeKeyCode - android.view.KeyEvent.KEYCODE_0).takeIf { it in 0..9 } else null
@@ -364,8 +386,13 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
             scope.launch { onNumber("0") }
             true
         }
-        else if (pillsHasFocus && !menu) { if (e.type == KeyEventType.KeyDown && e.key == Key.DirectionDown) { view?.requestFocus(); true } else false } // Left/Right/OK move within the pills
-        else if (!live && !hidden && !menu && ctrl && e.type == KeyEventType.KeyDown && e.key == Key.DirectionUp && view?.isControllerFullyVisible == true && !recs) { runCatching { pillFocus.requestFocus() }.isSuccess } // Up from the controls enters the pill row
+        else if (pillsHasFocus && !menu) { if (e.type == KeyEventType.KeyDown && e.key == Key.DirectionDown) { showPlaybackShortcuts = false; view?.requestFocus(); true } else false } // Left/Right/OK move within the pills
+        else if (!live && !hidden && !menu && ctrl && e.type == KeyEventType.KeyDown && e.key == Key.DirectionUp &&
+            view?.isControllerFullyVisible == true && !recs &&
+            (!seekable || view?.findFocus()?.id == androidx.media3.ui.R.id.exo_progress)) {
+            showPlaybackShortcuts = true
+            true
+        } // Up from the controls enters the pill row
         else if (guideOn) false
         else if (live && !menu && e.key == Key.DirectionLeft) { if (e.type == KeyEventType.KeyUp) { view?.hideController(); guideOn = true }; true } // live has nothing to seek: Left is the channel list, controls showing or not
         else if (live && !menu && e.type == KeyEventType.KeyUp && e.key == Key.Guide) { guideOn = true; true }
@@ -384,10 +411,30 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
         else if (cast == null && !live && !menu && upNext != null && e.type == KeyEventType.KeyUp && e.key == Key.MediaNext) { upNext?.let(onNext); true } // Next key on the remote skips to the queued/next episode
         else if (e.type == KeyEventType.KeyUp && e.key == Key.Menu) { menu = !menu; true } else false
     }) {
-        AndroidView(factory = { c -> PlayerView(c).apply {
-            this.player = player; useController = true; controllerShowTimeoutMs = 5000
+        AndroidView(factory = { c ->
+            val surface = if (live) PlayerView(c) else
+                android.view.LayoutInflater.from(c).inflate(R.layout.nerdflix_player_view, null) as PlayerView
+            surface.apply {
+            this.player = player; useController = true; controllerShowTimeoutMs = if (isAudio && !live) 0 else 5000
+            if (isAudio && !live) {
+                val controls = findViewById<android.view.View>(androidx.media3.ui.R.id.exo_bottom_bar)
+                val bottom = (165 * resources.displayMetrics.density).toInt()
+                addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
+                    val width = right - left
+                    if (width != oldRight - oldLeft) {
+                        val params = controls.layoutParams as android.widget.FrameLayout.LayoutParams
+                        params.marginStart = (width * 0.48f).toInt()
+                        params.bottomMargin = bottom
+                        controls.layoutParams = params
+                    }
+                }
+                findViewById<android.widget.TextView>(R.id.player_back)?.setText(R.string.player_music)
+            }
             setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
             setShowRewindButton(true); setShowFastForwardButton(true); setShowPreviousButton(false); setShowNextButton(false); setShowShuffleButton(false); setShowSubtitleButton(false)
+            findViewById<android.view.View>(R.id.player_back)?.setOnClickListener { if (isAudio && !live) minimizePlayer() else exitPlayer() }
+            findViewById<android.view.View>(R.id.player_audio)?.setOnClickListener { trackPanel = "audio"; menu = true }
+            findViewById<android.view.View>(R.id.player_captions)?.setOnClickListener { trackPanel = "captions"; menu = true }
             setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { v -> ctrl = v == android.view.View.VISIBLE })
             findViewById<android.view.View>(androidx.media3.ui.R.id.exo_settings)?.setOnClickListener { menu = true } // the gear opens our panel (server-side audio/subtitles), not Media3's
             subtitleView?.setFractionalTextSize(0.055f); subtitleView?.setBottomPaddingFraction(0.12f); isFocusable = true; isFocusableInTouchMode = true; view = this
@@ -402,6 +449,23 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
                 setScrubberColor(Color.White.toArgb())
                 setBufferedColor(0x66FFFFFF)
                 setAdMarkerColor(0xFFFFC107.toInt())
+                if (!live) visibility = if (seekable) android.view.View.VISIBLE else android.view.View.INVISIBLE
+            }
+            if (!live) {
+                it.findViewById<android.view.View>(androidx.media3.ui.R.id.exo_time)?.visibility = android.view.View.INVISIBLE
+                it.findViewById<android.view.View>(R.id.player_audio)?.apply {
+                    visibility = if (isAudio) android.view.View.GONE else android.view.View.VISIBLE
+                    val selected = pb?.audio?.firstOrNull { track -> track.index == (audioIdx ?: pb?.audioIndex) }
+                    contentDescription = selected?.let { track -> "Audio: " + tname(track) } ?: context.getString(R.string.player_audio)
+                    isEnabled = pb?.audio?.size?.let { it > 1 } == true
+                }
+                it.findViewById<android.view.View>(R.id.player_captions)?.apply {
+                    visibility = if (isAudio) android.view.View.GONE else android.view.View.VISIBLE
+                    val selected = pb?.subtitles?.firstOrNull { track -> track.index == subIdx }
+                        ?: pb?.bitmapSubtitles?.firstOrNull { track -> track.index == bitmapSub }
+                    contentDescription = selected?.let { track -> "Subtitles: " + tname(track) } ?: context.getString(R.string.player_captions)
+                    isEnabled = pb != null
+                }
             }
             it.useController = cast == null && !menu && !guideOn && !hidden; it.isFocusable = !hidden; it.isFocusableInTouchMode = !hidden; it.resizeMode = fit
             // Audio: the visualiser lives in the player's overlay layer, between the picture and the controls, so the controls stay visible on top of it.
@@ -409,12 +473,18 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
              it.videoSurfaceView?.let { sv -> sv.scaleX = zoom; sv.scaleY = zoom } }) // controller off while the panel is open so it cannot steal D-pad focus
         // Without this Google TV's screensaver starts a few minutes into a video; hold the screen on only while actually playing.
         DisposableEffect(view, player) {
-            val v = view; val l = object : androidx.media3.common.Player.Listener { override fun onIsPlayingChanged(p: Boolean) { v?.keepScreenOn = p } }
+            val v = view
+            val l = object : Player.Listener {
+                override fun onIsPlayingChanged(p: Boolean) { v?.keepScreenOn = p }
+                override fun onEvents(player: Player, events: Player.Events) {
+                    seekable = player.isCurrentMediaItemSeekable
+                }
+            }
             v?.keepScreenOn = player.isPlaying; player.addListener(l)
             onDispose { player.removeListener(l); v?.keepScreenOn = false }
         }
         LaunchedEffect(view, menu, guideOn, hidden) { if (!menu && !guideOn && !hidden) view?.let { v -> delay(150); v.requestFocus(); v.showController() } } // key events go to the controller only while the view has focus
-        if (ctrl && !menu && !radio) {
+        if (ctrl && !menu && !radio && live) {
             Row(Modifier.align(Alignment.TopStart).fillMaxWidth().background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color(0xCC000000), Color.Transparent))).padding(start = 48.dp, end = 48.dp, top = 24.dp, bottom = 40.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(item.title, fontSize = 24.sp, maxLines = 1, modifier = Modifier.weight(1f))
                 val dur = item.duration ?: (player.duration / 1000.0)
@@ -422,13 +492,45 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
                 Text("   Menu: audio · subtitles · speed", fontSize = 14.sp, color = Color(0xFF999999))
             }
         }
+        if (!live && ctrl && !menu && !hidden && error.isEmpty()) {
+            Text(detailClock(), Modifier.align(Alignment.TopEnd).padding(end = TvDesign.gutter, top = 27.dp),
+                color = Color.White, fontSize = 13.sp)
+            if (!isAudio) Column(Modifier.align(Alignment.BottomStart).fillMaxWidth()
+                .padding(start = TvDesign.gutter, end = TvDesign.gutter, bottom = 111.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(item.title, fontSize = 28.sp, fontWeight = FontWeight.Bold, maxLines = 1, color = Color.White)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    val facts = listOfNotNull(item.year?.toString(), item.resolution, item.certification,
+                        item.season?.let { "S$it E${item.episode ?: 0}" })
+                    Text(facts.joinToString("  ·  "), fontSize = 13.sp, color = Color.White,
+                        maxLines = 1, modifier = Modifier.weight(1f))
+                    val duration = item.duration?.takeIf { it > 0 }
+                        ?: (player.duration / 1000.0 + base).takeIf { player.duration != C.TIME_UNSET && it > 0 }
+                    if (seekable && duration != null) {
+                        Text("${transportTime(now)}    /    ${transportTime(duration)}", fontSize = 13.sp, color = Color.White)
+                    }
+                }
+            }
+        }
         // Bottom pill row: time left, then Up next / Audio & subtitles / Mini player. Up from the controls enters it, Down leaves.
-        if (!live && !hidden && !menu && (ctrl || pillsHasFocus)) Row(Modifier.align(Alignment.BottomCenter).padding(bottom = 160.dp).focusRequester(pillFocus).focusGroup().onFocusChanged { pillsHasFocus = it.hasFocus },
+        if (!live && !hidden && !menu && (showPlaybackShortcuts || pillsHasFocus)) Row(
+            Modifier.align(if (isAudio) Alignment.TopCenter else Alignment.BottomCenter)
+                .padding(top = if (isAudio) 54.dp else 0.dp, bottom = if (isAudio) 0.dp else 154.dp)
+                .focusRequester(pillFocus).onFocusChanged { pillsHasFocus = it.hasFocus }.focusGroup(),
             horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
             if (upDur > 0) Text(remainingLabel((upDur - now) / speed), fontSize = 14.sp, color = Color(0xFFDDDDDD), modifier = Modifier.padding(end = 6.dp))
+            if (upShown) Pill("Cancel auto-play") { nextCanceled = true }
             upNext?.let { n -> Pill("Up next · " + n.label.take(26)) { onNext(n) } }
             Pill(if (isAudio) "Visualiser" else "Audio & subtitles") { menu = true }
             if (isAudio) { Pill("Mini player") { onMini() }; Pill("Stop") { onExit() } }
+        }
+        if (isAudio && !radio && !hidden && !menu && error.isEmpty()) {
+            val metadata = player.mediaMetadata
+            val duration = item.duration?.takeIf { it > 0 }
+                ?: (player.duration / 1000.0 + base).takeIf { player.duration != C.TIME_UNSET && it > 0 }
+            AudioNowPlaying(item, owner.image(item.poster, "w500") ?: item.art,
+                listOfNotNull(metadata.artist?.toString(), metadata.albumTitle?.toString()).joinToString("  ·  "),
+                now, duration?.takeIf { seekable }, queueNext(item), { onNext(it) })
         }
         if (radio) Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(item.title, fontSize = 28.sp)
@@ -480,18 +582,48 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
             }
         }
         val nx = upNext
-        if (nx != null && upShown) Column(Modifier.align(Alignment.BottomStart).padding(48.dp).width(360.dp).background(Color(0xE6101010)).padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (nx != null && upShown && !menu) Column(
+            Modifier.align(Alignment.BottomEnd).padding(end = TvDesign.gutter, bottom = 186.dp)
+                .width(300.dp).clip(RoundedCornerShape(TvDesign.radius)).background(Color(0xE6101010)).padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
             Text("Up next in $upLeft s", fontSize = 13.sp, color = Color(0xFFAAAAAA))
             Text(nx.label, fontSize = 18.sp, maxLines = 2)
-            Button(onClick = { onNext(nx) }) { Text("Play now (press OK)") }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                DetailButton("Play now", { onNext(nx) }, primary = true)
+                DetailButton("Cancel", { nextCanceled = true })
+            }
         }
-        val sh = sheet; val t = tp; val sc = scrub
-        if (sh != null && t != null && sc != null) {
+        val sc = scrub
+        if (!live && ctrl && sc != null && seekable && !menu) {
             val abs = if (pb?.mode == "direct") sc.toDouble() else base + sc
-            val i = (abs / t.interval).toInt().coerceIn(0, (t.count - 1).coerceAtLeast(0))
-            val x = (i % t.cols) * t.w; val y = (i / t.cols) * t.h
-            if (x + t.w <= sh.width && y + t.h <= sh.height) Image(android.graphics.Bitmap.createBitmap(sh, x, y, t.w, t.h).asImageBitmap(), null, Modifier.align(Alignment.BottomCenter).padding(bottom = 120.dp)
-                .width((t.w * 2.6f).dp).height((t.h * 2.6f).dp).clip(RoundedCornerShape(10.dp)))
+            val sh = sheet
+            val t = tp
+            val index = t?.takeIf { it.interval > 0 && it.count > 0 }?.let { (abs / it.interval).toInt().coerceIn(0, it.count - 1) }
+            val frame = remember(sh, t, index) {
+                if (sh == null || t == null || index == null || t.cols <= 0 || t.w <= 0 || t.h <= 0) null
+                else {
+                    val x = (index % t.cols) * t.w
+                    val y = (index / t.cols) * t.h
+                    if (x + t.w <= sh.width && y + t.h <= sh.height)
+                        android.graphics.Bitmap.createBitmap(sh, x, y, t.w, t.h).asImageBitmap()
+                    else null
+                }
+            }
+            BoxWithConstraints(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                .padding(horizontal = TvDesign.gutter).padding(bottom = 120.dp)) {
+                val previewWidth = if (frame == null) 76.dp else 152.dp
+                val barDuration = player.duration.takeIf { it > 0 }?.div(1000.0)
+                val fraction = barDuration?.let { (sc / it).coerceIn(0.0, 1.0).toFloat() } ?: 0f
+                val offset = (maxWidth * fraction - previewWidth / 2).coerceIn(0.dp, (maxWidth - previewWidth).coerceAtLeast(0.dp))
+                val shape = RoundedCornerShape(TvDesign.radius)
+                Column(Modifier.offset(x = offset).width(previewWidth).clip(shape)
+                    .background(Color(0xFF101218)).border(TvDesign.ringWidth, Color.White, shape),
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    frame?.let { Image(it, null, Modifier.fillMaxWidth().aspectRatio(16f / 9f), contentScale = ContentScale.Crop) }
+                    Text(transportTime(abs), Modifier.padding(vertical = 5.dp), fontSize = 12.sp, color = Color.White)
+                }
+            }
         }
         val p = pb
         if (menu && p != null) Column(Modifier.align(Alignment.CenterEnd).padding(32.dp).width(432.dp).heightIn(max = 600.dp).verticalScroll(rememberScrollState()).background(Color(0xE6101010)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -594,11 +726,11 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
             }
             if (p.audioTracks.size > 1) {
                 Text("Audio", fontSize = 16.sp, color = Color(0xFFAAAAAA), modifier = Modifier.padding(top = 8.dp))
-                p.audioTracks.forEachIndexed { n, lt -> val t = lt.asTrack(n, "Audio"); Button(onClick = { audioIdx = t.index; menu = false; scope.launch { load(0.0) } }, modifier = Modifier.fillMaxWidth()) { Text((if (audioIdx == t.index || (audioIdx == null && n == 0)) "✓ " else "") + tname(t), maxLines = 1) } }
+                p.audioTracks.forEachIndexed { n, lt -> val t = lt.asTrack(n, "Audio"); Button(onClick = { audioIdx = t.index; menu = false; scope.launch { load(0.0) } }, modifier = Modifier.fillMaxWidth().then(if (n == 0) Modifier.focusRequester(audioOption) else Modifier)) { Text((if (audioIdx == t.index || (audioIdx == null && n == 0)) "✓ " else "") + tname(t), maxLines = 1) } }
             }
             if (p.audio.size > 1) {
                 Text("Audio", fontSize = 16.sp, color = Color(0xFFAAAAAA), modifier = Modifier.padding(top = 8.dp))
-                p.audio.forEach { t -> Button(onClick = { audioIdx = t.index; Picks.audioLang = t.lang; menu = false; scope.launch { load(absolutePos()) } }, modifier = Modifier.fillMaxWidth()) { Text((if (audioIdx == t.index || (audioIdx == null && p.audioIndex == t.index)) "✓ " else "") + tname(t), maxLines = 1) } }
+                p.audio.forEachIndexed { i, t -> Button(onClick = { audioIdx = t.index; Picks.audioLang = t.lang; menu = false; scope.launch { load(absolutePos()) } }, modifier = Modifier.fillMaxWidth().then(if (i == 0 && p.audioTracks.size <= 1) Modifier.focusRequester(audioOption) else Modifier)) { Text((if (audioIdx == t.index || (audioIdx == null && p.audioIndex == t.index)) "✓ " else "") + tname(t), maxLines = 1) } }
             }
         }
     }
@@ -725,5 +857,49 @@ private class PictureSubtitleLoadPolicy : DefaultLoadErrorHandlingPolicy() {
             return if (info.errorCount < 3) 1_000 else C.TIME_UNSET
         }
         return super.getRetryDelayMsFor(info)
+    }
+}
+
+private fun transportTime(seconds: Double): String {
+    val total = seconds.toLong().coerceAtLeast(0)
+    val hours = total / 3600
+    val minutes = total / 60 % 60
+    val remainder = total % 60
+    return if (hours > 0) "%d:%02d:%02d".format(hours, minutes, remainder) else "%d:%02d".format(minutes, remainder)
+}
+
+@Composable
+private fun BoxScope.AudioNowPlaying(
+    item: Item, artwork: String?, byline: String, position: Double, duration: Double?,
+    next: Item?, onNext: (Item) -> Unit,
+) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val inset = maxWidth * 0.48f + 5.dp
+        val coverSize = minOf(maxWidth * 0.36f, (maxHeight * 0.64f))
+        val coverShape = RoundedCornerShape(TvDesign.radius)
+        Box(Modifier.align(Alignment.CenterStart).padding(start = TvDesign.gutter + 18.dp)
+            .size(coverSize).clip(coverShape)
+            .background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFF1B3157), Color(0xFF29253E)))),
+            contentAlignment = Alignment.Center) {
+            AsyncImage(artwork, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            if (artwork == null) Text("♫", fontSize = 72.sp, color = Color.White.copy(alpha = 0.7f))
+        }
+        Column(Modifier.align(Alignment.TopStart).padding(start = inset, top = maxHeight * 0.21f, end = TvDesign.gutter),
+            verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("NOW PLAYING", fontSize = 12.sp, letterSpacing = 1.8.sp, color = Color(0xFFC0CCDD), fontWeight = FontWeight.Bold)
+            Text(item.title, fontSize = 37.sp, lineHeight = 42.sp, maxLines = 2, fontWeight = FontWeight.Bold, color = Color.White)
+            if (byline.isNotBlank()) Text(byline, fontSize = 16.sp, maxLines = 1, color = Color(0xFFC0CCDD))
+        }
+        if (duration != null) Row(
+            Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(start = inset, end = TvDesign.gutter, bottom = 268.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(transportTime(position), fontSize = 13.sp, color = Color.White)
+            Text(transportTime(duration), fontSize = 13.sp, color = Color.White)
+        }
+        next?.let { candidate ->
+            DetailButton("Up next   ·   ${candidate.title}   ›", { onNext(candidate) },
+                Modifier.align(Alignment.BottomStart).padding(start = inset, end = TvDesign.gutter, bottom = 100.dp))
+        }
     }
 }

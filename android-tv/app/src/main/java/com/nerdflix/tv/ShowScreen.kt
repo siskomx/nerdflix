@@ -1,6 +1,25 @@
 package com.nerdflix.tv
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.window.Dialog
+import androidx.tv.material3.MaterialTheme
+import androidx.tv.material3.ButtonDefaults
+import coil.compose.AsyncImage
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.ui.draw.clip
@@ -15,53 +34,75 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Text
 
-/** One show: a row of episodes per season; OK on an episode plays it (Back returns to Home). */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-fun ShowScreen(key: String, onPlay: (Item) -> Unit, onPerson: (Person) -> Unit) {
-    var detail by remember { mutableStateOf<ShowDetail?>(null) }
-    var error by remember { mutableStateOf("") }
-    LaunchedEffect(key) { try { detail = Api.show(key) } catch (e: Exception) { error = "Can't load this show (${e.message})." } }
-    var tab by remember { mutableIntStateOf(-1) }
+fun ShowScreen(key: String, onPlay: (Item) -> Unit, onPerson: (Person) -> Unit, onBack: () -> Unit = {}) {
+    var detail by remember(key) { mutableStateOf<ShowDetail?>(null) }
+    var failed by remember(key) { mutableStateOf(false) }
+    var retry by remember(key) { mutableIntStateOf(0) }
+    LaunchedEffect(key, retry) {
+        failed = false
+        try { detail = Api.show(key) }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { failed = true }
+    }
     val d = detail
-    if (d != null && tab < 0) tab = d.seasons.firstOrNull()?.season ?: 0
-    if (d == null) { Box(Modifier.fillMaxSize().padding(48.dp)) { Text(error.ifEmpty { "Loading…" }) }; return }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 48.dp, vertical = 32.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
-        item {
-            Text(d.title, fontSize = 32.sp)
-            if (!d.overview.isNullOrBlank()) Text(d.overview, fontSize = 14.sp, maxLines = 3, color = TvMuted, modifier = Modifier.padding(top = 8.dp))
-            showTarget(d.seasons)?.let { t -> Button(onClick = { onPlay(t.episode) }, modifier = Modifier.padding(top = 12.dp)) { Text("${t.action}  S${t.episode.season}·E${t.episode.episode}") } }
+    if (d == null) {
+        Column(Modifier.fillMaxSize().padding(TvDesign.gutter), verticalArrangement = Arrangement.spacedBy(TvDesign.gap)) {
+            DetailButton("←  Series", onBack)
+            Text(if (failed) "Can't load this show." else "Loading…")
+            if (failed) DetailButton("Retry", { retry++ })
         }
-        item { CastCrew(d.meta, onPerson) }
-        if (d.seasons.size > 1) item {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(d.seasons, key = { it.season }) { s ->
-                    Button(onClick = { tab = s.season }, colors = androidx.tv.material3.ButtonDefaults.colors(containerColor = if (tab == s.season) Color(0xFFD32F42) else Color(0xFF2A2A2A), contentColor = Color.White)) { Text("Season ${s.season}") }
+        return
+    }
+    val target = remember(d) { showTarget(d.seasons) }
+    val episode = target?.episode
+    val owner = remember(episode) { episode?.let { Api.playbackOwner(it) } }
+    var season by rememberSaveable(key) { mutableStateOf(episode?.season ?: d.seasons.firstOrNull()?.season) }
+    var cast by rememberSaveable(key) { mutableStateOf(false) }
+    var about by rememberSaveable(key) { mutableStateOf(false) }
+    var focusedEpisode by remember(key, season) { mutableStateOf<Item?>(null) }
+    DetailLayout((episode?.backdrop ?: episode?.poster)?.let { owner?.image(it, "w1280") }, "Series", onBack, series = true, hero = {
+        DetailTitle(d.title, d.seasons.size.takeIf { it > 0 }?.let { "$it " + if (it == 1) "season" else "seasons" })
+        DetailFacts(listOfNotNull(episode?.certification, episode?.season?.let(::seasonLabel), episode?.episode?.let { "Episode $it" }, episode?.title))
+        DetailSynopsis(episode?.overview ?: d.overview)
+        EpisodeActions(episode, target?.action, owner, onPlay, { about = true })
+    }) {
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            items(d.seasons, key = { it.season }) { s ->
+                DetailTab(seasonLabel(s.season), !cast && season == s.season) { season = s.season; cast = false }
+            }
+            if (d.meta.hasPeople()) item { DetailTab("Cast & crew", cast) { cast = true } }
+        }
+        if (cast) CastCrew(d.meta, onPerson)
+        else {
+            val episodes = d.seasons.firstOrNull { it.season == season }?.episodes.orEmpty()
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(TvDesign.gap), contentPadding = PaddingValues(vertical = 5.dp)) {
+                items(episodes, key = { it.id }) { e ->
+                    val art = Api.playbackOwner(e)
+                    DetailCard(
+                        label = e.episode?.let { "$it. ${e.title}" } ?: e.title,
+                        image = art.image(e.backdrop ?: e.poster, "w500"),
+                        subtitle = listOfNotNull(e.durationLabel(), e.watchStatus()).joinToString(" · "),
+                        progress = e.progressFraction(),
+                        onFocused = { focusedEpisode = e },
+                    ) { onPlay(e) }
                 }
             }
-        }
-        items(d.seasons.filter { d.seasons.size < 2 || it.season == tab }, key = { it.season }) { s ->
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (d.seasons.size < 2) Text("Season ${s.season}", fontSize = 20.sp)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(s.episodes, key = { it.id }) { e ->
-                        Card(onClick = { onPlay(e) }, modifier = Modifier.width(200.dp).height(90.dp)) {
-                            Column(Modifier.padding(12.dp)) {
-                                Text("E${e.episode}", fontSize = 14.sp, color = Color(0xFFD32F42))
-                                Text(e.title, fontSize = 14.sp, maxLines = 2)
-                            }
-                        }
-                    }
-                }
+            focusedEpisode?.overview?.takeIf { it.isNotBlank() }?.let {
+                Text(it, Modifier.widthIn(max = 650.dp), color = TvMuted, fontSize = TvDesign.caption, maxLines = 2)
             }
         }
     }
+    if (about) DetailMore(d.title, d.overview ?: episode?.overview, episode, { about = false }, onPlay)
 }
+
+private fun seasonLabel(number: Int) = if (number == 0) "Specials" else "Season $number"
 
 /** Cast and crew rows of round photos (TMDB profile images); a person without a photo shows their initial. */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-fun CastCrew(m: Meta?, onPerson: (Person) -> Unit) {
+fun CastCrew(m: Meta?, onPerson: ((Person) -> Unit)?, imageFor: (String) -> String? = { Api.image(it, "w185") }) {
     if (m == null) return
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         for ((title, list) in listOf("Cast" to m.cast, "Crew" to m.crew)) if (list.isNotEmpty()) {
@@ -69,66 +110,294 @@ fun CastCrew(m: Meta?, onPerson: (Person) -> Unit) {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 items(list.size) { i ->
                     val p = list[i]
-                    Card(onClick = { onPerson(p) }, modifier = Modifier.width(120.dp)) {
-                        Column(Modifier.padding(8.dp), horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
+                    val portrait: @Composable ColumnScope.() -> Unit = {
+                        Column(Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             Box(Modifier.size(84.dp).clip(androidx.compose.foundation.shape.CircleShape).background(Color(0xFF333333)), contentAlignment = androidx.compose.ui.Alignment.Center) {
                                 Text(p.name.take(1), fontSize = 28.sp, color = Color(0xFF888888))
-                                if (p.photo != null) coil.compose.AsyncImage(Api.image(p.photo, "w185"), p.name, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+                                if (p.photo != null) coil.compose.AsyncImage(imageFor(p.photo), p.name, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
                             }
                             Text(p.name, fontSize = 12.sp, maxLines = 2, modifier = Modifier.padding(top = 6.dp))
                             if (p.role.isNotBlank()) Text(p.role, fontSize = 11.sp, maxLines = 1, color = TvMuted)
                         }
                     }
+                    if (onPerson == null) Column(Modifier.width(120.dp), content = portrait)
+                    else Card(onClick = { onPerson(p) }, modifier = Modifier.width(120.dp), content = portrait)
                 }
             }
         }
     }
 }
 
-/** A movie's page: summary, Play, cast and crew. */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-fun MovieScreen(item: Item, onPlay: (Item) -> Unit, onPerson: (Person) -> Unit, onMovie: (Item) -> Unit = {}) {
+fun MovieScreen(
+    item: Item,
+    onPlay: (Item) -> Unit,
+    onPerson: (Person) -> Unit,
+    onMovie: (Item) -> Unit = {},
+    onBack: () -> Unit = {},
+) {
     val owner = remember(item) { Api.playbackOwner(item) }
-    val scope = rememberCoroutineScope()
-    var listed by remember(owner) { mutableStateOf<Boolean?>(null) } // null until the server says
-    LaunchedEffect(owner) { listed = runCatching { Api.inWatchlist(owner, item.id) }.getOrNull() }
-    var d by remember(owner) { mutableStateOf<MovieDetail?>(null) }
-    LaunchedEffect(owner) {
-        d = runCatching { Api.movie(item.id, owner.takeIf { item.source != null }) }.getOrNull()
+    var detail by remember(owner, item.id) { mutableStateOf<MovieDetail?>(null) }
+    LaunchedEffect(owner, item.id) {
+        try { detail = Api.movie(item.id, owner.takeIf { item.source != null }) }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { /* The playable item already carries the basic metadata. */ }
     }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 48.dp, vertical = 32.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
-        (d?.backdrop ?: item.backdrop)?.let { b -> item {
-            Box(Modifier.fillMaxWidth().height(200.dp)) {
-                val image = if (item.source == null) Api.image(b, "w1280") else owner.image(b, "w1280")
-                coil.compose.AsyncImage(image, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
-                Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color.Transparent, Color(0xFF101010)))))
-            }
-        } }
-        item {
-            Text(item.title + (item.year?.let { "  ($it)" } ?: ""), fontSize = 32.sp)
-            val facts = listOfNotNull(item.rating?.takeIf { it > 0 }?.let { "★ %.1f".format(it) }, item.certification?.ifBlank { null }, item.duration?.takeIf { it > 0 }?.let { "${(it / 60).toInt()} min" })
-            if (facts.isNotEmpty()) Text(facts.joinToString("  ·  "), fontSize = 13.sp, color = TvMuted)
-            val ov = d?.overview ?: item.overview
-            if (!ov.isNullOrBlank()) Text(ov, fontSize = 14.sp, maxLines = 5, color = TvMuted, modifier = Modifier.padding(top = 8.dp))
-            Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Button(onClick = { onPlay(item) }) { Text(if (item.progress?.resumable == true) "Resume" else "Play") }
-                listed?.let { on -> Button(onClick = {
-                    listed = !on
-                    scope.launch { runCatching { Api.setWatchlist(owner, item.id, !on) }.onFailure { listed = on } }
-                }) { Text(if (on) "✓ In watchlist" else "+ Watchlist") } }
-            }
+    val d = detail
+    val overview = d?.overview ?: item.overview
+    val tabs = buildList {
+        if (!d?.similar.isNullOrEmpty()) add("More like this")
+        if (d?.meta.hasPeople()) add("Cast & crew")
+        add("About")
+    }
+    var selection by rememberSaveable(owner.origins, item.id) { mutableStateOf<String?>(null) }
+    val tab = selection?.takeIf { it in tabs } ?: tabs.first()
+    var more by rememberSaveable(owner.origins, item.id) { mutableStateOf(false) }
+    DetailLayout(owner.image(d?.backdrop ?: item.backdrop ?: item.poster, "w1280"), "Back", onBack, series = false, hero = {
+        DetailTitle(item.title)
+        DetailFacts(listOfNotNull(item.year?.toString(), item.durationLabel(), item.certification, item.resolution))
+        DetailSynopsis(overview)
+        d?.meta?.cast?.takeIf { it.isNotEmpty() }?.let { people ->
+            Text("Starring   " + people.take(3).joinToString { it.name }, color = TvMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        item { CastCrew(d?.meta, onPerson) }
-        d?.similar?.takeIf { it.isNotEmpty() }?.let { sim -> item {
-            Text("More like this", fontSize = 20.sp)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 8.dp)) {
-                items(sim, key = { it.id }) { m ->
-                    val related = owner.item(m)
-                    PosterCard(related.label, Api.image(related)) { onMovie(related) }
+        EpisodeActions(item, if (item.canResume()) "Resume" else "Play", owner, onPlay, { more = true })
+    }) {
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            items(tabs, key = { it }) { name -> DetailTab(name, name == tab) { selection = name } }
+        }
+        when (tab) {
+            "More like this" -> LazyRow(horizontalArrangement = Arrangement.spacedBy(TvDesign.gap), contentPadding = PaddingValues(vertical = 5.dp)) {
+                items(d?.similar.orEmpty(), key = { it.id }) { candidate ->
+                    val related = owner.item(candidate)
+                    DetailCard(related.title, owner.image(related.backdrop ?: related.poster, "w500")) { onMovie(related) }
                 }
             }
-        } }
+            "Cast & crew" -> CastCrew(d?.meta, onPerson.takeIf {
+                // Person routes use the active catalog. Never resolve a remote ID against it.
+                val active = Api.playbackOwner().connection?.owner
+                val source = item.source?.owner
+                source == null || (active != null && source.serverId == active.serverId && source.profileId == active.profileId)
+            }) { owner.image(it, "w185") }
+            else -> {
+                d?.meta?.tagline?.takeIf { it.isNotBlank() }?.let { Text(it, fontWeight = FontWeight.Medium) }
+                Text(overview?.takeIf { it.isNotBlank() } ?: "No synopsis available.", color = TvMuted, fontSize = TvDesign.body)
+                item.rating?.takeIf { it > 0 }?.let { Text("★ %.1f".format(it), color = TvMuted, fontSize = TvDesign.body) }
+            }
+        }
+    }
+    if (more) DetailMore(item.title, overview, item, { more = false }, onPlay)
+}
+
+private fun Meta?.hasPeople() = this != null && (cast.isNotEmpty() || crew.isNotEmpty())
+
+internal fun Item.durationLabel(): String? = duration?.takeIf { it > 0 }?.let {
+    val minutes = (it / 60).toInt().coerceAtLeast(1)
+    if (minutes < 60) "$minutes min" else "${minutes / 60}h ${minutes % 60}m"
+}
+
+private fun Item.canResume() = presentation?.let { it.action == "resume" } ?: (progress?.resumable == true)
+
+private fun Item.watchStatus(): String? {
+    if (progress?.watched == true) return "Watched"
+    if (!canResume()) return null
+    return presentation?.remainingMinutes?.let { "$it min left" }
+        ?: progress?.let { remainingLabel(it.duration - it.pos) }
+}
+
+private fun Item.progressFraction(): Float {
+    if (progress?.watched == true) return 1f
+    return (presentation?.progressPercent?.let { it / 100f }
+        ?: progress?.takeIf { it.duration > 0 }?.let { (it.pos / it.duration).toFloat() }
+        ?: 0f).coerceIn(0f, 1f)
+}
+
+@Composable
+private fun DetailLayout(
+    artwork: String?,
+    backLabel: String,
+    onBack: () -> Unit,
+    series: Boolean,
+    hero: @Composable ColumnScope.() -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val background = MaterialTheme.colorScheme.background
+    Box(Modifier.fillMaxSize().background(background)) {
+        if (artwork != null) Box(Modifier.fillMaxWidth().height(428.dp)) {
+            AsyncImage(artwork, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(
+                0f to background.copy(alpha = 0.98f), 0.36f to background.copy(alpha = 0.72f),
+                1f to background.copy(alpha = 0.06f),
+            )))
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
+                0f to background.copy(alpha = 0.2f), 0.56f to Color.Transparent, 0.94f to background,
+            )))
+        }
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 15.dp, bottom = 18.dp)) {
+            item {
+                Row(Modifier.fillMaxWidth().padding(horizontal = TvDesign.gutter), verticalAlignment = Alignment.CenterVertically) {
+                    DetailButton("←  $backLabel", onBack, plain = true)
+                    Spacer(Modifier.weight(1f))
+                    Text(detailClock(), fontSize = 13.sp)
+                }
+            }
+            item {
+                Column(
+                    Modifier.padding(start = TvDesign.gutter, end = TvDesign.gutter, top = if (series) 32.dp else 25.dp)
+                        .widthIn(max = 465.dp).heightIn(min = if (series) 220.dp else 248.dp),
+                    verticalArrangement = Arrangement.spacedBy(9.dp),
+                    content = hero,
+                )
+            }
+            item {
+                Column(Modifier.padding(horizontal = TvDesign.gutter).padding(top = 11.dp), verticalArrangement = Arrangement.spacedBy(7.dp), content = content)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun detailClock(): String {
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            now = System.currentTimeMillis()
+            delay(60000L - now % 60000L)
+        }
+    }
+    return java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(now))
+}
+
+@Composable
+private fun DetailTitle(title: String, eyebrow: String? = null) {
+    eyebrow?.let { Text(it.uppercase(), color = TvMuted, fontSize = 12.sp, letterSpacing = 2.sp, fontWeight = FontWeight.Bold) }
+    Text(title.uppercase(), fontSize = if (eyebrow == null) 58.sp else 49.sp, lineHeight = 57.sp,
+        fontWeight = FontWeight.Black, fontFamily = FontFamily.SansSerif,
+        color = MaterialTheme.colorScheme.onBackground, maxLines = 2, overflow = TextOverflow.Ellipsis)
+}
+
+@Composable
+private fun DetailFacts(facts: List<String>) {
+    if (facts.isNotEmpty()) Text(facts.joinToString("  ·  "), fontWeight = FontWeight.SemiBold,
+        fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+}
+
+@Composable
+private fun DetailSynopsis(overview: String?) {
+    overview?.takeIf { it.isNotBlank() }?.let {
+        Text(it, Modifier.widthIn(max = 375.dp), fontSize = TvDesign.body, lineHeight = 20.sp,
+            maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun EpisodeActions(
+    item: Item?, action: String?, owner: Api.PlaybackOwner?, onPlay: (Item) -> Unit, onMore: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var listed by remember(owner, item?.id) { mutableStateOf<Boolean?>(null) }
+    var saving by remember(owner, item?.id) { mutableStateOf(false) }
+    val playFocus = remember(owner, item?.id) { FocusRequester() }
+    LaunchedEffect(owner, item?.id) {
+        if (item != null && owner != null) {
+            runCatching { playFocus.requestFocus() }
+            try { listed = Api.inWatchlist(owner, item.id) }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { listed = null }
+        }
+    }
+    Row(Modifier.padding(top = 5.dp), horizontalArrangement = Arrangement.spacedBy(TvDesign.gap)) {
+        if (item != null && action != null) {
+            val remaining = item.watchStatus()?.takeIf { action == "Resume" }
+            DetailButton(listOfNotNull("▶  $action", remaining).joinToString(" · "),
+                { onPlay(item) }, Modifier.focusRequester(playFocus), primary = true)
+            val on = listed
+            DetailButton(if (on == true) "✓  In watchlist" else "+  Watchlist", {
+                if (owner != null && on != null && !saving) {
+                    saving = true
+                    scope.launch {
+                        try { Api.setWatchlist(owner, item.id, !on); listed = !on }
+                        catch (e: CancellationException) { throw e }
+                        catch (_: Exception) { /* Keep the last confirmed state. */ }
+                        finally { saving = false }
+                    }
+                }
+            }, enabled = on != null)
+        }
+        DetailButton("•••", onMore, Modifier.width(38.dp), shape = RoundedCornerShape(50), description = "More actions")
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+internal fun DetailButton(
+    label: String, onClick: () -> Unit, modifier: Modifier = Modifier, primary: Boolean = false,
+    plain: Boolean = false, enabled: Boolean = true, shape: RoundedCornerShape = RoundedCornerShape(TvDesign.radius),
+    description: String? = null,
+) {
+    val foreground = MaterialTheme.colorScheme.onBackground
+    val container = if (primary) Color(0xFFFAFAFC) else if (plain) Color.Transparent else foreground.copy(alpha = .14f)
+    val content = if (primary) Color(0xFF101218) else foreground
+    Button(onClick, modifier.height(38.dp),
+        enabled = enabled, shape = shape,
+        contentPadding = if (description != null || plain) PaddingValues(horizontal = if (plain) 2.dp else 0.dp)
+            else PaddingValues(horizontal = 16.dp),
+        colors = ButtonDefaults.colors(
+            containerColor = container, contentColor = content,
+            focusedContainerColor = container, focusedContentColor = content,
+        )) {
+        Text(label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+            modifier = if (description == null) Modifier else Modifier.semantics { contentDescription = description })
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun DetailTab(label: String, selected: Boolean, onSelect: () -> Unit) {
+    Column(Modifier.width(IntrinsicSize.Max), horizontalAlignment = Alignment.Start) {
+        DetailButton(label, onSelect, plain = true)
+        Spacer(Modifier.fillMaxWidth().height(2.dp).background(if (selected) TvDesign.accent else Color.Transparent))
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun DetailCard(
+    label: String, image: String?, subtitle: String = "", progress: Float = 0f,
+    onFocused: () -> Unit = {}, onClick: () -> Unit,
+) {
+    Column(Modifier.width(200.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Card(onClick, Modifier.fillMaxWidth().height(104.dp).onFocusChanged { if (it.isFocused) onFocused() }) {
+            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
+                Text(label, Modifier.padding(10.dp), fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                AsyncImage(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                if (progress > 0f) Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(8.dp).height(3.dp)) {
+                    Spacer(Modifier.fillMaxWidth(progress).fillMaxHeight().background(TvDesign.accent, RoundedCornerShape(4.dp)))
+                }
+            }
+        }
+        Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        if (subtitle.isNotBlank()) Text(subtitle, maxLines = 1, color = TvMuted, fontSize = 12.sp)
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun DetailMore(title: String, overview: String?, item: Item?, onClose: () -> Unit, onPlay: (Item) -> Unit) {
+    val focus = remember { FocusRequester() }
+    Dialog(onDismissRequest = onClose) {
+        Column(Modifier.width(460.dp).background(MaterialTheme.colorScheme.surface, RoundedCornerShape(TvDesign.radius)).padding(22.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(title, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            overview?.takeIf { it.isNotBlank() }?.let { Text(it, fontSize = TvDesign.body, maxLines = 8, overflow = TextOverflow.Ellipsis) }
+            if (item != null && item.canResume()) DetailButton("Start over", {
+                onClose()
+                onPlay(item.copy(progress = null, presentation = null))
+            }, Modifier.focusRequester(focus))
+            DetailButton("Close", onClose, if (item?.canResume() == true) Modifier else Modifier.focusRequester(focus))
+        }
+        LaunchedEffect(Unit) { focus.requestFocus() }
     }
 }
 

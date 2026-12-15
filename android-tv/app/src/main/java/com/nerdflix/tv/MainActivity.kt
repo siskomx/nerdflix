@@ -11,6 +11,7 @@ import com.nerdflix.host.selectLibrarySources
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.ui.zIndex
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -62,18 +63,27 @@ class MainActivity : ComponentActivity() {
     @OptIn(ExperimentalTvMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
+            systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        }
         HostEntry.track(this)
         Api.load(this)
         if (Api.token.isNotEmpty()) lifecycleScope.launch { Api.refreshEndpoints() }
         setContent {
             var look by remember { mutableStateOf(TvLook()) }
-            val accent = look.accent.removePrefix("#").toLongOrNull(16)?.let { Color(0xff000000L or it) } ?: Color(0xFFD32F42)
+            val accent = look.accent.removePrefix("#").toLongOrNull(16)?.let { Color(0xff000000L or it) } ?: TvDesign.accent
             val light = look.theme == "light"
             val onAccent = if (accent.luminance() > 0.179f) Color.Black else Color.White
-            val scheme = if (light) lightColorScheme(primary = accent, onPrimary = onAccent)
-                else darkColorScheme(primary = accent, onPrimary = onAccent)
+            val background = if (light) Color(0xFFF4F4F4) else if (look.theme == "oled") Color.Black else TvDesign.background
+            val scheme = if (light) lightColorScheme(primary = accent, onPrimary = onAccent, background = background)
+                else darkColorScheme(
+                    primary = accent, onPrimary = onAccent, background = background,
+                    onBackground = TvDesign.text, surface = TvDesign.surface,
+                    onSurface = TvDesign.text, surfaceVariant = TvDesign.raised,
+                    onSurfaceVariant = TvDesign.secondary,
+                )
             MaterialTheme(colorScheme = scheme) {
-                val background = if (light) Color(0xFFF4F4F4) else if (look.theme == "oled") Color.Black else Color(0xFF101010)
                 Surface(Modifier.fillMaxSize(), shape = RectangleShape, colors = SurfaceDefaults.colors(containerColor = background,
                     contentColor = if (light) Color.Black else Color.White)) {
                     Root(hostSelection, look, { look = it }) { hostSelection = null }
@@ -440,6 +450,19 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
         selectionHandled()
     }
 
+    fun connectLibrary() {
+        resetProfileView(keepPlayback = true)
+        adding = true
+    }
+
+    fun switchLibrary(id: String) {
+        if (Api.selectServer(id)) {
+            resetProfileView(keepPlayback = true)
+            paired = Api.token.isNotEmpty()
+            rev++
+        }
+    }
+
     fun chooseServer() {
         val a = activity ?: return
         val sources = Api.servers()
@@ -447,18 +470,9 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
             for (server in sources) {
                 if (server.local) {
                     hostSettings?.let { add(server.label to it) }
-                } else add(server.label to {
-                    if (Api.selectServer(server.id)) {
-                        resetProfileView(keepPlayback = true)
-                        paired = Api.token.isNotEmpty()
-                        rev++
-                    }
-                })
+                } else add(server.label to { switchLibrary(server.id) })
             }
-            add("Add server" to {
-                resetProfileView(keepPlayback = true)
-                adding = true
-            })
+            add("Connect another library" to ::connectLibrary)
             hostSettings?.let { add("Server settings" to it) }
             add("All libraries" to { enterCombined() })
         }
@@ -542,6 +556,14 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
         }
     }
     val featureOwner = remember(rev, paired) { Api.mediaOwner("features", "") }
+    val presentation = remember(featureOwner) { TvPresentation(ctx, featureOwner) }
+    var childProfile by remember(featureOwner) { mutableStateOf(false) }
+    LaunchedEffect(featureOwner, paired) {
+        if (paired) try {
+            childProfile = Api.profileViewer(featureOwner).profileKids == true
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { /* Content visibility remains enforced by the server. */ }
+    }
     var profileFeatures by remember(featureOwner) { mutableStateOf(false) }
     LaunchedEffect(featureOwner) {
         changeLook(TvLook())
@@ -576,8 +598,8 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
             WebTitle(checkNotNull(webTitle), featureOwner, playSingle)
         }
         person != null -> { BackHandler { person = null }; FadeIn { PersonScreen(person!!, onMovie = { person = null; show = null; movie = it }, onShow = { person = null; movie = null; show = it }) } }
-        movie != null -> { BackHandler { movie = null }; FadeIn { MovieScreen(movie!!, onPlay = playSingle, onMovie = { movie = it }, onPerson = { person = it }) } }
-        key != null -> { BackHandler { show = null }; FadeIn { ShowScreen(key, onPlay = playSingle, onPerson = { person = it }) } }
+        movie != null -> { BackHandler { movie = null }; FadeIn { MovieScreen(movie!!, onPlay = playSingle, onBack = { movie = null }, onMovie = { movie = it }, onPerson = { person = it }) } }
+        key != null -> { BackHandler { show = null }; FadeIn { ShowScreen(key, onPlay = playSingle, onBack = { show = null }, onPerson = { person = it }) } }
         read != null -> { val r = read!!; BackHandler { returnToReading = tab == "Reading"; read = null }
             when (r.kind) {
                 "book" -> BookScreen(r.id.toInt(), r.owner)
@@ -629,7 +651,7 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
             val subSelection = remember { FocusRequester() }
             var navHasFocus by remember { mutableStateOf(false) }
             var homeFocusRequest by remember { mutableIntStateOf(0) }
-            val hasSubmenu = SUBS.values.any { tab in it }
+            val hasSubmenu = subTabs(tab) != null
             fun focusSelectedTab() = runCatching {
                 (if (hasSubmenu) subSelection else topSelection).requestFocus()
             }.getOrDefault(false)
@@ -652,7 +674,7 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
             }
             LaunchedEffect(update) { update?.check(manual = false) }
             if (!browserFs) {
-                Column(Modifier.onFocusChanged { navHasFocus = it.hasFocus }.focusGroup()) {
+                Column(Modifier.zIndex(1f).onFocusChanged { navHasFocus = it.hasFocus }.focusGroup()) {
                     TopBar(
                         tab, goTab, onProfile = { picking = true }, onLibraries = ::chooseServer,
                         onDevice = openDevice, topSelection = topSelection, subSelection = subSelection,
@@ -668,12 +690,13 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
                     if (!browserFs && requestedFocusDirection == FocusDirection.Up) focusSelectedTab()
                 }
             }.focusGroup()) {
-            androidx.compose.runtime.key(rev) { androidx.compose.animation.Crossfade(tab, animationSpec = androidx.compose.animation.core.tween(200), label = "tab") { tab -> when (tab) {
+            androidx.compose.runtime.key(rev) { androidx.compose.animation.Crossfade(tab, animationSpec = androidx.compose.animation.core.tween(TvDesign.transition), label = "tab") { tab -> when (tab) {
+                "Library" -> LibraryHub(goTab, ::chooseServer, { enterCombined() }, ::switchLibrary, hostSettings, openDevice, ::connectLibrary, { movie = it }, playSingle)
                 "Movies" -> MoviesTab({ movie = it }, playSingle)
                 "Web" -> WebCatalogue(featureOwner) { webTitle = it }
-                "Settings" -> ProfileSettings(featureOwner, look, changeLook, ::chooseServer, bookmarks, update, hostSettings)
-                "Shows" -> ShowsTab { show = it }
-                "Albums" -> MusicTab({ album = it }, ::startPlayback)
+                "Settings" -> ProfileSettings(featureOwner, look, changeLook, ::chooseServer, bookmarks, update, hostSettings, onAddLibrary = ::connectLibrary, onCombine = { enterCombined() })
+                "Shows" -> ShowsTab(onPlay = playSingle) { show = it }
+                "Albums" -> MusicTab({ album = it }, ::startPlayback, presentation.coverflow)
                 "Radio" -> RadioTab { startPlayback(it, emptyList()) }
                 "Music videos" -> SideVideosTab("music", playSingle)
                 "Home videos" -> SideVideosTab("home", playSingle)
@@ -696,12 +719,12 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
                     val guideRevision = remember { rev }
                     TvTab(favs, favsReady, { if (rev == guideRevision) toggleFav(it) }, playSingle)
                 }
-                "Search" -> SearchTab(playSingle, { show = it })
+                "Search" -> guideState.SaveableStateProvider("search") { SearchTab(playSingle, { show = it }, onMovie = { movie = it }) }
                 "Watchlist" -> WatchlistTab(playSingle)
                 "History" -> HistoryTab(playSingle)
                 "YouTube" -> YouTubeTab { u, t -> yt = u to t }
                 "Browser" -> BrowserTab(featureOwner, bookmarks, { u, r, t -> webv = Triple(u, r, t) }, { browserFs = it })
-                else -> HomeScreen(onPlay = playSingle, onShow = { show = it }, onExtra = { extra, owner ->
+                else -> HomeScreen(onMovie = { movie = it }, coverflow = presentation.coverflow, kids = childProfile, onPlay = playSingle, onShow = { show = it }, onExtra = { extra, owner ->
                     extra.destination?.let { id ->
                         val mediaOwner = owner.forMedia(extra.type, id.toString())
                         if (extra.type == "book") read = ReaderSelection("book", id.toString(), mediaOwner)

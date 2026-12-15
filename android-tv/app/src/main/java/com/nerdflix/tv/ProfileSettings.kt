@@ -33,6 +33,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import androidx.tv.material3.ButtonDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.MaterialTheme
@@ -50,13 +52,13 @@ import kotlinx.serialization.json.JsonPrimitive
 @Serializable internal data class TvBookmark(val t: String, val u: String)
 @Serializable internal data class TvOpen(val url: String? = null)
 
-private enum class SettingsPage(val label: String) {
-    Appearance("Appearance"),
-    Languages("Languages"),
-    Playback("Playback"),
-    Bookmarks("Browser bookmarks"),
-    Servers("Servers & libraries"),
-    About("About"),
+private enum class SettingsPage(val label: String, val icon: String) {
+    Account("Account & profiles", "◎"),
+    Appearance("Appearance & playback", "▶"),
+    Libraries("My libraries", "▥"),
+    Servers("Servers & devices", "▤"),
+    Languages("Live TV", "▣"),
+    Advanced("Advanced", "⚙"),
 }
 
 private data class ProfileSettingsAccess(val viewer: Me?, val lookAvailable: Boolean, val languages: List<String>?)
@@ -80,10 +82,12 @@ internal fun ProfileSettings(
     bookmarks: TvBookmarks,
     update: TvUpdate?,
     onHostSettings: (() -> Unit)?,
+    onAddLibrary: (() -> Unit)? = null,
+    onCombine: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var page by remember(owner) { mutableStateOf(SettingsPage.Appearance) }
+    var page by remember(owner) { mutableStateOf(SettingsPage.Servers) }
     val sidebarFocus = remember(owner) { SettingsPage.entries.associateWith { FocusRequester() } }
     val panelFocus = remember(owner) { FocusRequester() }
     var enterPanel by remember(owner) { mutableStateOf(false) }
@@ -113,7 +117,6 @@ internal fun ProfileSettings(
             if (originalLanguages == null || languages.codes == originalLanguages) languages.replace(saved)
             originalLanguages = saved
         }
-        if (result.viewer?.profileKids == true && page == SettingsPage.Bookmarks) page = SettingsPage.Appearance
     }
 
     fun save(success: String, failure: String, request: suspend () -> Unit) {
@@ -141,7 +144,6 @@ internal fun ProfileSettings(
 
     val viewer = access?.viewer
     val adult = viewer?.profileKids == false
-    val kid = viewer?.profileKids == true
     val lookAvailable = access?.lookAvailable == true
     val bookmarkStatus = when {
         bookmarkValidation.isNotEmpty() -> bookmarkValidation
@@ -149,12 +151,9 @@ internal fun ProfileSettings(
         else -> bookmarks.message
     }
     val updateStatus = update?.note.orEmpty().ifEmpty { if (update?.busy == true) "Checking for updates…" else "" }
-    val feedback = when (page) {
-        SettingsPage.Bookmarks -> bookmarkStatus
-        SettingsPage.About -> updateStatus
-        else -> ""
-    }.ifEmpty { profileNote }
-    val panelShape = RoundedCornerShape(16.dp)
+    val feedback = if (page == SettingsPage.Advanced) {
+        bookmarkStatus.ifBlank { updateStatus.ifBlank { profileNote } }
+    } else profileNote
 
     LaunchedEffect(owner) {
         withFrameNanos { }
@@ -169,22 +168,23 @@ internal fun ProfileSettings(
     }
 
     Column(
-        Modifier.fillMaxSize().padding(horizontal = 40.dp, vertical = 12.dp),
+        Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        TvSettingsTitle("Settings")
-        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-            LazyColumn(
-                Modifier.width(198.dp).fillMaxHeight(),
+        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(36.dp)) {
+            Column(Modifier.width(225.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(19.dp)) {
+                Text("Settings", color = TvInk, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                LazyColumn(
+                Modifier.fillMaxWidth().weight(1f),
                 contentPadding = PaddingValues(5.dp),
                 verticalArrangement = Arrangement.spacedBy(7.dp),
             ) {
-                SettingsPage.entries.filterNot { kid && it == SettingsPage.Bookmarks }.forEach { option ->
+                SettingsPage.entries.forEach { option ->
                     item(option.name) {
                         TvSettingsChoice(
-                            option.label,
+                            "${option.icon}   ${option.label}",
                             page == option,
-                            Modifier.fillMaxWidth().focusRequester(sidebarFocus.getValue(option)).onPreviewKeyEvent { event ->
+                            Modifier.fillMaxWidth().height(39.dp).focusRequester(sidebarFocus.getValue(option)).onPreviewKeyEvent { event ->
                                 if (event.key != Key.DirectionRight) return@onPreviewKeyEvent false
                                 if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) {
                                     page = option
@@ -199,11 +199,9 @@ internal fun ProfileSettings(
                     }
                 }
             }
+            }
             Column(
                 Modifier.weight(1f).fillMaxHeight()
-                    .background(TvInk.copy(alpha = 0.055f), panelShape)
-                    .border(1.dp, TvInk.copy(alpha = 0.12f), panelShape)
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
                     .focusProperties {
                         onExit = {
                             if (requestedFocusDirection == FocusDirection.Left) sidebarFocus.getValue(page).requestFocus()
@@ -213,7 +211,7 @@ internal fun ProfileSettings(
                     .focusGroup(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(page.label, Modifier.padding(horizontal = 6.dp), color = TvInk, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+                Text(page.label, color = TvInk, fontSize = 28.sp, fontWeight = FontWeight.Bold)
                 key(page) {
                     when (page) {
                         SettingsPage.Languages -> {
@@ -255,20 +253,11 @@ internal fun ProfileSettings(
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             when (page) {
-                                SettingsPage.Appearance -> item {
+                                SettingsPage.Account -> item {
                                     when {
                                         access == null -> TvSettingsDescription("Loading profile settings…")
-                                        viewer == null || !lookAvailable -> SettingsRetry("Appearance settings are unavailable.") { attempt++ }
-                                        adult -> AppearanceSettings(look, ::updateLook)
-                                        else -> {
-                                            val theme = when (look.theme) {
-                                                "oled" -> "OLED"
-                                                "light" -> "Light"
-                                                else -> "Dark"
-                                            }
-                                            TvSettingsDescription("$theme theme")
-                                            TvSettingsDescription("Appearance is read-only for this profile.")
-                                        }
+                                        viewer == null -> SettingsRetry("Profile settings are unavailable.") { attempt++ }
+                                        else -> TvSettingsDescription(if (viewer.profileKids == true) "${viewer.profileName} · Kids profile" else viewer.profileName)
                                     }
                                     val avatarProfile = viewer?.takeIf { adult && it.kind == "admin" && it.profile > 0 }?.profile
                                     if (avatarProfile != null) {
@@ -285,77 +274,106 @@ internal fun ProfileSettings(
                                         }
                                     }
                                 }
-                                SettingsPage.Playback -> item {
-                                    when {
-                                        access == null -> TvSettingsDescription("Loading profile settings…")
-                                        viewer == null || !lookAvailable -> SettingsRetry("Playback preferences are unavailable.") { attempt++ }
-                                        adult -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            TvSettingsDescription("Skip marked intros and credits automatically.")
-                                            TvSettingsChoice(if (look.autoskip) "Auto-skip on" else "Auto-skip off", look.autoskip) {
-                                                updateLook("autoskip", JsonPrimitive(!look.autoskip), "Playback preference saved.")
+                                SettingsPage.Appearance -> {
+                                    item {
+                                        when {
+                                            access == null -> TvSettingsDescription("Loading profile settings…")
+                                            viewer == null || !lookAvailable -> SettingsRetry("Appearance settings are unavailable.") { attempt++ }
+                                            adult -> AppearanceSettings(owner, look, ::updateLook)
+                                            else -> {
+                                                val theme = when (look.theme) {
+                                                    "oled" -> "OLED"
+                                                    "light" -> "Light"
+                                                    else -> "Dark"
+                                                }
+                                                TvSettingsDescription("$theme theme")
+                                                TvSettingsDescription("Appearance is read-only for this profile.")
                                             }
                                         }
-                                        else -> TvSettingsDescription(
-                                            (if (look.autoskip) "Auto-skip is on." else "Auto-skip is off.") +
-                                                " Playback preferences are read-only for this profile.",
-                                        )
+                                    }
+                                    item {
+                                        when {
+                                            access == null -> TvSettingsDescription("Loading profile settings…")
+                                            viewer == null || !lookAvailable -> SettingsRetry("Playback preferences are unavailable.") { attempt++ }
+                                            adult -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                TvSettingsDescription("Skip marked intros and credits automatically.")
+                                                TvSettingsChoice(if (look.autoskip) "Auto-skip on" else "Auto-skip off", look.autoskip) {
+                                                    updateLook("autoskip", JsonPrimitive(!look.autoskip), "Playback preference saved.")
+                                                }
+                                            }
+                                            else -> TvSettingsDescription(
+                                                (if (look.autoskip) "Auto-skip is on." else "Auto-skip is off.") +
+                                                    " Playback preferences are read-only for this profile.",
+                                            )
+                                        }
                                     }
                                 }
-                                SettingsPage.Bookmarks -> {
+                                SettingsPage.Libraries -> item {
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        TvSettingsDescription("Browse connected libraries or combine them in one view.")
+                                        SettingsAction("Connected libraries", "${Api.servers().size} servers", onServer)
+                                        onCombine?.let { SettingsAction("Combine libraries", "", it) }
+                                    }
+                                }
+                                SettingsPage.Servers -> item {
+                                    ServerSettings(owner, onServer, onHostSettings, onAddLibrary, onCombine)
+                                }
+                                SettingsPage.Advanced -> {
                                     item {
-                                        BookmarkEditor(
-                                            bookmarks, adult, bookmarkedTitle, bookmarkedAddress,
-                                            onTitle = { bookmarkedTitle = it.take(200) },
-                                            onAddress = {
-                                                bookmarkedAddress = it.take(2_000)
-                                                bookmarkValidation = ""
-                                            },
-                                            onAdd = {
-                                                val link = bookmarkAddress(bookmarkedAddress)
-                                                bookmarkValidation = when {
-                                                    link == null -> "Enter a valid HTTP or HTTPS address."
-                                                    bookmarks.marks.any { it.u == link } -> "This address is already bookmarked."
-                                                    else -> ""
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            TvSettingsDescription(listOfNotNull("Nerdflix TV", version).joinToString(" · "))
+                                            if (update != null) {
+                                                TvSettingsChoice("Check for updates") { update.check() }
+                                                update.release?.let { release ->
+                                                    TvSettingsChoice("Update to ${release.label}") { update.install() }
                                                 }
-                                                if (link != null && bookmarkValidation.isEmpty()) {
-                                                    val title = bookmarkedTitle.trim().ifBlank { Uri.parse(link).host ?: link }.take(200)
-                                                    scope.launch {
-                                                        if (bookmarks.replace(bookmarks.marks + TvBookmark(title, link))) {
-                                                            bookmarkedTitle = ""
-                                                            bookmarkedAddress = ""
+                                            }
+                                        }
+                                    }
+                                    if (viewer?.profileKids != true) {
+                                        item {
+                                            BookmarkEditor(
+                                                bookmarks, adult, bookmarkedTitle, bookmarkedAddress,
+                                                onTitle = { bookmarkedTitle = it.take(200) },
+                                                onAddress = {
+                                                    bookmarkedAddress = it.take(2_000)
+                                                    bookmarkValidation = ""
+                                                },
+                                                onAdd = {
+                                                    val link = bookmarkAddress(bookmarkedAddress)
+                                                    bookmarkValidation = when {
+                                                        link == null -> "Enter a valid HTTP or HTTPS address."
+                                                        bookmarks.marks.any { it.u == link } -> "This address is already bookmarked."
+                                                        else -> ""
+                                                    }
+                                                    if (link != null && bookmarkValidation.isEmpty()) {
+                                                        val title = bookmarkedTitle.trim().ifBlank { Uri.parse(link).host ?: link }.take(200)
+                                                        scope.launch {
+                                                            if (bookmarks.replace(bookmarks.marks + TvBookmark(title, link))) {
+                                                                bookmarkedTitle = ""
+                                                                bookmarkedAddress = ""
+                                                            }
                                                         }
                                                     }
-                                                }
-                                            },
-                                        )
-                                    }
-                                    itemsIndexed(bookmarks.marks, key = { index, mark -> "$index|${mark.u}" }) { _, mark ->
-                                        Row(
-                                            Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Column(Modifier.weight(1f)) {
-                                                Text(mark.t.ifBlank { mark.u }, color = TvInk, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                                if (mark.t.isNotBlank()) TvSettingsDescription(mark.u, maxLines = 1)
-                                            }
-                                            if (adult && bookmarks.editable) {
-                                                TvSettingsChoice("Remove") {
-                                                    bookmarkValidation = ""
-                                                    scope.launch { bookmarks.replace(bookmarks.marks - mark) }
-                                                }
-                                            }
+                                                },
+                                            )
                                         }
-                                    }
-                                }
-                                SettingsPage.Servers -> item { ServerSettings(owner, onServer, onHostSettings) }
-                                SettingsPage.About -> item {
-                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        TvSettingsDescription(listOfNotNull("Nerdflix TV", version).joinToString(" · "))
-                                        if (update != null) {
-                                            TvSettingsChoice("Check for updates") { update.check() }
-                                            update.release?.let { release ->
-                                                TvSettingsChoice("Update to ${release.label}") { update.install() }
+                                        itemsIndexed(bookmarks.marks, key = { index, mark -> "$index|${mark.u}" }) { _, mark ->
+                                            Row(
+                                                Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Column(Modifier.weight(1f)) {
+                                                    Text(mark.t.ifBlank { mark.u }, color = TvInk, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    if (mark.t.isNotBlank()) TvSettingsDescription(mark.u, maxLines = 1)
+                                                }
+                                                if (adult && bookmarks.editable) {
+                                                    TvSettingsChoice("Remove") {
+                                                        bookmarkValidation = ""
+                                                        scope.launch { bookmarks.replace(bookmarks.marks - mark) }
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -367,15 +385,23 @@ internal fun ProfileSettings(
                 }
             }
         }
-        Box(Modifier.fillMaxWidth().heightIn(min = 24.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
-            if (feedback.isNotEmpty()) TvSettingsDescription(feedback)
+        if (feedback.isNotEmpty()) {
+            TvSettingsDescription(feedback, Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite })
         }
     }
 }
 
 @Composable
-private fun AppearanceSettings(look: TvLook, onUpdate: (String, JsonPrimitive, String) -> Unit) {
+private fun AppearanceSettings(owner: Api.PlaybackOwner, look: TvLook, onUpdate: (String, JsonPrimitive, String) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        val context = LocalContext.current
+        val layout = remember(owner) { TvPresentation(context, owner) }
+        var covers by remember(layout) { mutableStateOf(layout.coverflow) }
+        SettingsLabel("Home layout on this TV")
+        Row(horizontalArrangement = Arrangement.spacedBy(TvDesign.gap)) {
+            TvSettingsChoice("Cinematic", !covers) { layout.coverflow = false; covers = false }
+            TvSettingsChoice("Coverflow", covers) { layout.coverflow = true; covers = true }
+        }
         SettingsLabel("Theme")
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for ((theme, name) in listOf("default" to "Dark", "oled" to "OLED", "light" to "Light")) {
@@ -387,7 +413,7 @@ private fun AppearanceSettings(look: TvLook, onUpdate: (String, JsonPrimitive, S
         SettingsLabel("Accent color")
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for ((color, name) in listOf("" to "Default", "#7c4dff" to "Violet", "#2f7df6" to "Blue", "#3bb54a" to "Green")) {
-                val swatch = color.removePrefix("#").toLongOrNull(16)?.let { Color(0xff000000L or it) } ?: Color(0xFFD32F42)
+                val swatch = color.removePrefix("#").toLongOrNull(16)?.let { Color(0xff000000L or it) } ?: TvDesign.accent
                 TvSettingsChoice(name, look.accent.equals(color, ignoreCase = true), Modifier.weight(1f), swatch = swatch) {
                     onUpdate("accent", JsonPrimitive(color), "Accent color saved.")
                 }
@@ -419,22 +445,75 @@ private fun LanguageSettings(
 }
 
 @Composable
-private fun ServerSettings(owner: Api.PlaybackOwner, onServer: () -> Unit, onHostSettings: (() -> Unit)?) {
+private fun ServerSettings(
+    owner: Api.PlaybackOwner,
+    onServer: () -> Unit,
+    onHostSettings: (() -> Unit)?,
+    onAddLibrary: (() -> Unit)?,
+    onCombine: (() -> Unit)?,
+) {
     val host by HostEntry.runningHost.collectAsState()
     val server = Api.selectedServer()
     val address = owner.connection?.origin ?: owner.origins.firstOrNull()
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        SettingsLabel(server?.let { "Current library · ${it.label}" } ?: "Current library")
-        if (!address.isNullOrBlank()) TvSettingsDescription(address)
-        TvSettingsChoice("Choose libraries", onClick = onServer)
-        TvSettingsDescription("All libraries shows media from multiple paired servers.")
+    val colours = MaterialTheme.colorScheme
+    var pairingHelp by remember { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(13.dp)) {
+        TvSettingsDescription("Choose where to watch from and who can connect.")
+        Column(Modifier.fillMaxWidth().background(colours.surface, RoundedCornerShape(12.dp)).padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            SettingsAction("Pair a device", if (host != null && onHostSettings != null) "Enter a six-digit code" else "Approval instructions") {
+                if (host != null && onHostSettings != null) onHostSettings() else pairingHelp = true
+            }
+            SettingsAction("Connected libraries", "${Api.servers().size} servers", onServer)
+            onAddLibrary?.let { SettingsAction("Connect another library", "", it) }
+        }
+        if (server != null || !address.isNullOrBlank()) {
+            TvSettingsDescription(listOfNotNull(server?.label, address).joinToString(" · "))
+        }
         if (onHostSettings != null) {
-            SettingsLabel(if (host == null) "Hosting is stopped" else "Hosting is running")
-            TvSettingsChoice(if (host == null) "Set up hosting" else "Manage hosting", onClick = onHostSettings)
-            TvSettingsDescription("Mesh combines this TV’s hosted library with paired servers.")
+            SettingsLabel("This TV")
+            Column(Modifier.fillMaxWidth().background(colours.secondaryContainer, RoundedCornerShape(12.dp)).padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(if (host == null) "Server stopped" else "● Server running", color = colours.onSecondaryContainer, fontSize = 13.sp)
+                Text(Api.servers().firstOrNull { it.local }?.label ?: "Nerdflix TV",
+                    color = colours.onSecondaryContainer, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    TvSettingsChoice(if (host == null) "Set up hosting" else "Manage server", onClick = onHostSettings)
+                    onCombine?.let { TvSettingsChoice("Combine libraries", onClick = it) }
+                }
+            }
         } else {
             TvSettingsDescription("This build runs as a client. Pair a server to browse its library.")
         }
+    }
+    if (pairingHelp) {
+        val dismiss = remember { FocusRequester() }
+        Popup(alignment = Alignment.Center, onDismissRequest = { pairingHelp = false },
+            properties = PopupProperties(focusable = true)) {
+            LaunchedEffect(Unit) { withFrameNanos { }; dismiss.requestFocus() }
+            Column(Modifier.width(440.dp).background(colours.surface, RoundedCornerShape(12.dp)).padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Pair a device", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                TvSettingsDescription("To approve a device, open Nerdflix in a signed-in browser for the server it wants to join. Enter the six-digit code shown on that device.")
+                TvSettingsChoice("Close", modifier = Modifier.focusRequester(dismiss)) { pairingHelp = false }
+            }
+        }
+    }
+
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun SettingsAction(label: String, detail: String, onClick: () -> Unit) {
+    val colours = MaterialTheme.colorScheme
+    Button(onClick, Modifier.fillMaxWidth().height(42.dp),
+        colors = ButtonDefaults.colors(containerColor = Color.Transparent, contentColor = colours.onSurface,
+            focusedContainerColor = colours.onSurface, focusedContentColor = colours.surface),
+        contentPadding = PaddingValues(horizontal = 10.dp),
+    ) {
+        Text(label, Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        if (detail.isNotBlank()) Text(detail, Modifier.padding(end = 10.dp), fontSize = 12.sp)
+        Text("›", fontSize = 18.sp)
     }
 }
 
@@ -531,7 +610,9 @@ internal fun TvSettingsChoice(
         onClick = onClick,
         modifier = if (selected == null) modifier else modifier.semantics { this.selected = chosen },
         colors = ButtonDefaults.colors(
-            containerColor = if (chosen) accent.copy(alpha = 0.25f) else foreground.copy(alpha = 0.09f),
+            containerColor = if (alignStart) {
+                if (chosen) foreground.copy(alpha = 0.11f) else Color.Transparent
+            } else if (chosen) accent.copy(alpha = 0.25f) else foreground.copy(alpha = 0.09f),
             contentColor = foreground,
             focusedContainerColor = if (chosen) accent.copy(alpha = 0.36f) else foreground.copy(alpha = 0.19f),
             focusedContentColor = foreground,

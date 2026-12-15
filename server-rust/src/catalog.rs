@@ -6,6 +6,7 @@ use axum::{
     http::Method,
     routing::{delete, get, post, put},
 };
+use nerdflix_library_core::client_actions::{spotlight_id, title_presentation};
 use rusqlite::{
     Connection, OptionalExtension, Params, params, params_from_iter, types::Value as SqlValue,
 };
@@ -201,6 +202,7 @@ fn item(row: &Value) -> Value {
             "resumable": pos >= 10.0 && !is_watched(pos, duration),
         });
     }
+    value["presentation"] = title_presentation(&value);
     value
 }
 
@@ -407,6 +409,7 @@ fn continue_watching(db: &Connection, pid: i64) -> ApiResult<Vec<Value>> {
         {
             let mut next = item(next);
             next["nextUp"] = json!(true);
+            next["presentation"] = title_presentation(&next);
             output.push((row["pupdated"].as_i64().unwrap_or(0), next));
         }
     }
@@ -1085,10 +1088,13 @@ async fn home(State(state): State<Shared>, Extension(p): Extension<Principal>) -
             .take(20).collect();
         let mut shows = show_cards(db, p.profile, "")?;
         shows.truncate(20);
+        let continuing = continue_watching(db, p.profile)?;
+        let movies = items(db, p.profile, "AND m.kind = 'video' AND m.season IS NULL ORDER BY m.added_at DESC LIMIT 20", [])?;
+        let spotlight = spotlight_id(&recently_added, &movies, &continuing);
         Ok(Json(json!({
-            "layout": &*HOME_LAYOUT, "stats": stats, "continueWatching": continue_watching(db, p.profile)?, "because": because_you_watched(db, p.profile)?,
+            "layout": &*HOME_LAYOUT, "stats": stats, "continueWatching": continuing, "spotlightId": spotlight, "because": because_you_watched(db, p.profile)?,
             "recentlyAdded": recently_added, "shows": shows,
-            "movies": items(db, p.profile, "AND m.kind = 'video' AND m.season IS NULL ORDER BY m.added_at DESC LIMIT 20", [])?,
+            "movies": movies,
             "history": items(db, p.profile, "AND p.media_id IS NOT NULL ORDER BY p.updated DESC LIMIT 20", [])?,
             "continueExtras": crate::books::continue_extras(db, p.profile)?,
         })))

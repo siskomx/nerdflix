@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="utf-8"?>
+<merge xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+
+    <View
+        android:id="@id/exo_controls_background"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:background="@drawable/nerdflix_player_scrim" />
+
+    <TextView
+        android:id="@+id/player_back"
+        android:layout_width="76dp"
+        android:layout_height="34dp"
+        android:layout_gravity="top|start"
+        android:layout_marginStart="48dp"
+        android:layout_marginTop="17dp"
+        android:background="@drawable/nerdflix_transport_focus"
+        android:clickable="true"
+        android:focusable="true"
+        android:gravity="center"
+        android:text="@string/player_back"
+        android:textColor="@android:color/white"
+        android:textSize="13sp"
+        android:textStyle="bold" />
+
+    <LinearLayout
+        android:id="@id/exo_bottom_bar"
+        android:layout_width="match_parent"
+        android:layout_height="102dp"
+        android:layout_gravity="bottom"
+        android:layout_marginStart="43dp"
+        android:layout_marginEnd="43dp"
+        android:layout_marginBottom="34dp"
+        android:layoutDirection="ltr"
+        android:orientation="vertical">
+
+        <LinearLayout
+            android:id="@id/exo_time"
+            android:layout_width="wrap_content"
+            android:layout_height="24dp"
+            android:layout_gravity="end"
+            android:gravity="center_vertical">
+
+            <TextView android:id="@id/exo_position" style="@style/ExoStyledControls.TimeText.Position" />
+            <TextView style="@style/ExoStyledControls.TimeText.Separator" />
+            <TextView android:id="@id/exo_duration" style="@style/ExoStyledControls.TimeText.Duration" />
+        </LinearLayout>
+
+        <androidx.media3.ui.DefaultTimeBar
+            android:id="@id/exo_progress"
+            android:layout_width="match_parent"
+            android:layout_height="34dp"
+            android:background="@drawable/nerdflix_transport_focus"
+            android:focusable="true"
+            app:bar_height="4dp"
+            app:scrubber_enabled_size="12dp"
+            app:scrubber_dragged_size="16dp"
+            app:touch_target_height="34dp"
+            app:unplayed_color="#66FFFFFF" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="44dp"
+            android:gravity="center_vertical"
+            android:paddingHorizontal="4dp">
+
+            <ImageButton
+                android:id="@id/exo_play_pause"
+                style="@style/ExoStyledControls.Button.Center.PlayPause"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:background="@drawable/nerdflix_transport_focus"
+                android:nextFocusUp="@id/exo_progress"
+                android:padding="5dp" />
+
+            <include layout="@layout/exo_player_control_rewind_button" />
+            <include layout="@layout/exo_player_control_ffwd_button" />
+
+            <Space android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
+
+            <ImageButton
+                android:id="@+id/player_audio"
+                style="@style/ExoStyledControls.Button.Bottom.Settings"
+                android:background="@drawable/nerdflix_transport_focus"
+                android:contentDescription="@string/player_audio"
+                android:nextFocusUp="@id/exo_progress"
+                android:src="@drawable/exo_ic_audiotrack" />
+
+            <ImageButton
+                android:id="@+id/player_captions"
+                style="@style/ExoStyledControls.Button.Bottom.Settings"
+                android:background="@drawable/nerdflix_transport_focus"
+                android:contentDescription="@string/player_captions"
+                android:nextFocusUp="@id/exo_progress"
+                android:src="@drawable/exo_ic_subtitle_off" />
+
+            <ImageButton
+                android:id="@id/exo_settings"
+                style="@style/ExoStyledControls.Button.Bottom.Settings"
+                android:background="@drawable/nerdflix_transport_focus"
+                android:nextFocusUp="@id/exo_progress" />
+        </LinearLayout>
+    </LinearLayout>
+</merge>

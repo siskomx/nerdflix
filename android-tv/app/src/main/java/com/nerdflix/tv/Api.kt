@@ -19,6 +19,11 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 @Serializable data class Progress(val pos: Double = 0.0, val duration: Double = 0.0, val watched: Boolean = false, val resumable: Boolean = false)
+@Serializable data class TitlePresentation(
+    val action: String,
+    val remainingMinutes: Int? = null,
+    val progressPercent: Int? = null,
+)
 @Serializable data class Item(
     val id: Int, val type: String, val title: String, val year: Int? = null, val season: Int? = null, val episode: Int? = null,
     val poster: String? = null, val backdrop: String? = null, val overview: String? = null, val duration: Double? = null, val progress: Progress? = null, val art: String? = null,
@@ -27,10 +32,11 @@ import java.net.URL
     val tmdbId: Long? = null, val resolution: String? = null, val language: String? = null,
     val watchlist: Boolean = false,
     val webMirror: Int = 0,
+    val presentation: TitlePresentation? = null,
 ) {
     val label get() = if (season != null) "$title  S$season·E$episode" else title
 }
-@Serializable data class Show(val key: String, val title: String, val poster: String? = null, val episodes: Int = 0, val seasons: Int = 0)
+@Serializable data class Show(val key: String, val title: String, val poster: String? = null, val episodes: Int = 0, val seasons: Int = 0, val backdrop: String? = null, val year: Int? = null)
 @Serializable data class Album(val key: String, val album: String, val artist: String, val tracks: Int = 0, val art: String? = null)
 @Serializable data class ItemList(val items: List<Item> = emptyList())
 @Serializable data class Season(val season: Int, val episodes: List<Item> = emptyList())
@@ -384,7 +390,7 @@ object Api {
           catch (e: Unauthorized) { throw e }
           catch (_: Exception) { emptyList() }
         val home = decodeHome(json, data, layout, collections)
-        return Home(home.rows.map { row -> row.copy(items = row.items.map(owner::item)) }, home.lead.map(owner::item))
+        return home.copy(rows = home.rows.map { row -> row.copy(items = row.items.map(owner::item)) }, lead = home.lead.map(owner::item))
     }
     private fun enc(s: String) = java.net.URLEncoder.encode(s, "UTF-8").replace("+", "%20")
     internal suspend fun dismissHistory(owner: PlaybackOwner, id: Int) {

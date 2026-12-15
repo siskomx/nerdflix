@@ -57,9 +57,9 @@ internal val TvRing: Color
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-fun Button(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, shape: Shape = RoundedCornerShape(8.dp), colors: ButtonColors = ButtonDefaults.colors(),
+fun Button(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, shape: Shape = RoundedCornerShape(TvDesign.radius), colors: ButtonColors = ButtonDefaults.colors(),
            contentPadding: PaddingValues = ButtonDefaults.ContentPadding, content: @Composable RowScope.() -> Unit) =
-    androidx.tv.material3.Button(onClick, modifier, enabled = enabled, shape = ButtonDefaults.shape(shape), colors = colors, border = ButtonDefaults.border(focusedBorder = Border(BorderStroke(3.dp, TvRing), shape = shape)),
+    androidx.tv.material3.Button(onClick, modifier, enabled = enabled, shape = ButtonDefaults.shape(shape), colors = colors, border = ButtonDefaults.border(focusedBorder = Border(BorderStroke(TvDesign.ringWidth, androidx.tv.material3.MaterialTheme.colorScheme.primary), shape = shape)),
         contentPadding = contentPadding, content = content)
 
 @OptIn(ExperimentalTvMaterial3Api::class)
@@ -74,7 +74,7 @@ fun Card(onClick: () -> Unit, modifier: Modifier = Modifier, glow: androidx.tv.m
 fun Pill(label: String, selected: Boolean = false, modifier: Modifier = Modifier, onClick: () -> Unit) =
     Button(onClick, modifier.semantics { if (selected) this.selected = true }, shape = RoundedCornerShape(50), contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
         colors = ButtonDefaults.colors(containerColor = if (selected) Color.White else Color(0xFF2A2A2A), contentColor = if (selected) Color.Black else Color.White,
-            focusedContainerColor = if (selected) Color(0xFFBBDFFF) else Color(0xFF3A3A3A), focusedContentColor = if (selected) Color.Black else Color.White)) { Text(label, fontSize = 14.sp, maxLines = 1) }
+            focusedContainerColor = Color.White, focusedContentColor = Color.Black)) { Text(label, fontSize = 14.sp, maxLines = 1) }
 
 /** One cover in a [Coverflow]. [onOpen] is OK on the cover, [onPlay] the round button. */
 class CoverItem(val key: String, val title: String, val sub: String?, val image: String?, val square: Boolean = false, val onPlay: () -> Unit, val onOpen: () -> Unit = onPlay)

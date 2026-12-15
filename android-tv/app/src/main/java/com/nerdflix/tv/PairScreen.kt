@@ -159,7 +159,7 @@ fun PairScreen(onPaired: () -> Unit, onDevice: () -> Unit, onHost: (() -> Unit)?
 
     Row(Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 32.dp), Arrangement.spacedBy(32.dp), Alignment.CenterVertically) {
         Column(Modifier.weight(1f), Arrangement.spacedBy(12.dp)) {
-            Text("Nerdflix", fontSize = 36.sp)
+            NerdflixBrand()
             val p = pairing
             if (!connecting) {
                 Text("How would you like to get started?", fontSize = 23.sp)

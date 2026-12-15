@@ -5,6 +5,8 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 
 @Serializable
@@ -25,7 +27,7 @@ data class HomeRow(
     val extras: List<ContinueExtra> = emptyList(),
 )
 
-data class Home(val rows: List<HomeRow>, val lead: List<Item>)
+data class Home(val rows: List<HomeRow>, val lead: List<Item>, val spotlightId: Int? = null)
 
 // A section can expand into several rows. Keep focus keyed by identity even when titles repeat.
 fun buildHome(layout: List<HomeSection>, media: Map<String, List<Item>>, shows: List<Show>,
@@ -78,4 +80,5 @@ internal fun decodeHome(json: Json, data: JsonObject, layout: List<HomeSection>,
     val media = layout.map { it.source }.filterNot { it in setOf("shows", "because", "collections") }
         .associateWith { json.homeItems<Item>(data, it) }
     return buildHome(layout, media, json.homeItems(data, "shows"), json.homeItems(data, "because"), collections, json.homeItems(data, "continueExtras"))
+        .copy(spotlightId = (data["spotlightId"] as? JsonPrimitive)?.intOrNull)
 }
