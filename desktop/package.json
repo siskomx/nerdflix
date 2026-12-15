@@ -1,6 +1,6 @@
 {
   "name": "nerdflix-desktop",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "private": true,
   "author": "Nerdflix",
   "description": "Thin desktop window around the Nerdflix web client",
