@@ -112,7 +112,7 @@ try {
   // access requirements, then compare the entire shared document including metadata.
   const additions: Record<string, string[]> = {
     "/profile/bookmarks": ["get", "put"], "/profile/langs": ["get", "put"],
-    "/profile/look": ["get", "put"], "/profile/tv-open": ["get", "post"],
+    "/profile/navigation": ["get", "put"], "/profile/look": ["get", "put"], "/profile/tv-open": ["get", "post"],
     "/live/check": ["post"], "/vpn": ["delete", "get", "put"], "/vpn/test": ["post"],
     "/web/search": ["get"], "/web/sources": ["get", "post"],
     "/web/sources/{id}": ["delete", "put"], "/web/sources/{id}/refresh": ["post"],

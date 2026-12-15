@@ -112,6 +112,7 @@ pub(crate) fn allowed(method: &Method, route: Option<&str>) -> bool {
                 | "/comics/{id}/progress"
                 | "/profile/langs"
                 | "/profile/look"
+                | "/profile/navigation"
                 | "/profile/bookmarks"
                 | "/tv/favs"
                 | "/watchlist/{id}"

@@ -591,6 +591,15 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
             tab = "Reading"
         } else tab = destination
     }
+    var navigation by remember(featureOwner) { mutableStateOf<TvMenu?>(null) }
+    LaunchedEffect(featureOwner, adult) {
+        if (adult) try {
+            val menu = TvMenu(ctx, featureOwner, viewer!!.profile, Api.navigation(featureOwner))
+            navigation = menu
+            menu.layout?.start?.let { if (tab == "Home") goTab(menu.route(it)) }
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { /* Older servers keep the original header. */ }
+    }
     val key = show
     val alb = album
     val languagePrompt = rememberTvLanguagePrompt(featureOwner, paired && !adding && !picking &&
@@ -698,7 +707,7 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
                 Column(Modifier.zIndex(1f).onFocusChanged { navHasFocus = it.hasFocus }.focusGroup()) {
                     if (childProfile) KidsNavigation(tab, goTab, { picking = true }, topSelection)
                     else TopBar(
-                        tab, goTab, onProfile = { picking = true }, onLibraries = ::chooseServer,
+                        tab, navigation?.top(), goTab, onProfile = { picking = true }, onLibraries = ::chooseServer,
                         onDevice = openDevice, topSelection = topSelection, subSelection = subSelection,
                         serverName = Api.selectedServer()?.label, hosting = runningHost != null,
                         nowPlaying = item?.takeIf { mini && it.isAudioTrack }?.title,
@@ -713,10 +722,11 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
                 }
             }.focusGroup()) {
             androidx.compose.runtime.key(rev) { androidx.compose.animation.Crossfade(tab, animationSpec = androidx.compose.animation.core.tween(TvDesign.transition), label = "tab") { tab -> when (tab) {
+                "More" -> navigation?.let { MoreSections(it, goTab) }
                 "Library" -> LibraryHub(goTab, ::chooseServer, { enterCombined() }, ::switchLibrary, hostSettings, openDevice, ::connectLibrary, { movie = it }, playSingle)
                 "Movies" -> MoviesTab({ movie = it }, playSingle)
                 "Web" -> WebCatalogue(featureOwner) { webTitle = it }
-                "Settings" -> ProfileSettings(featureOwner, look, changeLook, ::chooseServer, bookmarks, update, hostSettings, onAddLibrary = ::connectLibrary, onCombine = { enterCombined() })
+                "Settings" -> ProfileSettings(featureOwner, navigation, look, changeLook, ::chooseServer, bookmarks, update, hostSettings, onAddLibrary = ::connectLibrary, onCombine = { enterCombined() })
                 "Shows" -> ShowsTab(onPlay = playSingle) { show = it }
                 "Music" -> MusicLanding(onAlbum = { album = it }, onPlay = ::startPlayback, onTab = goTab,
                     onNowPlaying = if (mini && item?.isAudioTrack == true) ({ mini = false }) else null)

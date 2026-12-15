@@ -2,6 +2,53 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use url::Url;
 
+/// Stable IDs shared by the clients. Home and More are fixed controls.
+pub const SECTIONS: &[(&str, &str)] = &[
+    ("movies", "Movies"),
+    ("shows", "Series"),
+    ("tv", "Live TV"),
+    ("libraries", "My Library"),
+    ("browser", "Browser"),
+    ("music", "Music"),
+    ("web", "Web"),
+    ("youtube", "YouTube"),
+    ("radio", "Radio"),
+    ("podcasts", "Podcasts"),
+    ("playlists", "Playlists"),
+];
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Navigation {
+    pub pinned: Vec<String>,
+    pub start: String,
+}
+
+impl Navigation {
+    pub fn valid(&self) -> bool {
+        let known = |id: &str| SECTIONS.iter().any(|(key, _)| *key == id);
+        let mut seen = HashSet::new();
+        (self.start == "home" || known(&self.start))
+            && self.pinned.iter().all(|id| known(id) && seen.insert(id))
+    }
+}
+
+#[test]
+fn navigation_only_accepts_unique_known_shortcuts() {
+    let mut nav = Navigation {
+        pinned: vec![],
+        start: "tv".into(),
+    };
+    assert!(nav.valid());
+    nav.pinned.push("browser".into());
+    assert!(nav.valid());
+    nav.pinned.push("browser".into());
+    assert!(!nav.valid());
+    nav.pinned.clear();
+    nav.start = "settings".into();
+    assert!(!nav.valid());
+}
+
 pub fn language_code(code: &str) -> bool {
     code.len() == 2 && code.bytes().all(|byte| byte.is_ascii_lowercase())
 }

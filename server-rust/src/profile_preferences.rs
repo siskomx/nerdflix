@@ -12,7 +12,8 @@ use axum::{
     routing::{get, post, put},
 };
 use nerdflix_library_core::preferences::{
-    Bookmark, Look, LookPatch, accent_ok, browser_address, content_languages, language_code,
+    Bookmark, Look, LookPatch, Navigation, SECTIONS, accent_ok, browser_address, content_languages,
+    language_code,
 };
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -42,6 +43,13 @@ impl TvOpen {
 
 pub fn routes(api: &mut Api) {
     use Access::{Adults, Profile};
+    api.route("/profile/navigation", Method::GET, Adults, get(navigation));
+    api.route(
+        "/profile/navigation",
+        Method::PUT,
+        Adults,
+        put(save_navigation),
+    );
     api.route("/profile/langs", Method::GET, Profile, get(langs));
     api.route("/profile/langs", Method::PUT, Adults, put(save_langs));
     api.route("/profile/look", Method::GET, Profile, get(look));
@@ -63,11 +71,12 @@ fn key(profile: i64, name: &str) -> String {
 
 pub fn remove(db: &Connection, profile: i64) -> rusqlite::Result<()> {
     db.execute(
-        "DELETE FROM settings WHERE k IN (?1, ?2, ?3)",
+        "DELETE FROM settings WHERE k IN (?1, ?2, ?3, ?4)",
         [
             key(profile, "contentLangs"),
             key(profile, "look"),
             key(profile, "bookmarks"),
+            key(profile, "navigation"),
         ],
     )?;
     Ok(())
@@ -151,6 +160,41 @@ async fn save_look(
         look.apply(patch).ok_or_else(|| ApiError::bad(LOOK_ERROR))?;
         set_setting(db, &key(p.profile, "look"), &json!(look).to_string())?;
         Ok(Json(json!(look)))
+    })
+    .await
+}
+
+async fn navigation(State(state): State<Shared>, Extension(p): Extension<Principal>) -> ApiResult {
+    with_db(state, move |db, _| {
+        let layout = setting(db, &key(p.profile, "navigation"))?
+            .and_then(|s| serde_json::from_str::<Navigation>(&s).ok())
+            .filter(Navigation::valid);
+        Ok(Json(json!({"sections": SECTIONS, "layout": layout})))
+    })
+    .await
+}
+
+async fn save_navigation(
+    State(state): State<Shared>,
+    Extension(p): Extension<Principal>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    // Explicit null restores each client's native defaults.
+    let layout = serde_json::from_value::<Option<Navigation>>(body)
+        .map_err(|_| ApiError::bad("invalid navigation"))?;
+    if layout.as_ref().is_some_and(|n| !n.valid()) {
+        return Err(ApiError::bad("invalid navigation"));
+    }
+    with_db(state, move |db, _| {
+        if !crate::account::profile_exists(db, p.profile)? {
+            return Err(ApiError::missing());
+        }
+        set_setting(
+            db,
+            &key(p.profile, "navigation"),
+            &json!(layout).to_string(),
+        )?;
+        Ok(Json(json!({"sections": SECTIONS, "layout": layout})))
     })
     .await
 }

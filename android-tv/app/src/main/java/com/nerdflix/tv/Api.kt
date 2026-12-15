@@ -552,6 +552,12 @@ object Api {
             throw error
         }
     }
+    internal suspend fun navigation(owner: PlaybackOwner): MenuProfile =
+        json.decodeFromString(mediaCall(owner, "GET", "/api/profile/navigation"))
+
+    internal suspend fun saveNavigation(owner: PlaybackOwner, layout: MenuLayout?): MenuProfile =
+        json.decodeFromString(mediaCall(owner, "PUT", "/api/profile/navigation", json.encodeToString(layout)))
+
     internal suspend fun profileLook(owner: PlaybackOwner): TvLook =
         json.decodeFromString(mediaCall(owner, "GET", "/api/profile/look"))
 

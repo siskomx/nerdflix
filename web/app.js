@@ -1,4 +1,5 @@
 // Views + router. Hash routes: #/ #/movies #/shows #/show/:key #/music #/album/:key #/title/:id #/search/:q #/watchlist #/settings
+import { canBrowse, loadNavigation, menuLayout, navigationPanel } from "./navigation.js";
 import { featured, homeItems, homeRows } from "./home.js";
 import { allLibraries, approveLibrary, libraryLinkAllowed, manageLinkedServers } from "./library-links.js";
 import { browserBatch } from "./library-engine.js";
@@ -623,12 +624,12 @@ const views = {
   },
 
   more() {
-    const links = [["movies", "Movies"], ["shows", "Series"], ["music", "Music"], ["watchlist", "Watchlist"],
+    const links = [["tv", "Live TV"], ["libraries", "My Library"], ["web", "Web"], ["radio", "Radio"], ["podcasts", "Podcasts"], ["movies", "Movies"], ["shows", "Series"], ["music", "Music"], ["watchlist", "Watchlist"],
       ["playlists", "Playlists"], ["books", "Books"], ["photos", "Photos & more"], ["downloads", "Downloads"],
       ["youtube", "YouTube"], ["recordings", "Recordings"], ["history", "History"], ["device", "On this device"],
       ["browser", "Browser"], ["settings", "Settings"], ["settings/servers", "Servers & devices"]];
     return h("section", { class: "library-shortcuts" }, h("h2", null, "More"),
-      h("div", { class: "morelist" }, links.map(([route, label]) => h("a", { href: "#/" + route }, label))));
+      h("div", { class: "morelist" }, links.filter(([id]) => id !== "browser" || canBrowse()).map(([route, label]) => h("a", { href: "#/" + route }, label))));
   },
 
   async show(key) {
@@ -1450,7 +1451,7 @@ const views = {
     tab("Account & profiles",
       admin && !embedded && profilesPanel(profiles), admin && !embedded && pin && pinPanel(pin.set),
       h("section", { class: "panel" }, secHead("This browser"), btn("Sign out this browser", "", () => { setToken(null); location.reload(); }))),
-    tab("Appearance & playback", adult && displayPanel(session), adult && await optional(() => languagesPanel(session)),
+    tab("Appearance & playback", adult && navigationPanel(session), adult && displayPanel(session), adult && await optional(() => languagesPanel(session)),
       adult && !embedded && prefs && languagePanel(prefs), levelingPanel(admin && !embedded), equalizerPanel(),
       admin && !embedded ? await optional(async () => scrobblePanel(await session.api("/api/scrobble"))) : null),
     tab("My libraries",
@@ -2309,8 +2310,12 @@ async function route() {
     ["album", "podcast", "podcasts", "radio", "musicvideos", "homevideos"].includes(name) ? "music" :
     name === "live" ? "tv" : ["watchlist", "more", "device", "history", "downloads", "playlists", "books", "photos", "recordings"].includes(name) ? "libraries" :
     name === "settings" && arg === "servers" && !document.getElementById("native-server").hidden ? "settings/servers" : name === "home" ? "" : name;
+  const layout = menuLayout();
+  const active = layout && (name === "more" || layout.pinned.includes(name)) ? name : section;
+  const visiblePins = matchMedia("(max-width:700px)").matches ? layout?.pinned.slice(0, 3) : layout?.pinned;
+  const overflow = visiblePins && active && !active.startsWith("settings") && active !== "search" && !visiblePins.includes(active);
   document.querySelectorAll("#browse-shell nav a").forEach(a => {
-    const current = a.hash === "#/" + section;
+    const current = a.hash === "#/" + (overflow ? "more" : active);
     a.classList.toggle("on", current);
     if (current) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
@@ -2383,18 +2388,23 @@ async function profileSwitcher(me, accountSession = null) {
       if (!ok) return;
     }
     setProfile(p.id === 1 ? null : String(p.id));
-    const next = await api("/api/me").catch(() => me);
-    await profileSwitcher(next);
+    const selection = captureSession();
+    const next = await selection.api("/api/me").catch(() => null);
+    if (!selection.isCurrent()) return;
+    if (!next) { location.reload(); return; }
+    await profileSwitcher(next, selection);
+    if (!selection.isCurrent()) return;
+    history.replaceState(null, "", "#/" + (menuLayout()?.start || ""));
     route();
   };
   const cur = list.find((p) => String(p.id) === (getProfile() ?? "1")) || list[0] || { id: 0, name: me.profileName || me.name || "Profile" };
-  for (const entry of document.querySelectorAll("#browse-shell .browser-entry")) {
-    entry.hidden = me.profileKids !== false || me.locked !== false;
-  }
+  if (me.profile == null) me = await session.api("/api/me");
+  await loadNavigation(session, me);
+  if (!session.isCurrent()) return;
   document.getElementById("native-server").hidden = !window.__TAURI__ ||
     typeof window.NerdflixHostSettings?.open !== "function" || !await libraryLinkAllowed(session, me);
   const menu = h("div", { class: "pmenu", hidden: true },
-    h("div", { class: "plinks" }, h("a", { href: "#/libraries" }, "My Library"), h("a", { href: "#/watchlist" }, "Watchlist"), h("a", { href: "#/history" }, "History"), h("a", { href: "#/more" }, "More"), h("a", { href: "#/browser" }, "Browser"), h("a", { href: "#/device" }, "On this device"), me.profileKids === false && me.locked === false ? h("a", { href: "#/settings/pair-device" }, "Pair a device") : null, h("a", { href: "#/settings" }, "Settings"), list.length > 1 ? h("a", { href: "#/profiles" }, "Who's watching?") : null),
+    h("div", { class: "plinks" }, h("a", { href: "#/libraries" }, "My Library"), h("a", { href: "#/watchlist" }, "Watchlist"), h("a", { href: "#/history" }, "History"), h("a", { href: "#/more" }, "More"), canBrowse() && h("a", { href: "#/browser" }, "Browser"), h("a", { href: "#/device" }, "On this device"), me.profileKids === false && me.locked === false ? h("a", { href: "#/settings/pair-device" }, "Pair a device") : null, h("a", { href: "#/settings" }, "Settings"), list.length > 1 ? h("a", { href: "#/profiles" }, "Who's watching?") : null),
     list.length > 1 ? h("div", { class: "prow" }, list.map((p) => h("button", { class: "pitem" + (p === cur ? " on" : ""), onclick: () => choose(p) }, avatar(p), h("span", null, p.name)))) : null);
   const setMenu = open => {
     menu.hidden = !open;
@@ -2414,13 +2424,15 @@ async function profileSwitcher(me, accountSession = null) {
 function showSignedIn(me) {
   document.getElementById("login").hidden = true;
   document.body.classList.remove("signed-out");
+  if (!location.hash && menuLayout()?.start && menuLayout().start !== "home") history.replaceState(null, "", "#/" + menuLayout().start);
   route();
   diskWarning(me);
   askLangs(captureSession()).catch(() => {});
 }
 
 async function boot() {
-  document.querySelector('#browse-shell nav a[href="#/search"]').addEventListener("click", event => {
+  document.getElementById("browse-shell").addEventListener("click", event => {
+    if (!event.target.closest('a[href="#/search"]')) return;
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     document.body.dataset.route = "search";
     searchBox.focus();

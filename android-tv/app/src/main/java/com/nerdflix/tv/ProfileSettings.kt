@@ -77,6 +77,7 @@ private suspend fun <T> settingsValue(request: suspend () -> T): T? {
 @Composable
 internal fun ProfileSettings(
     owner: Api.PlaybackOwner,
+    navigation: TvMenu?,
     look: TvLook,
     onLook: (TvLook) -> Unit,
     onServer: () -> Unit,
@@ -284,6 +285,13 @@ internal fun ProfileSettings(
                                     }
                                 }
                                 SettingsPage.Appearance -> {
+                                    if (adult && navigation != null) item {
+                                        MenuEditor(navigation) { layout, device, follow ->
+                                            save("Navigation saved.", "Couldn't save navigation. Try again.") {
+                                                navigation.save(layout, device, follow)
+                                            }
+                                        }
+                                    }
                                     item {
                                         when {
                                             access == null -> TvSettingsDescription("Loading profile settings…")

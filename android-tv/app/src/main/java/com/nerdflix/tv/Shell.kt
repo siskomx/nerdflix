@@ -88,6 +88,7 @@ internal fun NerdflixBrand() {
 @Composable
 internal fun TopBar(
     tab: String,
+    shortcuts: Map<String, String>?,
     onTab: (String) -> Unit,
     onProfile: () -> Unit,
     onLibraries: () -> Unit,
@@ -120,11 +121,17 @@ internal fun TopBar(
     ) {
         NerdflixBrand()
         Spacer(Modifier.weight(1f))
-        for ((route, label) in destinations) {
-            val selected = route == tab || (route == "Library" && submenu != null)
+        val visible = shortcuts ?: destinations
+        val current = when {
+            tab in visible || tab in listOf("Search", "Settings", "History", "Watchlist") -> tab
+            submenu != null && "Library" in visible -> "Library"
+            else -> "More"
+        }
+        for ((route, label) in visible) {
+            val selected = route == current
             var focus = if (selected) Modifier.focusRequester(topSelection) else Modifier
             if (selected && submenu != null) focus = focus.focusProperties { down = subSelection }
-            NavTab(label, selected, previewTop && route != "Library" && route != "Browser", focus) { onTab(route) }
+            NavTab(label, selected, previewTop && route in listOf("Home", "Movies", "Shows", "TV"), focus) { onTab(route) }
         }
         Spacer(Modifier.weight(1f))
         if (nowPlaying != null) {
