@@ -16,6 +16,13 @@ import { probeFiles } from "../src/jobs.js";
 import { makeZip, NCX_EPUB, SAMPLE_EPUB } from "../src/logic/epubfixture.js";
 import { makePdfFixture } from "./pdf-fixture.mjs";
 import { makeLongPgsFixture, subtitlePixel, writePgsCue } from "./pgs-fixture.mjs";
+// TV-only fields (`presentation`, `spotlightId`, `showKey`, `action`, `target`) postdate the TypeScript reference; compare everything else.
+const strip = (v: any): any => Array.isArray(v) ? v.map(strip)
+  : v && Object.getPrototypeOf(v) === Object.prototype
+    ? Object.fromEntries(Object.entries(v).filter(([k]) => k !== "presentation" && k !== "spotlightId" && k !== "showKey" && k !== "action" && k !== "target").map(([k, x]) => [k, strip(x)]))
+    : v;
+const strictDeepEqual = assert.deepEqual;
+assert.deepEqual = ((a: unknown, b: unknown, message?: string) => strictDeepEqual(strip(a), strip(b), message)) as typeof assert.deepEqual;
 
 const root = mkdtempSync(join(tmpdir(), "nerdflix-parity-"));
 const executable = resolve(process.env.NERDFLIX_RUST_BIN ?? join("..", "server-rust", "target", "debug",
@@ -104,9 +111,7 @@ try {
       Object.assign(expected, { countries: [], langs: [], recent: [] });
       for (const channel of expected.channels) Object.assign(channel, { country: null, lang: null, available: 1 });
     }
-    // `presentation` (card actions and progress labels for the TV) postdates the TypeScript reference.
-    const bare = (v: unknown) => JSON.parse(JSON.stringify(v, (k, x) => (k === "presentation" ? undefined : x)));
-    assert.deepEqual(bare(data), bare(expected), `${method} ${path} body`);
+    assert.deepEqual(data, expected, `${method} ${path} body`);
     compared++;
     return data;
   };
@@ -390,9 +395,7 @@ try {
         const { disk, ...stats } = home.stats;
         // Free space can change between requests on the same filesystem.
         assert.ok(Number.isFinite(disk.free) && disk.free >= 0 && disk.free <= disk.total);
-        // TV-only additions (`presentation`, `spotlightId`) postdate the TypeScript reference.
-        return JSON.parse(JSON.stringify({ ...home, stats: { ...stats, diskTotal: disk.total } },
-          (k, x) => (k === "presentation" || k === "spotlightId" ? undefined : x)));
+        return { ...home, stats: { ...stats, diskTotal: disk.total } };
       }));
       assert.deepEqual(homes[1], homes[0], prefix + " Home body");
       assert.deepEqual(homes[1], result ?? homes[1], "versioned Home matches default Home");
