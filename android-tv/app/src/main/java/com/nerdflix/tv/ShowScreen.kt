@@ -238,7 +238,7 @@ private fun Item.canResume() = presentation?.let { it.action == "resume" } ?: (p
 private fun Item.watchStatus(): String? {
     if (progress?.watched == true) return "Watched"
     if (!canResume()) return null
-    return presentation?.remainingMinutes?.let { "$it min left" }
+    return presentation?.remainingMinutes?.takeIf { it > 0 }?.let { "$it min left" }
         ?: progress?.let { remainingLabel(it.duration - it.pos) }
 }
 

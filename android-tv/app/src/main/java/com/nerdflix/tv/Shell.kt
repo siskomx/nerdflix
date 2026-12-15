@@ -222,7 +222,7 @@ internal fun TopBar(
                     ) {
                         Text(me, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp), fontSize = 18.sp)
                         serverName?.let {
-                            Text(it, modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp), color = muted, fontSize = 16.sp)
+                            Text(it.friendlyServer(), modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp), color = muted, fontSize = 16.sp)
                         }
                         if (hosting) Text("Hosting on this TV", modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp), color = muted, fontSize = 16.sp)
                         options.forEachIndexed { index, (label, action) ->

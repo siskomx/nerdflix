@@ -55,7 +55,7 @@ import kotlinx.serialization.json.JsonPrimitive
 
 private enum class SettingsPage(val label: String, val icon: String) {
     Account("Account & profiles", "◎"),
-    Appearance("Appearance & playback", "▶"),
+    Appearance("Look & playback", "▶"),
     Libraries("My libraries", "▥"),
     Servers("Servers & devices", "▤"),
     Languages("Live TV", "▣"),

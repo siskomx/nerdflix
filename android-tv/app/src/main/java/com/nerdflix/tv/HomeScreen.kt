@@ -198,10 +198,10 @@ private fun Item.episodeLabel() = season?.let { "S$it E${episode ?: 0}" }
 
 internal fun Item.continueLabel(): String? {
     if (presentation?.action == "next" || nextUp) return "Next episode"
-    presentation?.remainingMinutes?.let { return "$it min left" }
+    presentation?.remainingMinutes?.takeIf { it > 0 }?.let { return "$it min left" }
     val state = progress ?: return null
     val length = state.duration.takeIf { it > 0 } ?: duration?.takeIf { it > 0 } ?: return null
-    return "${kotlin.math.ceil((length - state.pos).coerceAtLeast(0.0) / 60).toInt()} min left"
+    return kotlin.math.ceil((length - state.pos) / 60).toInt().takeIf { it > 0 }?.let { "$it min left" }
 }
 
 private fun Item.homeFacts() = listOfNotNull(episodeLabel(), year?.toString(),

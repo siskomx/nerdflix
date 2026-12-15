@@ -75,7 +75,6 @@ internal fun LibraryHub(onTab: (String) -> Unit, onLibraries: () -> Unit, onComb
                 item { Pill("Books") { onTab("Books") } }
                 item { Pill("Photos") { onTab("Photos") } }
                 item { Pill("Games") { onTab("Games") } }
-                item { Pill("Browser") { onTab("Browser") } }
                 item { Pill("More") { shortcuts = true } }
             }
         }
@@ -91,7 +90,7 @@ internal fun LibraryHub(onTab: (String) -> Unit, onLibraries: () -> Unit, onComb
                 LazyRow(contentPadding = PaddingValues(horizontal = TvDesign.gutter, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(TvDesign.gap)) {
                     items(servers, key = { "server/${it.id}" }) { server ->
-                        LibrarySourceTile(server.label, when {
+                        LibrarySourceTile(server.label.friendlyServer(), when {
                             server.id == selected -> "Current library"
                             server.local -> "On this TV"
                             else -> "Paired library"
@@ -104,7 +103,7 @@ internal fun LibraryHub(onTab: (String) -> Unit, onLibraries: () -> Unit, onComb
         }
         if (continuing.isNotEmpty()) item("continue") {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Continue Watching" + (servers.firstOrNull { it.id == selected }?.let { "  ·  " + it.label } ?: ""), Modifier.padding(horizontal = TvDesign.gutter),
+                Text("Continue Watching" + (servers.firstOrNull { it.id == selected }?.let { "  ·  " + it.label.friendlyServer() } ?: ""), Modifier.padding(horizontal = TvDesign.gutter),
                     fontSize = TvDesign.section, fontWeight = FontWeight.Bold)
                 LazyRow(state = libraryHubStates.getOrPut("$stateKey/continue") { LazyListState() },
                     contentPadding = PaddingValues(horizontal = TvDesign.gutter, vertical = 5.dp),
@@ -119,7 +118,7 @@ internal fun LibraryHub(onTab: (String) -> Unit, onLibraries: () -> Unit, onComb
         }
         if (saved.isNotEmpty()) item("watchlist") {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Saved for later" + (servers.firstOrNull { it.id == selected }?.let { "  ·  " + it.label } ?: ""), Modifier.padding(horizontal = TvDesign.gutter),
+                Text("Saved for later" + (servers.firstOrNull { it.id == selected }?.let { "  ·  " + it.label.friendlyServer() } ?: ""), Modifier.padding(horizontal = TvDesign.gutter),
                     fontSize = TvDesign.section, fontWeight = FontWeight.Bold)
                 LazyRow(state = libraryHubStates.getOrPut("$stateKey/watchlist") { LazyListState() },
                     contentPadding = PaddingValues(horizontal = TvDesign.gutter, vertical = 5.dp),

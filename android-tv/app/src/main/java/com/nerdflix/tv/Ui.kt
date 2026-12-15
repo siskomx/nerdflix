@@ -172,3 +172,7 @@ fun PickerDialog(title: String, options: List<Pair<String, String>>, selected: S
         }
     }
 }
+
+/** A saved library named by its address reads as the bare host, not a truncated URL. */
+internal fun String.friendlyServer() =
+    if (startsWith("http://") || startsWith("https://")) substringAfter("://").substringBefore("/").substringBefore(":") else this
