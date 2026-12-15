@@ -54,6 +54,8 @@ fn main() {
         "share_start",
         "share_status",
         "share_stop",
+        "share_ask",
+        "share_wait",
         "share_find_tuners",
         "share_pick",
         "share_remove",

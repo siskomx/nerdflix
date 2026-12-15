@@ -1,6 +1,8 @@
 const { invoke } = window.__TAURI__.core;
 const form = document.querySelector("form");
 const key = document.querySelector("#key");
+const ask = document.querySelector("#ask");
+const askCode = document.querySelector("#ask-code");
 const tuner = document.querySelector("#tuner");
 const discover = document.querySelector("#discover");
 const tuners = document.querySelector("#tuners");
@@ -23,7 +25,7 @@ let names = [];
 
 function syncButtons() {
   const busy = running || changing;
-  start.disabled = folder.disabled = key.disabled = tuner.disabled = resume.disabled = busy;
+  start.disabled = folder.disabled = ask.disabled = key.disabled = tuner.disabled = resume.disabled = busy;
   discover.disabled = busy || discovering;
   stop.disabled = changing || (!running && !saved);
   for (const button of form.querySelectorAll("#folders button, #tuners button")) button.disabled = busy;
@@ -123,8 +125,27 @@ async function update(command, args) {
 form.addEventListener("submit", (event) => {
   event.preventDefault();
   const sharingKey = key.value;
+  if (!sharingKey.trim()) { status.textContent = "Enter a sharing key, or ask the server to approve this PC."; return; }
   key.value = "";
   void update("share_start", { key: sharingKey, tuner: tuner.value.trim() || null, resume: resume.checked });
+});
+
+// Ask the server: show a code, an admin approves it on the server, then sharing starts with the key it issues.
+ask.addEventListener("click", async () => {
+  ask.disabled = true;
+  try {
+    const code = await invoke("share_ask");
+    askCode.hidden = false;
+    askCode.textContent = "Tell the server admin this code: " + code.slice(0, 3) + " " + code.slice(3) + ". Approve it in Settings, Sharing apps.";
+    const sharingKey = await invoke("share_wait");
+    askCode.hidden = true;
+    void update("share_start", { key: sharingKey, tuner: tuner.value.trim() || null, resume: resume.checked });
+  } catch (error) {
+    askCode.hidden = true;
+    status.textContent = String(error);
+  } finally {
+    ask.disabled = running || changing;
+  }
 });
 
 stop.addEventListener("click", () => void update("share_stop"));

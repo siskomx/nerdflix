@@ -38,6 +38,7 @@ struct Pending {
     name: String,
     expires: Instant,
     token: Option<String>,
+    sharing: bool,
 }
 
 #[derive(Serialize)]
@@ -181,7 +182,7 @@ impl Auth {
         }))
     }
 
-    pub fn start_pairing(&self, name: &str) -> Option<Pairing> {
+    pub fn start_pairing(&self, name: &str, sharing: bool) -> Option<Pairing> {
         let mut pending = self.pending.lock().unwrap();
         pending.retain(|_, entry| entry.expires > Instant::now());
         if pending.len() >= 20 {
@@ -212,6 +213,7 @@ impl Auth {
                 name,
                 expires: Instant::now() + Duration::from_secs(300),
                 token: None,
+                sharing,
             },
         );
         Some(Pairing {
@@ -229,16 +231,32 @@ impl Auth {
         admin: bool,
     ) -> rusqlite::Result<Option<String>> {
         let mut pending = self.pending.lock().unwrap();
-        let Some(entry) = pending
-            .get_mut(code)
-            .filter(|entry| entry.expires > Instant::now() && entry.token.is_none())
-        else {
+        let Some(entry) = pending.get_mut(code).filter(|entry| {
+            entry.expires > Instant::now() && entry.token.is_none() && !entry.sharing
+        }) else {
             return Ok(None);
         };
         let secret = token::<32>();
         db.execute(
             "INSERT INTO devices (name, token_hash, created_at, profile_id, admin) VALUES (?, ?, ?, ?, ?)",
             params![entry.name, hex::encode(sha(&secret)), now_ms(), profile, admin],
+        )?;
+        entry.token = Some(secret);
+        Ok(Some(entry.name.clone()))
+    }
+
+    /// A desktop app asked to share its folders. Approving mints the agent key the app would otherwise be given by hand.
+    pub fn approve_sharing(&self, db: &Connection, code: &str) -> rusqlite::Result<Option<String>> {
+        let mut pending = self.pending.lock().unwrap();
+        let Some(entry) = pending.get_mut(code).filter(|entry| {
+            entry.expires > Instant::now() && entry.token.is_none() && entry.sharing
+        }) else {
+            return Ok(None);
+        };
+        let secret = format!("hmpa_{}", token::<32>());
+        db.execute(
+            "INSERT INTO agents (name,token_hash,created) VALUES (?,?,?)",
+            params![entry.name, hex::encode(sha(&secret)), now_ms()],
         )?;
         entry.token = Some(secret);
         Ok(Some(entry.name.clone()))

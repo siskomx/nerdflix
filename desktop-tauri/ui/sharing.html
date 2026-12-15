@@ -12,8 +12,10 @@
 <main>
   <h1>Share a tuner or folder</h1>
   <form class="sharing-fields">
-    <label for="key">Sharing key</label>
-    <input id="key" type="password" required>
+    <button type="button" id="ask">Ask the server to approve this PC</button>
+    <p id="ask-code" hidden></p>
+    <label for="key">Or enter a sharing key</label>
+    <input id="key" type="password">
     <label for="tuner">HDHomeRun address (optional)</label>
     <input id="tuner" placeholder="http://192.168.1.11" autocomplete="off" spellcheck="false">
     <button type="button" id="discover">Find HDHomeRun tuners</button>

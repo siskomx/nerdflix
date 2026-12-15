@@ -2020,6 +2020,7 @@ async function channelsPanel() {
 async function sharingAppsPanel() {
   const list = await api("/api/agents");
   const name = h("input", { placeholder: "Member's name, e.g. Maria", maxLength: 60, "aria-label": "Member name" });
+  const approveCode = h("input", { placeholder: "Six digits", inputMode: "numeric", maxLength: 7, "aria-label": "Code shown on the PC" });
   const create = btn("Create sharing key", "primary", async () => {
     try {
       const a = await api("/api/agents", { method: "POST", body: { name: name.value } });
@@ -2042,6 +2043,10 @@ async function sharingAppsPanel() {
       }),
       btn("Remove", "", async () => { if (confirm(`Remove “${a.name}” and the channels from their tuner?`)) { await api("/api/agents/" + a.id, { method: "DELETE" }); route(); } })))) : h("p", { class: "note" }, "No sharing apps yet."),
     h("div", { class: "actions" }, name, create),
+    h("p", { class: "note" }, "Or approve a PC that is asking to share: type the six digits it shows."),
+    h("div", { class: "actions" }, approveCode, btn("Approve", "primary", async () => {
+      try { const r = await api("/api/agents/pair/approve", { method: "POST", body: { code: approveCode.value.replace(/\D/g, "") } }); toast(`${r.name} approved`); route(); } catch (e) { toast(e.message); }
+    })),
     list.length ? h("div", { class: "actions" }, btn("Rotate relay key", "", async () => {
       if (!confirm("Issue a new relay key? Shared tuners and folders are re-pointed and remounted; nothing else changes.")) return;
       try { await api("/api/agents/rotate-key", { method: "POST", body: {} }); toast("Relay key rotated"); } catch (e) { toast(e.message); }

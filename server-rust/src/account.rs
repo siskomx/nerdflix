@@ -171,7 +171,7 @@ async fn pair_start(State(state): State<Shared>, body: Option<Json<Value>>) -> A
     let name = body.map_or_else(String::new, |Json(body)| text(&body["name"]));
     state
         .auth
-        .start_pairing(&name)
+        .start_pairing(&name, false)
         .map(|pair| Json(json!(pair)))
         .ok_or_else(|| ApiError::rate("too many pending pairings"))
 }

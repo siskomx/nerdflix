@@ -650,7 +650,7 @@ async fn authorize(
         .copied()
         .unwrap_or(Access::Adults);
     match matched {
-        Some("/pair/start") => rate_hit(&state, Limit::PairStart, ip)?,
+        Some("/pair/start" | "/agents/pair/start") => rate_hit(&state, Limit::PairStart, ip)?,
         Some("/pair/poll") => rate_hit(&state, Limit::PairPoll, ip)?,
         Some("/invites/redeem") => rate_hit(&state, Limit::Invite, ip)?,
         _ => {}

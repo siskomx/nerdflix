@@ -129,6 +129,7 @@ try {
     "/web/{id}": ["get"], "/web/{id}/playback": ["post"],
     "/webart/{file}": ["get"], "/stream/live/{id}/channel.ts": ["get"],
     "/stream/{id}/mp4/{ticket}": ["get"],
+    "/agents/pair/start": ["post"], "/agents/pair/approve": ["post"],
   };
   const apiSpec = async (base: string) => {
     const response = await call(base, "/api/openapi.json", "GET", undefined, null);
@@ -138,7 +139,7 @@ try {
       const key = "/api/v1" + path;
       const operations = spec.paths[key];
       assert.deepEqual(Object.keys(operations ?? {}).sort(), methods, key);
-      const publicRoute = path.startsWith("/stream/") || path.startsWith("/webart/");
+      const publicRoute = path.startsWith("/stream/") || path.startsWith("/webart/") || path === "/agents/pair/start";
       for (const method of methods) {
         assert.deepEqual(operations[method].security, publicRoute ? [] : [{ bearer: [] }], method + " " + key);
       }

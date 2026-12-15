@@ -676,6 +676,8 @@ fn main() {
             sharing::share_start,
             sharing::share_status,
             sharing::share_stop,
+            sharing::share_ask,
+            sharing::share_wait,
             sharing::share_find_tuners,
             sharing::share_pick,
             sharing::share_remove

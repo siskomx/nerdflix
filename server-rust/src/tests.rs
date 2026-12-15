@@ -699,3 +699,93 @@ async fn connect_delivery_and_ack_use_the_authenticated_profile() {
         "accepted"
     );
 }
+
+#[tokio::test]
+async fn a_sharing_app_is_approved_by_code_and_receives_an_agent_key() {
+    let work = TempDir::new().unwrap();
+    let router = app(&work);
+    let pair = json_body(
+        request(
+            &router,
+            "POST",
+            "/api/agents/pair/start",
+            None,
+            Some(json!({"name": "Office PC"})),
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    let (code, secret) = (&pair["code"], &pair["pollSecret"]);
+    // A device pairing cannot approve it, and a profile approval cannot mint it a device token.
+    request(
+        &router,
+        "POST",
+        "/api/pair/approve",
+        Some("test-admin"),
+        Some(json!({"code": code})),
+    )
+    .await;
+    assert_eq!(
+        json_body(
+            request(
+                &router,
+                "POST",
+                "/api/pair/poll",
+                None,
+                Some(json!({"code": code, "pollSecret": secret}))
+            )
+            .await,
+            StatusCode::OK
+        )
+        .await["status"],
+        "pending"
+    );
+    request(
+        &router,
+        "POST",
+        "/api/agents/pair/approve",
+        None,
+        Some(json!({"code": code})),
+    )
+    .await;
+    assert_eq!(
+        json_body(
+            request(
+                &router,
+                "POST",
+                "/api/agents/pair/approve",
+                Some("test-admin"),
+                Some(json!({"code": code}))
+            )
+            .await,
+            StatusCode::OK
+        )
+        .await["name"],
+        "Office PC"
+    );
+    let poll = json_body(
+        request(
+            &router,
+            "POST",
+            "/api/pair/poll",
+            None,
+            Some(json!({"code": code, "pollSecret": secret})),
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(poll["status"], "approved");
+    let key = poll["token"].as_str().unwrap();
+    assert!(key.starts_with("hmpa_"));
+    let agents = json_body(
+        request(&router, "GET", "/api/agents", Some("test-admin"), None).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(agents[0]["name"], "Office PC");
+    // The key authenticates as an agent.
+    let ok = request(&router, "GET", "/api/agent/poll", Some(key), None).await;
+    assert!(ok.status() == StatusCode::NO_CONTENT || ok.status() == StatusCode::OK);
+}

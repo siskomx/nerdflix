@@ -22,6 +22,7 @@ struct Runtime {
     worker: Option<Worker>,
     saved: bool,
     notice: String,
+    ask: Option<(String, String, String)>, // server, code, poll secret of a pending approval request
 }
 
 struct Worker {
@@ -300,6 +301,85 @@ pub async fn share_start(
     runtime.saved = resume;
     runtime.worker = Some(spawn_worker(connection.client.clone(), config, settings));
     Ok(runtime.view())
+}
+
+/// Ask the connected server to let this PC share: the server admin types the code shown here to approve.
+#[tauri::command]
+pub async fn share_ask(
+    window: WebviewWindow,
+    connection: AppState<'_, Connection>,
+    state: AppState<'_, State>,
+) -> Result<String, String> {
+    local(&window)?;
+    let server = connection
+        .saved()
+        .await
+        .into_iter()
+        .next()
+        .ok_or("Connect to a server first.")?;
+    if !credential_origin(&server) {
+        return Err("Use an HTTPS sharing server or a local network address.".into());
+    }
+    let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "This PC".into());
+    let reply: serde_json::Value = connection
+        .client
+        .post(format!("{server}/api/agents/pair/start"))
+        .json(&json!({ "name": name }))
+        .send()
+        .await
+        .map_err(|_| "Could not reach the server.")?
+        .error_for_status()
+        .map_err(|_| "The server refused the request. Try again in a minute.")?
+        .json()
+        .await
+        .map_err(|_| "The server sent an unexpected answer.")?;
+    let (Some(code), Some(secret)) = (reply["code"].as_str(), reply["pollSecret"].as_str()) else {
+        return Err("The server sent an unexpected answer.".into());
+    };
+    state.0.lock().await.ask = Some((server, code.to_owned(), secret.to_owned()));
+    Ok(code.to_owned())
+}
+
+/// Wait (up to five minutes) for the admin to approve the code from [`share_ask`]; returns the sharing key.
+#[tauri::command]
+pub async fn share_wait(
+    window: WebviewWindow,
+    connection: AppState<'_, Connection>,
+    state: AppState<'_, State>,
+) -> Result<String, String> {
+    local(&window)?;
+    let (server, code, secret) = state
+        .0
+        .lock()
+        .await
+        .ask
+        .clone()
+        .ok_or("Ask the server first.")?;
+    for _ in 0..150 {
+        let reply: serde_json::Value = connection
+            .client
+            .post(format!("{server}/api/pair/poll"))
+            .json(&json!({ "code": code, "pollSecret": secret }))
+            .send()
+            .await
+            .map_err(|_| "Lost the connection to the server.")?
+            .json()
+            .await
+            .map_err(|_| "The server sent an unexpected answer.")?;
+        match reply["status"].as_str() {
+            Some("approved") => {
+                state.0.lock().await.ask = None;
+                return reply["token"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| "The server sent an unexpected answer.".into());
+            }
+            Some("pending") => tokio::time::sleep(std::time::Duration::from_secs(2)).await,
+            _ => break,
+        }
+    }
+    state.0.lock().await.ask = None;
+    Err("The request expired. Ask again.".into())
 }
 
 #[tauri::command]

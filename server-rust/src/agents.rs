@@ -180,6 +180,13 @@ pub fn routes(api: &mut Api) {
     use Access::{Adults, Profile, Public};
     api.route("/agent/poll", Method::GET, Public, get(poll));
     api.route("/agent/jobs/{id}", Method::POST, Public, post(answer));
+    api.route("/agents/pair/start", Method::POST, Public, post(pair_start));
+    api.route(
+        "/agents/pair/approve",
+        Method::POST,
+        Adults,
+        post(pair_approve),
+    );
     api.route("/agents", Method::GET, Profile, get(agents));
     api.route("/agents", Method::POST, Adults, post(create));
     api.route("/agents/{id}", Method::DELETE, Adults, delete(remove));
@@ -439,6 +446,43 @@ async fn agents(State(state): State<Shared>, Extension(p): Extension<Principal>)
             agent["online"] = json!(state.agents.online(agent["id"].as_i64().unwrap()));
         }
         Ok(Json(json!(agents)))
+    })
+    .await
+}
+
+/// A desktop app asks to share folders: it shows the six digits, an admin types them in to approve.
+async fn pair_start(State(state): State<Shared>, body: Option<Json<Value>>) -> ApiResult {
+    let name = body.map_or(Value::Null, |Json(body)| body)["name"]
+        .as_str()
+        .unwrap_or("")
+        .to_owned();
+    state
+        .auth
+        .start_pairing(&name, true)
+        .map(|pair| Json(json!(pair)))
+        .ok_or_else(|| ApiError::rate("too many pending pairings"))
+}
+
+async fn pair_approve(
+    State(state): State<Shared>,
+    Extension(p): Extension<Principal>,
+    body: Option<Json<Value>>,
+) -> ApiResult {
+    admin_only(p)?;
+    let code = body.map_or(Value::Null, |Json(body)| body)["code"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    if !nerdflix_library_core::client_actions::valid_pair_code(&code) {
+        return Err(ApiError::bad("Enter the six digits shown on the other PC."));
+    }
+    with_db(state, move |db, state| {
+        let name = state
+            .auth
+            .approve_sharing(db, &code)?
+            .ok_or_else(|| ApiError::not_found("unknown or expired code"))?;
+        Ok(Json(json!({ "name": name })))
     })
     .await
 }
