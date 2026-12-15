@@ -158,7 +158,7 @@ fun SearchTab(onPlay: (Item) -> Unit, onShow: (String) -> Unit, onMovie: (Item) 
                     Column(Modifier.weight(1f)) {
                         Text(if (exploring) "Explore your library" else genre.ifBlank { "Search results" },
                             fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                        Api.selectedServer()?.let { Text(it.label, color = TvMuted, fontSize = TvDesign.caption,
+                        Api.selectedServer()?.let { Text(it.label.friendlyServer(), color = TvMuted, fontSize = TvDesign.caption,
                             maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     }
                     if (onSearchLibraries != null && genre.isEmpty()) {

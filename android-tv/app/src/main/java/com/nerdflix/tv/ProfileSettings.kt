@@ -509,17 +509,17 @@ private fun ServerSettings(
                 Brush.horizontalGradient(listOf(Color(0xFF17383D), Color(0xFF192333))), RoundedCornerShape(14.dp),
             ).padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(if (host == null) "Server stopped" else "● Server running",
+                Text(if (host == null) "Not sharing" else "● Server running",
                     color = if (host == null) Color(0xFFDCE3F0) else Color(0xFF9CE7C9), fontSize = 13.sp)
                 Text(Api.servers().firstOrNull { it.local }?.label ?: "Nerdflix TV",
                     color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
                 Text(when {
                     sharing != null -> "Sharing on your home network"
                     host != null -> "Only this TV can connect"
-                    else -> "Start the server to share media from this TV"
+                    else -> "Share this TV's media with other devices on your home network"
                 }, color = Color(0xFFDCE3F0), fontSize = 14.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    TvSettingsChoice(if (host == null) "Set up hosting" else "Manage server") {
+                    TvSettingsChoice(if (host == null) "Start sharing" else "Manage server") {
                         if (activity != null) HostEntry.openTvSettings(activity) else onHostSettings()
                     }
                     onCombine?.let { TvSettingsChoice("Combine libraries", onClick = it) }
