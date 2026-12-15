@@ -104,7 +104,9 @@ try {
       Object.assign(expected, { countries: [], langs: [], recent: [] });
       for (const channel of expected.channels) Object.assign(channel, { country: null, lang: null, available: 1 });
     }
-    assert.deepEqual(data, expected, `${method} ${path} body`);
+    // `presentation` (card actions and progress labels for the TV) postdates the TypeScript reference.
+    const bare = (v: unknown) => JSON.parse(JSON.stringify(v, (k, x) => (k === "presentation" ? undefined : x)));
+    assert.deepEqual(bare(data), bare(expected), `${method} ${path} body`);
     compared++;
     return data;
   };
