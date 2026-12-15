@@ -1094,12 +1094,15 @@ async fn home(State(state): State<Shared>, Extension(p): Extension<Principal>) -
         let continuing = continue_watching(db, p.profile)?;
         let movies = items(db, p.profile, "AND m.kind = 'video' AND m.season IS NULL ORDER BY m.added_at DESC LIMIT 20", [])?;
         let spotlight = spotlight_id(&recently_added, &movies, &continuing);
-        Ok(Json(json!({
-            "layout": &*HOME_LAYOUT, "stats": stats, "continueWatching": continuing, "spotlightId": spotlight, "because": because_you_watched(db, p.profile)?,
+        let mut home = json!({
+            "layout": &*HOME_LAYOUT, "stats": stats, "continueWatching": continuing, "because": because_you_watched(db, p.profile)?,
             "recentlyAdded": recently_added, "shows": shows,
             "movies": movies,
             "history": items(db, p.profile, "AND p.media_id IS NOT NULL ORDER BY p.updated DESC LIMIT 20", [])?,
             "continueExtras": crate::books::continue_extras(db, p.profile)?,
-        })))
+        });
+        // Omit the key when nothing qualifies, so a library with no titles matches the reference shape.
+        if let Some(id) = spotlight { home["spotlightId"] = json!(id); }
+        Ok(Json(home))
     }).await
 }
