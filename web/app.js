@@ -280,7 +280,7 @@ function playButtons(item, queue, session = captureSession()) {
   const p = item.progress;
   const resumable = item.presentation ? item.presentation.action === "resume" : p?.resumable && !p.watched;
   return h("div", { class: "actions" },
-    btn(resumable ? "Resume" : p?.watched ? "Watch again" : "Play", "primary", () => session.isCurrent() && play(item, { session, queue, index: queue?.indexOf(item) ?? 0 }), "play"),
+    btn(resumable ? (p ? `Resume ${fmtClock(p.pos)}` : "Resume") : p?.watched ? "Watch again" : "Play", "primary", () => session.isCurrent() && play(item, { session, queue, index: queue?.indexOf(item) ?? 0 }), "play"),
     resumable ? btn("Start over", "", () => session.isCurrent() && play(item, { session, fresh: true, queue, index: queue?.indexOf(item) ?? 0 })) : null);
 }
 
