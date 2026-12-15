@@ -321,6 +321,7 @@ async function checkOfflineUpgrade(browser, base, admin) {
       return route.fulfill({ response, json: info });
     });
 
+    await page.getByLabel("More actions", { exact: true }).click();
     await page.getByRole("button", { name: "Download", exact: true }).click();
     // Preparing a 35-second video can take several minutes in an emulated ARM64 container.
     await page.getByRole("button", { name: "Downloaded", exact: true }).waitFor({ timeout: 240000 });
