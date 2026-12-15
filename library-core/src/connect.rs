@@ -106,15 +106,17 @@ impl Room {
             return None;
         }
         let kind = v["kind"].as_str()?;
-        if !matches!(kind, "tv" | "windows" | "web" | "mobile") {
+        if !matches!(kind, "tv" | "windows" | "web" | "mobile" | "roku") {
             return None;
         }
         let name = label(&v["name"], 48)?;
         let caps = v["capabilities"].as_array()?;
-        let capabilities: Vec<_> = ["open", "play", "controls", "text", "tracks", "channel"]
-            .into_iter()
-            .filter(|c| caps.iter().any(|item| item.as_str() == Some(*c)))
-            .collect();
+        let capabilities: Vec<_> = [
+            "open", "play", "controls", "text", "tracks", "channel", "library",
+        ]
+        .into_iter()
+        .filter(|c| caps.iter().any(|item| item.as_str() == Some(*c)))
+        .collect();
         if self.devices.len() >= 32 && !self.devices.contains_key(key) {
             return None;
         }
@@ -160,6 +162,9 @@ impl Room {
                 "text"
             }
             "play" => {
+                if d.info["kind"] == "roku" && v["media"]["kind"] != "media" {
+                    return Err("Roku supports library titles only");
+                }
                 cmd["media"] = media(&v["media"]).ok_or(invalid)?;
                 "play"
             }

@@ -106,6 +106,69 @@ pub fn browse() -> Vec<String> {
     found.into_iter().collect()
 }
 
+/// Only the video service is relevant. RAOP-only speakers cannot load a movie.
+pub struct VideoReceiver {
+    pub name: String,
+    pub address: std::net::SocketAddrV4,
+    pub roku: bool,
+}
+
+pub fn airplay_video() -> Vec<VideoReceiver> {
+    const VIDEO: &str = "_airplay._tcp.local.";
+    let mut found = Vec::new();
+    let Ok(daemon) = ServiceDaemon::new() else {
+        return found;
+    };
+    if let Ok(events) = daemon.browse(VIDEO) {
+        let until = Instant::now() + Duration::from_millis(2400);
+        while Instant::now() < until && found.len() < 24 {
+            let Ok(event) = events.recv_timeout(until.saturating_duration_since(Instant::now()))
+            else {
+                break;
+            };
+            let ServiceEvent::ServiceResolved(service) = event else {
+                continue;
+            };
+            let port = service.get_port();
+            let flags = service
+                .get_property_val_str("features")
+                .and_then(|s| s.split(',').next())
+                .and_then(|s| u32::from_str_radix(s.trim_start_matches("0x"), 16).ok());
+            if port < 1024 || !flags.is_some_and(|bits| bits & 1 != 0) {
+                continue;
+            }
+            let name = service
+                .get_fullname()
+                .strip_suffix(VIDEO)
+                .unwrap_or("AirPlay")
+                .trim_end_matches('.')
+                .replace("\\032", " ");
+            let roku = ["model", "manufacturer"]
+                .iter()
+                .filter_map(|k| service.get_property_val_str(k))
+                .chain(std::iter::once(name.as_str()))
+                .any(|v| v.to_ascii_lowercase().contains("roku"));
+            for ip in service
+                .get_addresses_v4()
+                .into_iter()
+                .filter(|ip| ip.is_private())
+            {
+                let address = std::net::SocketAddrV4::new(ip, port);
+                if !found.iter().any(|d| d.address == address) && found.len() < 24 {
+                    found.push(VideoReceiver {
+                        name: name.clone(),
+                        address,
+                        roku,
+                    });
+                }
+            }
+        }
+        let _ = daemon.stop_browse(VIDEO);
+    }
+    let _ = daemon.shutdown();
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

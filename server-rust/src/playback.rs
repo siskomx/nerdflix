@@ -2285,6 +2285,18 @@ async fn play(
     headers: HeaderMap,
     body: Option<Json<Value>>,
 ) -> ApiResult<Response> {
+    let opts = body.map_or_else(|| json!({}), |Json(value)| value);
+    Ok(Json(offer(state, p, peer, id, headers, opts).await?).into_response())
+}
+
+pub(crate) async fn offer(
+    state: Shared,
+    p: Principal,
+    peer: std::net::IpAddr,
+    id: i64,
+    headers: HeaderMap,
+    mut opts: Value,
+) -> ApiResult<Value> {
     let (row, prefs, limits, pangolin) = with_db(state.clone(), move |db, _| {
         let limits = db
             .query_row(
@@ -2318,11 +2330,7 @@ async fn play(
         .await
         .is_ok_and(|outcome| outcome.is_ok())
     {
-        return Ok((
-            StatusCode::GONE,
-            Json(json!({ "error": "file is not available (library offline?)" })),
-        )
-            .into_response());
+        return Err(ApiError::gone("file is not available (library offline?)"));
     }
     if let (Some(from), Some(to)) = (limits.2, limits.3) {
         let hour = i64::from(chrono::Local::now().hour());
@@ -2352,7 +2360,6 @@ async fn play(
         row["acodec"] = json!(format.audio);
         row["height"] = json!(format.height);
     }
-    let mut opts = body.map_or_else(|| json!({}), |Json(value)| value);
     let peer = match peer {
         std::net::IpAddr::V6(address) => {
             address.to_ipv4_mapped().map_or(peer, std::net::IpAddr::V4)
@@ -2519,5 +2526,5 @@ async fn play(
         response["plan"] =
             json!({ "video": plan.video, "audio": plan.audio, "reasons": plan.reasons });
     }
-    Ok(Json(response).into_response())
+    Ok(response)
 }

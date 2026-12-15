@@ -111,6 +111,7 @@ try {
   // These additions postdate the TypeScript reference. Pin their exact operations and
   // access requirements, then compare the entire shared document including metadata.
   const additions: Record<string, string[]> = {
+    "/connect/discover": ["post"], "/connect/control": ["post"],
     "/connect/devices": ["get"], "/connect/status": ["get"], "/connect/poll": ["post"], "/connect/send": ["post"],
     "/profile/bookmarks": ["get", "put"], "/profile/langs": ["get", "put"],
     "/profile/navigation": ["get", "put"], "/profile/look": ["get", "put"], "/profile/tv-open": ["get", "post"],

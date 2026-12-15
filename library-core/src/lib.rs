@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 pub mod browser_filter;
+pub mod casting;
 pub mod client_actions;
 mod client_ops;
 pub mod connect;

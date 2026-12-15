@@ -55,6 +55,8 @@ import androidx.tv.material3.MaterialTheme
 import com.google.android.gms.cast.framework.CastSession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -114,6 +116,11 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
     var zoom by remember { mutableFloatStateOf(1f) }
     var routes by remember { mutableStateOf<List<androidx.mediarouter.media.MediaRouter.RouteInfo>>(emptyList()) }
     var cast by remember { mutableStateOf<ReceiverPlayback?>(null) }
+    var tvConnect by remember { mutableStateOf<TvConnectPlayback?>(null) }
+    var connectDevices by remember { mutableStateOf<List<TvConnectDevice>>(emptyList()) }
+    var connectOwner by remember { mutableStateOf(owner) }
+    var connectMessage by remember { mutableStateOf("") }
+    var connectBusy by remember { mutableStateOf(false) }
     var connectingCast by remember { mutableStateOf(false) }
     var speed by remember { mutableFloatStateOf(1f) }
     var chapters by remember { mutableStateOf<List<Chapter>>(emptyList()) }
@@ -139,7 +146,7 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
     var trackPanel by remember { mutableStateOf<String?>(null) }
     val audioOption = remember { androidx.compose.ui.focus.FocusRequester() }
     val firstOption = remember { androidx.compose.ui.focus.FocusRequester() }
-    LaunchedEffect(menu, pb, cast, trackPanel) {
+    LaunchedEffect(menu, pb, cast, tvConnect?.device, trackPanel) {
         if (!menu) trackPanel = null
         else if (pb != null) {
             delay(100)
@@ -178,7 +185,7 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
     if (recs && !menu) BackHandler { recs = false }
 
     suspend fun load(pos: Double) {
-        if (cast != null) return
+        if (cast != null || tvConnect != null) return
         try {
             var offlineDirect = false
             var p = when {
@@ -252,7 +259,7 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { error = friendlyError(e.message) }
     }
-    fun absolutePos() = cast?.position() ?: (base + player.currentPosition / 1000.0)
+    fun absolutePos() = cast?.position() ?: tvConnect?.position() ?: (base + player.currentPosition / 1000.0)
 
     fun connectAudio(playback: Playback): List<Track> =
         if (live) playback.audioTracks.mapIndexed { index, track -> track.asTrack(index, "Audio") }
@@ -263,7 +270,7 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
 
     val receiverState = rememberUpdatedState<() -> ConnectState> {
         val current = pb
-        if (cast != null || current == null) ConnectState()
+        if (cast != null || tvConnect != null || current == null) ConnectState()
         else {
             val position = absolutePos().coerceAtLeast(0.0)
             val duration = item.duration ?: (player.duration / 1000.0).takeIf { it > 0.0 }?.plus(base)
@@ -287,7 +294,7 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
         val current = pb
         val value = command.value?.takeIf { it.isFinite() }
         val index = value?.toInt()?.takeIf { it.toDouble() == value }
-        if (cast != null) false
+        if (cast != null || tvConnect != null) false
         else when {
             command.action == "stop" -> { onExit(); true }
             current == null -> false
@@ -352,6 +359,87 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
         }
     }
 
+    fun scanTvs() {
+        val connection = owner.connection
+        val selectedOrigin = connection?.origin ?: owner.origins.firstOrNull()
+        val discoveryOwner = Api.PlaybackOwner(owner.credential, listOfNotNull(selectedOrigin), connection)
+        connectOwner = discoveryOwner
+        connectBusy = true
+        connectDevices = emptyList()
+        connectMessage = "Scanning for TVs…"
+        scope.launch {
+            suspend fun scan(companion: Boolean): List<TvConnectDevice>? = try {
+                Api.discoverConnect(discoveryOwner, companion)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            try {
+                val (lan, roku) = coroutineScope {
+                    val lan = async { scan(false) }
+                    val roku = async { scan(true) }
+                    lan.await() to roku.await()
+                }
+                connectDevices = lan.orEmpty() + roku.orEmpty()
+                connectMessage = when {
+                    lan == null && roku == null -> "TV discovery is unavailable on this server."
+                    lan == null -> "AirPlay and DLNA discovery is unavailable on this server."
+                    roku == null -> "Roku app discovery is unavailable on this server."
+                    connectDevices.isEmpty() -> "No TVs found. For Roku app playback, open and pair the Nerdflix Roku app."
+                    else -> ""
+                }
+            } finally {
+                connectBusy = false
+            }
+        }
+    }
+
+    fun sendToTv(device: TvConnectDevice, action: String, seekBy: Double = 0.0) {
+        connectBusy = true
+        connectMessage = ""
+        val at = absolutePos().coerceAtLeast(0.0)
+        val target = if (action == "seek") (at + seekBy).coerceIn(0.0, item.duration?.takeIf { it > 0 } ?: Double.MAX_VALUE) else null
+        scope.launch {
+            try {
+                val media = if (action == "play") ConnectMedia("media", item.id, at) else null
+                Api.sendConnect(connectOwner, device, action, media, target)
+                when (action) {
+                    "play" -> {
+                        tvConnect = TvConnectPlayback(device, at)
+                        player.pause()
+                    }
+                    "stop" -> {
+                        tvConnect = null
+                        menu = false
+                        load(at)
+                    }
+                    else -> tvConnect = TvConnectPlayback(device, target ?: at,
+                        paused = action == "pause" || (action == "seek" && tvConnect?.paused == true))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                connectMessage = "Couldn't $action on ${device.name}. ${e.message.orEmpty()} If the TV requires pairing, complete it on the TV."
+            } finally {
+                connectBusy = false
+            }
+        }
+    }
+
+    DisposableEffect(player, tvConnect != null) {
+        if (tvConnect == null) onDispose {}
+        else {
+            val listener = object : Player.Listener {
+                override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                    if (playWhenReady && tvConnect != null) player.pause()
+                }
+            }
+            player.addListener(listener)
+            onDispose { player.removeListener(listener) }
+        }
+    }
+
     DisposableEffect(cast) {
         val remote = cast
         val stopWatching = remote?.let { Cast.watchEnd(ctx, it.session) { resumeLocal(it) } }
@@ -399,7 +487,7 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
         while (!live && !webVideo) {
             delay(10_000)
             val total = item.duration ?: (player.duration / 1000.0)
-            if (total > 0 && (cast != null || player.playbackState == Player.STATE_READY)) {
+            if (tvConnect == null && total > 0 && (cast != null || player.playbackState == Player.STATE_READY)) {
                 runCatching { Api.saveProgress(owner, item.id, absolutePos(), total) }
             }
         }
@@ -408,7 +496,7 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
         onDispose {
             val remote = cast
             val total = item.duration ?: (player.duration / 1000.0)
-            val at = if (!live && !webVideo && total > 0 && (remote != null || player.playbackState != Player.STATE_IDLE)) absolutePos() else 0.0
+            val at = if (tvConnect == null && !live && !webVideo && total > 0 && (remote != null || player.playbackState != Player.STATE_IDLE)) absolutePos() else 0.0
             val sessions = listOfNotNull(sid, remote?.sid).distinct()
             cast = null
             remote?.let { Cast.stop(ctx, it.session) }
@@ -454,7 +542,7 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
     LaunchedEffect(noChan) { if (noChan.isNotEmpty()) { delay(1200); noChan = "" } } // its own effect: clearing `typed` above cancels the one that set it
     val upDur = item.duration ?: if (player.duration > 0) player.duration / 1000.0 else 0.0
     val upLeft = (upDur - now).toInt() + 1
-    val upShown = cast == null && !live && !nextCanceled && upNext != null && upDur > 60 && upLeft in 1..15 // the "Up next" card is on screen
+    val upShown = cast == null && tvConnect == null && !live && !nextCanceled && upNext != null && upDur > 60 && upLeft in 1..15 // the "Up next" card is on screen
     val pillFocus = remember { androidx.compose.ui.focus.FocusRequester() }
     var showPlaybackShortcuts by remember { mutableStateOf(false) }
     LaunchedEffect(showPlaybackShortcuts) {
@@ -493,7 +581,7 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
         else if (live && !menu && e.key in listOf(Key.DirectionUp, Key.DirectionDown)) true // swallow the key-down halves
         else if (!menu && e.type == KeyEventType.KeyDown && e.key in listOf(Key.DirectionCenter, Key.Enter, Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight) && view?.isControllerFullyVisible == false) { view?.showController(); true }
         else if (upShown && !menu && (e.key == Key.DirectionCenter || e.key == Key.Enter) && view?.isControllerFullyVisible == false) { if (e.type == KeyEventType.KeyUp) upNext?.let(onNext); true } // OK on the card plays it; with the controls showing OK stays pause/play
-        else if (cast == null && !live && !menu && upNext != null && e.type == KeyEventType.KeyUp && e.key == Key.MediaNext) { upNext?.let(onNext); true } // Next key on the remote skips to the queued/next episode
+        else if (cast == null && tvConnect == null && !live && !menu && upNext != null && e.type == KeyEventType.KeyUp && e.key == Key.MediaNext) { upNext?.let(onNext); true } // Next key on the remote skips to the queued/next episode
         else if (e.type == KeyEventType.KeyUp && e.key == Key.Menu) { menu = !menu; true } else false
     }) {
         AndroidView(factory = { c ->
@@ -552,7 +640,7 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
                     isEnabled = pb != null
                 }
             }
-            it.useController = cast == null && !menu && !guideOn && !hidden; it.isFocusable = !hidden; it.isFocusableInTouchMode = !hidden; it.resizeMode = fit
+            it.useController = cast == null && tvConnect == null && !menu && !guideOn && !hidden; it.isFocusable = !hidden; it.isFocusableInTouchMode = !hidden; it.resizeMode = fit
             // Audio: the visualiser lives in the player's overlay layer, between the picture and the controls, so the controls stay visible on top of it.
             it.overlayFrameLayout?.let { ov -> if (isAudio && ov.childCount == 0) ov.addView(androidx.compose.ui.platform.ComposeView(ov.context).apply { setContent { Spectrum(player, vizStyle, Modifier.fillMaxSize()) } }) else if (!isAudio && ov.childCount > 0) ov.removeAllViews() }
              it.videoSurfaceView?.let { sv -> sv.scaleX = zoom; sv.scaleY = zoom } }) // controller off while the panel is open so it cannot steal D-pad focus
@@ -652,6 +740,9 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
         }
         // Nothing to draw until the server answers; a web title can take most of a minute to resolve.
         if (pb == null && cast == null && error.isEmpty() && !radio) Text(if (webVideo) "Finding the stream. This can take a minute…" else "Loading…", fontSize = 20.sp, color = Color.White, modifier = Modifier.align(Alignment.Center).background(Color(0xCC000000), androidx.compose.foundation.shape.RoundedCornerShape(8.dp)).padding(horizontal = 18.dp, vertical = 10.dp))
+        if (!menu) tvConnect?.let {
+            Text("Playing on ${it.device.name} (Menu for controls)", Modifier.align(Alignment.TopCenter).padding(24.dp).background(Color(0xCC000000)).padding(8.dp))
+        }
         cast?.let { Text("Casting to ${it.name}  (Menu: stop)", Modifier.align(Alignment.TopCenter).padding(24.dp).background(Color(0xCC000000)).padding(8.dp)) }
         if (error.isNotEmpty()) Column(Modifier.align(Alignment.Center).background(Color(0xE6101010), androidx.compose.foundation.shape.RoundedCornerShape(12.dp)).padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
             val retryFocus = remember { androidx.compose.ui.focus.FocusRequester() }
@@ -662,7 +753,7 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
                 if (live && nextChannel != null) Button(onClick = { error = ""; onZap(1) }) { Text("Next channel") }
             }
         }
-        val cur = if (cast != null) null else markers.firstOrNull { now >= it.start && now < it.end - 1 }
+        val cur = if (cast != null || tvConnect != null) null else markers.firstOrNull { now >= it.start && now < it.end - 1 }
         LaunchedEffect(cur) { if (auto && cur != null) { if (pb?.mode == "direct") player.seekTo((cur.end * 1000).toLong()) else load(cur.end) } }
         cur?.let { m ->
             Button(onClick = { if (pb?.mode == "direct") player.seekTo((m.end * 1000).toLong()) else scope.launch { load(m.end) } }, modifier = Modifier.align(Alignment.BottomEnd).padding(48.dp)) {
@@ -715,8 +806,8 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
         }
         val p = pb
         if (menu && p != null) Column(Modifier.align(Alignment.CenterEnd).padding(32.dp).width(432.dp).heightIn(max = 600.dp).verticalScroll(rememberScrollState()).background(Color(0xE6101010)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (cast == null && isAudio) Button(onClick = { vizStyle = nextVizStyle(vizStyle); vizPrefs.edit().putString("viz_style", vizStyle).apply() }, modifier = Modifier.fillMaxWidth()) { Text("Visualiser: ${vizStyle.replaceFirstChar { it.uppercase() }}") }
-            if (!live && !webVideo && (routes.isNotEmpty() || cast != null)) {
+            if (cast == null && tvConnect == null && isAudio) Button(onClick = { vizStyle = nextVizStyle(vizStyle); vizPrefs.edit().putString("viz_style", vizStyle).apply() }, modifier = Modifier.fillMaxWidth()) { Text("Visualiser: ${vizStyle.replaceFirstChar { it.uppercase() }}") }
+            if (!live && !webVideo && tvConnect == null && (routes.isNotEmpty() || cast != null)) {
                 Text("Cast", fontSize = 16.sp, color = Color(0xFFAAAAAA))
                 val remote = cast
                 if (remote != null) Button(onClick = { resumeLocal(remote) }, modifier = Modifier.fillMaxWidth().focusRequester(firstOption)) {
@@ -755,9 +846,38 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
                             }
                         }
                     }
-                }, enabled = !connectingCast, modifier = Modifier.fillMaxWidth()) { Text(route.name, maxLines = 1) } }
+                }, enabled = !connectingCast && !connectBusy, modifier = Modifier.fillMaxWidth()) { Text(route.name, maxLines = 1) } }
             }
             if (cast != null) return@Column
+            if (!live && !webVideo && item.id > 0) {
+                val remote = tvConnect
+                Text("Connect to TV", fontSize = 16.sp, color = Color(0xFFAAAAAA))
+                if (remote == null) {
+                    Button(onClick = { scanTvs() }, enabled = !connectBusy && !connectingCast, modifier = Modifier.fillMaxWidth()) {
+                        Text("Scan for TVs")
+                    }
+                    connectDevices.forEach { device ->
+                        Button(onClick = { sendToTv(device, "play") }, enabled = !connectBusy && !connectingCast, modifier = Modifier.fillMaxWidth()) {
+                            Text(device.label, maxLines = 1)
+                        }
+                    }
+                } else {
+                    Text(remote.device.label)
+                    val action = if (remote.paused) "resume" else "pause"
+                    if (remote.device.supports(action)) Button(onClick = { sendToTv(remote.device, action) }, enabled = !connectBusy, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (remote.paused) "Resume" else "Pause")
+                    }
+                    if (remote.device.supports("seek")) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { sendToTv(remote.device, "seek", -10.0) }, enabled = !connectBusy) { Text("Back 10 s") }
+                        Button(onClick = { sendToTv(remote.device, "seek", 10.0) }, enabled = !connectBusy) { Text("Forward 10 s") }
+                    }
+                    if (remote.device.supports("stop")) Button(onClick = { sendToTv(remote.device, "stop") }, enabled = !connectBusy, modifier = Modifier.fillMaxWidth().focusRequester(firstOption)) {
+                        Text("Stop and play here")
+                    }
+                }
+                if (connectMessage.isNotEmpty()) Text(connectMessage)
+                if (remote != null) return@Column
+            }
             Text("Picture", fontSize = 16.sp, color = Color(0xFFAAAAAA))
             PlayerOptions(listOf(
                 "Fit" to androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT,

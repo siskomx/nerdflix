@@ -14,12 +14,16 @@ use serde_json::{Value, json};
 use std::{collections::HashMap, sync::Mutex, time::Instant};
 
 #[derive(Default)]
-pub struct Receivers(Mutex<HashMap<i64, Room>>);
+pub struct Receivers(
+    Mutex<HashMap<i64, Room>>,
+    pub(crate) crate::casting::Directory,
+);
 
 impl Receivers {
     pub fn clear(&self, profile: i64) {
         if let Ok(mut map) = self.0.lock() {
             map.remove(&profile);
+            self.1.clear(profile);
         }
     }
 
@@ -37,6 +41,7 @@ impl Receivers {
 }
 
 pub fn routes(api: &mut Api) {
+    crate::casting::routes(api);
     api.route(
         "/connect/devices",
         Method::GET,

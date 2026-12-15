@@ -155,6 +155,9 @@ impl ApiError {
     pub fn forbidden(message: impl Into<String>) -> Self {
         Self(StatusCode::FORBIDDEN, Some(message.into()))
     }
+    pub fn gone(message: impl Into<String>) -> Self {
+        Self(StatusCode::GONE, Some(message.into()))
+    }
     pub fn missing() -> Self {
         Self(StatusCode::NOT_FOUND, None)
     }

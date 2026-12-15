@@ -108,6 +108,18 @@ On phone, Windows or the web, choose **Connect to TV** in the header or player. 
 - Start a library title, Live TV channel or supported web video, select a receiver and choose **Play on…**. Use **Play here** to bring it back. **Disconnect** leaves playback running. The available controls depend on the media and receiver. Search enters a library query, without injecting keystrokes into other apps or websites.
 - From Browser or bookmarks, use **Send to TV** and choose a device. The TV can open a page from Home. An acknowledgment means the app accepted the command. It does not guarantee that a website or stream loaded. Older players can only queue requests without confirmation.
 
+### Local TVs without the Nerdflix app
+
+Choose **Connect to TV → TVs on the local network → Scan for TVs** on the web, phone or Windows. On Android TV, open **Connect to TV** from the library player's menu and scan. Start a library video and choose the target. Playback controls depend on the receiver.
+
+| Receiver | How it connects |
+| --- | --- |
+| DLNA / UPnP | The TV must advertise a MediaRenderer with AVTransport. TVs that only browse a media server cannot accept a handoff. |
+| AirPlay | The server supports classic AirPlay HTTP video receivers. For receivers that require pairing or AirPlay 2, use **AirPlay via Safari** on a compatible Apple device. |
+| Roku | Use AirPlay on [supported models](https://support.roku.com/article/screen-mirror-your-apple-device-with-airplay), or [sideload and pair the Roku receiver](roku/README.md). Open the receiver to appear as a paired player. No Roku ECP commands are sent. |
+
+Scanning uses the Rust server's private IPv4 network. Enable multicast between the server and TV (SSDP and mDNS). A Docker bridge, guest Wi-Fi or client isolation can block discovery. The receiver must be able to fetch the playback URL. Use H.264/AAC MP4 for broad compatibility. Transcoding requires a host that supports it and a receiver that accepts HLS. Website links, Live TV and web video still need a full Nerdflix receiver.
+
 ## Google Cast
 
 The Android phone and TV apps can send library media to Google Cast receivers. Compatible browsers offer their own remote playback picker. For Live TV, web video and remote search, use a Nerdflix receiver. Offline downloads and titles from another server are excluded from transfer.

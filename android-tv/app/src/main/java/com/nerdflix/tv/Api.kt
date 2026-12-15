@@ -583,6 +583,43 @@ object Api {
     internal suspend fun saveBookmarks(owner: PlaybackOwner, marks: List<TvBookmark>) =
         mediaCall(owner, "PUT", "/api/profile/bookmarks", json.encodeToString(marks))
 
+    internal suspend fun discoverConnect(owner: PlaybackOwner, companion: Boolean): List<TvConnectDevice> {
+        val path = if (companion) "/api/connect/devices" else "/api/connect/discover"
+        val reply = if (companion) playbackCall(owner, "GET", path)
+            else playbackCall(owner, "POST", path, "{}", timeoutMs = 15_000)
+        return json.decodeFromString<TvConnectDevices>(reply).devices
+            .filter { "play" in it.capabilities && if (companion) it.kind == "roku" else it.kind in setOf("dlna", "airplay", "roku") }
+            .map { it.copy(companion = companion) }
+    }
+
+    internal suspend fun sendConnect(
+        owner: PlaybackOwner, device: TvConnectDevice, action: String, media: ConnectMedia? = null, value: Double? = null,
+    ) {
+        val body = buildJsonObject {
+            put("target", device.id)
+            put("action", action)
+            media?.let { put("media", json.encodeToJsonElement(ConnectMedia.serializer(), it)) }
+            value?.let { put("value", it) }
+        }.toString()
+        if (!device.companion) {
+            val reply = playbackCall(owner, "POST", "/api/connect/control", body, timeoutMs = 20_000)
+            check(json.decodeFromString<TvConnectResult>(reply).ok) { "TV did not accept the command." }
+            return
+        }
+        val reply = playbackCall(owner, "POST", "/api/connect/send", body)
+        val id = java.net.URLEncoder.encode(json.decodeFromString<TvConnectReceipt>(reply).id, "UTF-8")
+        repeat(32) {
+            kotlinx.coroutines.delay(500)
+            val status = playbackCall(owner, "GET", "/api/connect/status?id=$id")
+            when (json.decodeFromString<TvConnectStatus>(status).status) {
+                "accepted" -> return
+                "failed" -> error("The Roku app rejected the command.")
+                "expired" -> error("The Roku app did not receive the command.")
+            }
+        }
+        error("The Roku app did not confirm the command.")
+    }
+
     internal suspend fun connectPoll(owner: PlaybackOwner, poll: ConnectPoll): ConnectResponse =
         json.decodeFromString(playbackCall(owner, "POST", "/api/connect/poll", json.encodeToString(poll)))
 

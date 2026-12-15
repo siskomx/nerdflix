@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<component name="Receiver" extends="Scene">
+    <script type="text/brightscript" uri="pkg:/components/Receiver.brs" />
+    <children>
+        <Label translation="[88, 110]" width="1104" font="font:LargeBoldSystemFont" text="Nerdflix Receiver" />
+        <Label id="statusText" translation="[88, 190]" width="1104" height="250" wrap="true" />
+        <Label translation="[88, 575]" width="1104" text="OK or Options: server setup" />
+        <Video id="player" width="1280" height="720" visible="false" enableUI="false" />
+        <Timer id="pollTimer" duration="1.5" repeat="true" />
+    </children>
+</component>

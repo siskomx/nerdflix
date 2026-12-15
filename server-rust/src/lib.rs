@@ -5,6 +5,7 @@ mod assets;
 mod auth;
 mod backup;
 mod books;
+mod casting;
 mod catalog;
 mod connect;
 mod content;

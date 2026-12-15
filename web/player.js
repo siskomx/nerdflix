@@ -263,7 +263,10 @@ export function createPlayer(root) {
       const url = S.owner.session.url(pb.url);
       S.stopTransport = attachLiveTransport(el, url, () => showError("Could not decode the live MPEG-TS stream"));
     } else if (pb.mode === "hls") {
-      if (!S.cast && window.Hls?.isSupported()) {
+      // AirPlay needs the stream URL. An hls.js MediaSource exposes a local blob URL.
+      const nativeAirPlay = !S.owner.offline && !S.channel?.live && S.item.type !== "web" &&
+        typeof el.webkitShowPlaybackTargetPicker === "function" && el.canPlayType("application/vnd.apple.mpegurl");
+      if (!S.cast && !nativeAirPlay && window.Hls?.isSupported()) {
         S.hls = new window.Hls({ enableWorker: true, maxBufferLength: 30, manifestLoadingMaxRetry: 6 });
         S.hls.on(window.Hls.Events.ERROR, (_, d) => { if (!d.fatal) return;
           const h = S.hls; S.recover = (S.recover || 0) + 1;
@@ -599,6 +602,13 @@ export function createPlayer(root) {
 
   const canCast = () => remoteState().media?.kind === "media" &&
     !!(window.NerdflixCast?.postMessage || castVid.remote?.prompt);
+  const canAirPlay = () => remoteState().media?.kind === "media" && !S.owner.offline &&
+    active === video && typeof video.webkitShowPlaybackTargetPicker === "function";
+
+  function showAirPlayPicker() {
+    if (!canAirPlay()) throw Error("Start a library title in Safari to use AirPlay.");
+    video.webkitShowPlaybackTargetPicker();
+  }
 
   async function startCast() {
     if (!canCast() || S.cast?.pending) return;
@@ -965,5 +975,5 @@ export function createPlayer(root) {
     }
   }
 
-  return { start, tune, tuneLive, close, setMode, canCast, startCast, remoteState, remoteCommand, get item() { return S.item; }, get mode() { return S.mode; }, get pos() { return S.item ? pos() : 0; } };
+  return { start, tune, tuneLive, close, setMode, canCast, startCast, canAirPlay, showAirPlayPicker, remoteState, remoteCommand, get item() { return S.item; }, get mode() { return S.mode; }, get pos() { return S.item ? pos() : 0; } };
 }
