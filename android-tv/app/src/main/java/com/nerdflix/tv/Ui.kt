@@ -1,6 +1,7 @@
 package com.nerdflix.tv
 
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -59,7 +60,7 @@ internal val TvRing: Color
 @Composable
 fun Button(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, shape: Shape = RoundedCornerShape(TvDesign.radius), colors: ButtonColors = ButtonDefaults.colors(),
            contentPadding: PaddingValues = ButtonDefaults.ContentPadding, content: @Composable RowScope.() -> Unit) =
-    androidx.tv.material3.Button(onClick, modifier, enabled = enabled, shape = ButtonDefaults.shape(shape), colors = colors, border = ButtonDefaults.border(focusedBorder = Border(BorderStroke(TvDesign.ringWidth, androidx.tv.material3.MaterialTheme.colorScheme.primary), shape = shape)),
+    androidx.tv.material3.Button(onClick, modifier, enabled = enabled, shape = ButtonDefaults.shape(shape), colors = colors, border = ButtonDefaults.border(focusedBorder = Border(BorderStroke(TvDesign.ringWidth, TvRing), shape = shape)),
         contentPadding = contentPadding, content = content)
 
 @OptIn(ExperimentalTvMaterial3Api::class)
@@ -176,3 +177,7 @@ fun PickerDialog(title: String, options: List<Pair<String, String>>, selected: S
 /** A saved library named by its address reads as the bare host, not a truncated URL. */
 internal fun String.friendlyServer() =
     if (startsWith("http://") || startsWith("https://")) substringAfter("://").substringBefore("/").substringBefore(":") else this
+
+/** Moving into a chip row lands on [first] the first time, then on the chip last focused there. */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+internal fun Modifier.enterAtFirst(first: androidx.compose.ui.focus.FocusRequester) = this.focusRestorer(first)

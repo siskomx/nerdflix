@@ -608,6 +608,13 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
             findViewById<android.view.View>(R.id.player_back)?.setOnClickListener { if (isAudio && !live) minimizePlayer() else exitPlayer() }
             findViewById<android.view.View>(R.id.player_audio)?.setOnClickListener { trackPanel = "audio"; menu = true }
             findViewById<android.view.View>(R.id.player_captions)?.setOnClickListener { trackPanel = "captions"; menu = true }
+            // Name the focused icon (audio, subtitles, settings): the icons alone are not self-explanatory on a TV.
+            findViewById<android.widget.TextView>(R.id.player_hint)?.let { hint ->
+                for (id in intArrayOf(R.id.player_audio, R.id.player_captions, androidx.media3.ui.R.id.exo_settings)) findViewById<android.view.View>(id)?.setOnFocusChangeListener { v, focused ->
+                    hint.text = if (v.id == androidx.media3.ui.R.id.exo_settings) "Audio & subtitles" else v.contentDescription
+                    hint.visibility = if (focused) android.view.View.VISIBLE else android.view.View.GONE
+                }
+            }
             setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { v -> ctrl = v == android.view.View.VISIBLE })
             findViewById<android.view.View>(androidx.media3.ui.R.id.exo_settings)?.setOnClickListener { menu = true } // the gear opens our panel (server-side audio/subtitles), not Media3's
             subtitleView?.setFractionalTextSize(0.055f); subtitleView?.setBottomPaddingFraction(0.12f); isFocusable = true; isFocusableInTouchMode = true; view = this

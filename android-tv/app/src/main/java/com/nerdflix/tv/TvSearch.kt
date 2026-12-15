@@ -108,6 +108,8 @@ fun SearchTab(onPlay: (Item) -> Unit, onShow: (String) -> Unit, onMovie: (Item) 
     }
     val resultsState = rememberLazyListState()
     val resultFocus = remember { FocusRequester() }
+    val firstKey = remember { FocusRequester() }
+    LaunchedEffect(Unit) { if (previousResult == null) runCatching { firstKey.requestFocus() } }
     val restoreIndex = cells.indexOfFirst { it.key == previousResult }
     LaunchedEffect(previousResult, restoreIndex) {
         if (restoreIndex >= 0) {
@@ -134,7 +136,7 @@ fun SearchTab(onPlay: (Item) -> Unit, onShow: (String) -> Unit, onMovie: (Item) 
             "ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890".chunked(6).forEach { letters ->
                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     letters.forEach { letter ->
-                        SearchKey(letter.toString(), Modifier.weight(1f)) { change(query + letter) }
+                        SearchKey(letter.toString(), Modifier.weight(1f).then(if (letter == 'A') Modifier.focusRequester(firstKey) else Modifier)) { change(query + letter) }
                     }
                 }
             }

@@ -424,10 +424,11 @@ fun MoviesTab(onOpen: (Item) -> Unit, onPlay: (Item) -> Unit = onOpen) {
             Text("Movies", Modifier.weight(1f), fontSize = TvDesign.title, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
             Pill("Sort & filter") { pick = "filters" }
         }
-        if (facets.genres.isNotEmpty()) androidx.compose.foundation.lazy.LazyRow(
+        val firstGenre = remember { androidx.compose.ui.focus.FocusRequester() }
+        if (facets.genres.isNotEmpty()) androidx.compose.foundation.lazy.LazyRow(Modifier.enterAtFirst(firstGenre),
             contentPadding = PaddingValues(horizontal = TvDesign.gutter, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            item { Pill("All", selected = genre.isEmpty()) { genre = "" } }
+            item { Pill("All", selected = genre.isEmpty(), modifier = Modifier.focusRequester(firstGenre)) { genre = "" } }
             items(facets.genres) { name -> Pill(name, selected = name == genre) { genre = name } }
         }
         if (pick == "filters") Row(Modifier.padding(horizontal = TvDesign.gutter, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {

@@ -181,8 +181,9 @@ internal fun SeriesWall(shows: List<Show>, onPlay: ((Item) -> Unit)?, onShow: (S
                 }
             }
             if (genres.isNotEmpty()) item("genres") {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    item { Pill("All", selected = genre.isEmpty()) { genre = "" } }
+                val firstGenre = remember { FocusRequester() }
+                LazyRow(Modifier.enterAtFirst(firstGenre), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item { Pill("All", selected = genre.isEmpty(), modifier = Modifier.focusRequester(firstGenre)) { genre = "" } }
                     items(genres) { name -> Pill(name, selected = name == genre) { genre = name } }
                 }
             }

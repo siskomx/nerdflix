@@ -12,15 +12,16 @@ Walked every top-level screen of the Android TV app with a remote (Home, Movies,
 | My Library had a "Browser" chip that duplicates the top-level Browser tab | Removed. |
 | "This TV: Server stopped / Set up hosting" was jargon | Now "Not sharing", "Start sharing" and "Share this TV's media with other devices on your home network". |
 
-## Recommended, not done
+| Search opened with focus on the header icon | Focus now starts on the first key. |
+| Moving down into the genre chips landed on a middle chip | Chip rows (Movies, Series) take focus on "All" first, then remember the last chip. |
+| Focus rings were white, green or red depending on the area | Buttons, cards, cover flow and player controls all use one white ring. |
+| Details tabs ("More like this") had the ring clipped on the left | The tab row has padding for the ring. |
+| The open Settings section was only a thin green bar | It is now a filled row, apart from the white focus ring. |
+| Player icons had no labels | The focused icon shows its name (for example "Audio: English", "Subtitles: Off") next to it. |
+| The startup setting did not say what it does | It now says Nerdflix opens on that screen each time. |
+| "1 servers" | Singular when there is one. |
 
-1. Search opens with focus on the header icon; put focus on the first key so typing can start straight away.
-2. Moving down from the Movies tabs lands on a middle genre chip, not "All". Focus should enter a row at its first item.
-3. Focus rings differ by area (white, green, red). Use one ring colour.
-4. The focus ring on the movie details tabs ("More like this") is clipped on the left edge.
-5. Settings sidebar: the open section is only a thin green bar; focus and selection look alike. Make the open section a filled row.
-6. Player icons (audio, subtitles, settings) have no labels. Show a label for the focused icon.
-7. (Checked: the badge already has a dark gradient; the overlap seen was text baked into one poster image.)
-8. (Done, see above.)
-9. The same movie can appear twice when two files exist in the library (data duplicate, not a UI bug). Consider merging variants into one card.
-10. The app reopens on the last tab used instead of Home; say so in the startup-screen setting.
+## Left alone
+
+- The same movie can appear twice when two files exist in the library (data duplicate, not a UI bug). Merging variants into one card is a larger change.
+- The badge overlap seen on one poster is text baked into the poster image.

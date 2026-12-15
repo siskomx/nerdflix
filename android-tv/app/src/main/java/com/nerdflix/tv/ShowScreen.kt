@@ -183,7 +183,7 @@ fun MovieScreen(
         }
         EpisodeActions(item, if (item.canResume()) "Resume" else "Play", owner, onPlay, { more = true })
     }) {
-        if (tabs.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        if (tabs.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 5.dp)) {
             items(tabs, key = { it }) { name -> DetailTab(name, name == tab) { selection = name } }
         }
         when (tab) {

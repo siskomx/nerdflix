@@ -89,6 +89,7 @@ internal fun MenuEditor(menu: TvMenu, save: (MenuLayout?, Boolean, Boolean) -> U
         TvSettingsChoice("Start on: " + (menu.labels[draft.start] ?: "Home")) {
             draft = draft.copy(start = starts[(starts.indexOf(draft.start) + 1) % starts.size])
         }
+        TvSettingsDescription("Nerdflix opens on this screen each time it starts.")
         val pins = draft.pinned
         TvSettingsDescription((listOf("Home") + pins.take(4).map { menu.labels.getValue(it) } + "More").joinToString("  ·  "))
         for (id in pins + (menu.labels.keys - pins.toSet())) {

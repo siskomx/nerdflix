@@ -332,7 +332,7 @@ internal fun ProfileSettings(
                                 SettingsPage.Libraries -> item {
                                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                         TvSettingsDescription("Browse connected libraries or combine them in one view.")
-                                        SettingsAction("Connected libraries", "${Api.servers().size} servers", onServer)
+                                        SettingsAction("Connected libraries", Api.servers().size.let { "$it " + if (it == 1) "server" else "servers" }, onServer)
                                         onCombine?.let { SettingsAction("Combine libraries", "", it) }
                                     }
                                 }
@@ -500,7 +500,7 @@ private fun ServerSettings(
                 else if (host != null && onHostSettings != null && activity != null) HostEntry.openTvSettings(activity)
                 else pairingHelp = true
             }
-            SettingsAction("Connected libraries", "${Api.servers().size} servers", onServer)
+            SettingsAction("Connected libraries", Api.servers().size.let { "$it " + if (it == 1) "server" else "servers" }, onServer)
             onAddLibrary?.let { SettingsAction("Connect another library", "Find nearby", it) }
         }
         if (onHostSettings != null) {
@@ -657,7 +657,7 @@ internal fun TvSettingsChoice(
         modifier = if (selected == null) modifier else modifier.semantics { this.selected = chosen },
         colors = ButtonDefaults.colors(
             containerColor = if (alignStart) {
-                if (chosen) foreground.copy(alpha = 0.11f) else Color.Transparent
+                if (chosen) accent.copy(alpha = 0.28f) else Color.Transparent
             } else if (chosen) accent.copy(alpha = 0.25f) else foreground.copy(alpha = 0.09f),
             contentColor = foreground,
             focusedContainerColor = if (chosen) accent.copy(alpha = 0.36f) else foreground.copy(alpha = 0.19f),
