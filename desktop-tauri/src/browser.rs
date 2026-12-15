@@ -19,6 +19,7 @@ const HOST_LIST_AGE: Duration = Duration::from_secs(7 * 86_400);
 
 #[derive(Default)]
 pub struct Browser {
+    owner: std::sync::Mutex<Option<String>>,
     open: tokio::sync::Mutex<()>,
     hosts: tokio::sync::OnceCell<()>,
     shield: Arc<AtomicBool>,
@@ -85,13 +86,35 @@ async fn refresh_hosts(client: reqwest::Client, path: PathBuf) {
 }
 
 pub fn open(app: &AppHandle, raw: &str) {
+    let remote = app
+        .state::<super::Connection>()
+        .active_remote
+        .lock()
+        .unwrap()
+        .clone();
+    let owner = remote
+        .filter(|label| app.get_webview_window(label).is_some())
+        .unwrap_or_else(|| {
+            if app.get_webview_window("player").is_some() {
+                "player"
+            } else {
+                "local-player"
+            }
+            .into()
+        });
+    open_for(app, &owner, raw);
+}
+
+pub fn open_for(app: &AppHandle, label: &str, raw: &str) {
     let Some(url) = nerdflix_library_core::preferences::browser_address(raw) else {
         return;
     };
+    let label = label.to_owned();
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let browser = app.state::<Browser>();
         let _guard = browser.open.lock().await;
+        *browser.owner.lock().unwrap() = Some(label);
         browser
             .hosts
             .get_or_init(|| async { load_hosts(&app.state::<super::Connection>()).await })
@@ -343,12 +366,62 @@ pub struct BrowserStatus {
     shield: bool,
 }
 
+// Only the packaged toolbar may ask the player that launched it for profile actions.
+// No API headers or library credentials cross into the third-party WebView2 surface.
+#[cfg(windows)]
+async fn bookmarks(app: &AppHandle, input: &str) -> Result<serde_json::Value, String> {
+    use super::combined::evaluate;
+    use serde_json::{Value, json};
+    let request: Value = serde_json::from_str(input).map_err(|_| "Invalid bookmark request")?;
+    let owner = app
+        .state::<Browser>()
+        .owner
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or("Open a library first")?;
+    let player = app
+        .get_webview_window(&owner)
+        .ok_or("Open a signed-in library first")?;
+    let origin = player
+        .url()
+        .map_err(|_| "Library closed")?
+        .origin()
+        .ascii_serialization();
+    let key = json!(format!("nf_{}", uuid::Uuid::new_v4().simple()));
+    let script = format!(
+        r#"(() => {{
+        if (location.origin !== {}) return false;
+        const key = {key};
+        const timer = setTimeout(() => delete window[key], 15000);
+        {}({request}).then(value => {{ window[key] = value; }});
+        return true;
+    }})()"#,
+        json!(origin),
+        include_str!("../../desktop/profile-bookmarks.js")
+    );
+    if evaluate(&player, script).await? != true {
+        return Err("Library changed".into());
+    }
+    for _ in 0..80 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if app.state::<Browser>().owner.lock().unwrap().as_ref() != Some(&owner) {
+            return Err("Library changed".into());
+        }
+        let value = evaluate(&player, format!("(() => {{ const data=window[{key}]; if (data) delete window[{key}]; return data || null; }})()")).await?;
+        if !value.is_null() {
+            return Ok(value);
+        }
+    }
+    Err("The library did not respond".into())
+}
+
 #[tauri::command]
 pub async fn browser_control(
     webview: tauri::Webview,
     command: String,
     value: Option<String>,
-) -> Result<BrowserStatus, String> {
+) -> Result<serde_json::Value, String> {
     #[cfg(windows)]
     {
         use webview2_com::{CoTaskMemPWSTR, take_pwstr};
@@ -363,6 +436,9 @@ pub async fn browser_control(
             return Err("Open the Nerdflix browser toolbar.".into());
         }
         let app = webview.app_handle();
+        if command == "bookmarks" {
+            return bookmarks(app, value.as_deref().unwrap_or("")).await;
+        }
         let shield = app.state::<Browser>().shield.clone();
         let content = app.get_webview(CONTENT).ok_or("Browser unavailable.")?;
         let destination = if command == "navigate" {
@@ -414,7 +490,8 @@ pub async fn browser_control(
                 let _ = send.send(query().map_err(|_| "Browser unavailable.".to_owned()));
             })
             .map_err(|_| "Browser unavailable.")?;
-        return receive.await.map_err(|_| "Browser unavailable.")?;
+        let status = receive.await.map_err(|_| "Browser unavailable.")??;
+        return Ok(serde_json::json!(status));
     }
     #[cfg(not(windows))]
     {
@@ -423,11 +500,16 @@ pub async fn browser_control(
     }
 }
 
-pub const PLAYER_LAUNCHERS: &str = r#"
+pub const DEVICE_LAUNCHER: &str = r#"
 if (window === window.top) {
     window.NerdflixDeviceLauncher = Object.freeze({
         open() { if (navigator.userActivation.isActive) location.href = "nerdflix-device://open"; }
     });
+}
+"#;
+
+pub const BROWSER_LAUNCHER: &str = r#"
+if (window === window.top) {
     window.NerdflixBrowser = Object.freeze({
         open(url) {
             if (navigator.userActivation.isActive) location.href = "nerdflix-browser://open?url=" + encodeURIComponent(url);

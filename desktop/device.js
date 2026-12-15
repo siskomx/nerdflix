@@ -118,7 +118,20 @@ function externalAddress(raw) {
 
 // Preferred on Windows: the WebView2 helper (webview2/), the system's Edge engine, so Widevine DRM sites play.
 // Without it (dev checkout, other platforms) the isolated Electron window below is used.
-let edge, browserFilter;
+let edge, browserFilter, libraryPlayer;
+const bookmarkScript = require("node:fs").readFileSync(join(__dirname, "profile-bookmarks.js"), "utf8");
+async function bookmarks(request) {
+  const player = libraryPlayer()?.webContents;
+  if (!player || player.isDestroyed() || !externalAddress(player.getURL()))
+    return { error: "Open a signed-in Nerdflix library first." };
+  try {
+    const origin = new URL(player.getURL()).origin;
+    const script = "location.origin === " + JSON.stringify(origin) + " && " + bookmarkScript + "(" + JSON.stringify(request) + ")";
+    return await player.executeJavaScript(script) || { error: "Reopen the library." };
+  } catch {
+    return { error: "Open a signed-in Nerdflix library first." };
+  }
+}
 async function openEdge(url, hosts) {
   if (edge) {
     const running = edge;
@@ -136,6 +149,18 @@ async function openEdge(url, hosts) {
   const timer = setTimeout(() => { child.kill(); started(false); }, 10_000);
   const output = createInterface({ input: child.stdout });
   output.on("line", line => {
+    if (line.startsWith("marks:") && line.length < 65536) {
+      let request;
+      try { request = JSON.parse(Buffer.from(line.slice(6), "base64").toString("utf8")); }
+      catch { return; }
+      void bookmarks(request).then(result => {
+        if (edge === running && child.stdin.writable) {
+          const encoded = Buffer.from(JSON.stringify(result)).toString("base64");
+          child.stdin.write("!marks:" + encoded + "\n");
+        }
+      });
+      return;
+    }
     if (line !== "ready") return;
     clearTimeout(timer);
     started(true);
@@ -231,6 +256,7 @@ async function openBrowser(raw = "https://duckduckgo.com/") {
 }
 
 function register(currentPlayer) {
+  libraryPlayer = currentPlayer;
   function trusted(event) {
     const window = currentPlayer();
     return window && event.sender === window.webContents && event.senderFrame === event.sender.mainFrame
@@ -252,6 +278,7 @@ function register(currentPlayer) {
     const { contents } = browser;
     const history = contents.navigationHistory;
     switch (command) {
+      case "bookmarks": return bookmarks(JSON.parse(value));
       case "navigate": {
         const address = externalAddress(value);
         const url = address && browser.filter.navigation(address, browser.shield);

@@ -700,10 +700,11 @@ async fn open_host(
     // Scoped playback only, initialized inside the dedicated loopback origin.
     // There is no local capability for this webview label.
     let initialize = format!(
-        "if (location.origin === {}) localStorage.setItem('hmp_token', {}); {}",
+        "if (location.origin === {}) localStorage.setItem('hmp_token', {}); {} {}",
         serde_json::json!(origin),
         serde_json::json!(device),
         crate::HOST_SETTINGS_LAUNCHER,
+        crate::browser::BROWSER_LAUNCHER,
     );
     let settings = app.clone();
     let view = WebviewWindowBuilder::new(app, "local-player", WebviewUrl::External(url))
@@ -714,6 +715,13 @@ async fn open_host(
         .on_navigation(move |url| {
             if url.host_str() == Some("open") {
                 match url.scheme() {
+                    "nerdflix-browser" => {
+                        if let Some((_, address)) =
+                            url.query_pairs().find(|(name, _)| name == "url")
+                        {
+                            crate::browser::open_for(&settings, "local-player", &address);
+                        }
+                    }
                     "nerdflix-host-settings" => crate::show_server_settings(&settings),
                     "nerdflix-libraries" => {
                         crate::show_setup_view(&settings, "nerdflix-all-libraries");

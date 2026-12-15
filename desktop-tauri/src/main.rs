@@ -473,12 +473,18 @@ fn build_player(
     let url = Url::parse(server).expect("validated origin");
     let origin = url.origin();
     let launcher = app.clone();
+    let browser_owner = label.to_owned();
     let host_settings = has_host_settings(app);
-    let initialize = if host_settings {
-        format!("{}{}", browser::PLAYER_LAUNCHERS, HOST_SETTINGS_LAUNCHER)
-    } else {
-        browser::PLAYER_LAUNCHERS.to_owned()
-    };
+    let initialize = format!(
+        "{}{}{}",
+        browser::DEVICE_LAUNCHER,
+        browser::BROWSER_LAUNCHER,
+        if host_settings {
+            HOST_SETTINGS_LAUNCHER
+        } else {
+            ""
+        }
+    );
     let player = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
         .initialization_script(initialize)
         .visible(visible)
@@ -499,7 +505,7 @@ fn build_player(
                         if let Some((_, address)) =
                             url.query_pairs().find(|(name, _)| name == "url")
                         {
-                            browser::open(&launcher, &address);
+                            browser::open_for(&launcher, &browser_owner, &address);
                         }
                         return false;
                     }

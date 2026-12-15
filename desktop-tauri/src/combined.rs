@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 const SOURCE: &str = include_str!("../../web/combined-source.js");
 
-async fn evaluate(player: &WebviewWindow, script: String) -> Result<Value, String> {
+pub(super) async fn evaluate(player: &WebviewWindow, script: String) -> Result<Value, String> {
     let (tx, mut rx) = tokio::sync::mpsc::channel(1);
     player
         .eval_with_callback(script, move |result| {

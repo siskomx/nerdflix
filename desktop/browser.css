@@ -16,3 +16,7 @@ dialog button { height: 32px; margin-left: 4px; }
 #toolbar button:not(:disabled) { cursor: pointer; }
 #toolbar button:not(:disabled):hover { border-color: #fafbfd; }
 #toolbar input { padding-inline: 15px; }
+
+#bookmarks { min-width: 84px; width: clamp(100px, 16vw, 190px); height: 36px; padding: 0 8px;
+  background: #1b2029; color: inherit; border: 1px solid #343b49; border-radius: 10px; font: inherit; }
+@media(max-width: 680px) { #toolbar { gap: 3px; padding-inline: 4px; } #toolbar button { padding-inline: 6px; } }

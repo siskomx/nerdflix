@@ -1,6 +1,8 @@
 // Isolated browser window on the system's WebView2 engine. Further browser commands arrive on stdin.
 using System;
 using System.Drawing;
+using System.Text;
+using System.Web.Script.Serialization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
@@ -44,6 +46,9 @@ class BrowserForm : Form
     readonly WebView2 web = new WebView2 { Dock = DockStyle.Fill };
     readonly TextBox url = new TextBox { Dock = DockStyle.Fill, BorderStyle = BorderStyle.FixedSingle, Font = new Font("Segoe UI", 10.5f) };
     readonly Button back = Btn("←"), fwd = Btn("→"), reload = Btn("⟳"), ads = Btn("Shield on");
+    readonly Button bookmarks = Btn("★ Bookmarks");
+    readonly JavaScriptSerializer serializer = new JavaScriptSerializer { MaxJsonLength = 4000000 };
+    string scope;
     bool adsOn = true;
     readonly string hostsFile;
     readonly string start;
@@ -60,12 +65,24 @@ class BrowserForm : Form
         back.AccessibleName = "Back"; fwd.AccessibleName = "Forward"; reload.AccessibleName = "Reload";
         url.AccessibleName = "Address or search";
         foreach (var control in new[] { back, fwd, reload, ads }) control.FlatAppearance.BorderSize = 0;
+        bookmarks.Dock = DockStyle.Right;
+        bookmarks.Width = 125;
+        bookmarks.FlatAppearance.BorderSize = 0;
+        bookmarks.Click += (s, e) => RequestMarks("list");
+        KeyPreview = true;
+        KeyDown += (s, e) => {
+            if (e.Control && e.KeyCode == Keys.L) {
+                url.Focus(); url.SelectAll(); e.SuppressKeyPress = true;
+            } else if (e.Control && e.KeyCode == Keys.D) {
+                RequestMarks("list"); e.SuppressKeyPress = true;
+            }
+        };
         ads.Dock = DockStyle.Right; ads.Width = 90; ads.BackColor = Color.FromArgb(31, 111, 67);
         url.BackColor = Color.FromArgb(16, 21, 28); url.ForeColor = Fg;
         var bar = new Panel { Dock = DockStyle.Top, Height = 50, Padding = new Padding(8, 8, 8, 8), BackColor = Bar };
         var mid = new Panel { Dock = DockStyle.Fill, Padding = new Padding(6, 3, 6, 0) };
         mid.Controls.Add(url);
-        bar.Controls.Add(mid); bar.Controls.Add(ads); bar.Controls.Add(reload); bar.Controls.Add(fwd); bar.Controls.Add(back);
+        bar.Controls.Add(mid); bar.Controls.Add(bookmarks); bar.Controls.Add(ads); bar.Controls.Add(reload); bar.Controls.Add(fwd); bar.Controls.Add(back);
         Controls.Add(web); Controls.Add(bar);
         back.Click += (s, e) => { if (web.CanGoBack) web.GoBack(); };
         fwd.Click += (s, e) => { if (web.CanGoForward) web.GoForward(); };
@@ -120,12 +137,72 @@ class BrowserForm : Form
                 var next = command;
                 try {
                     BeginInvoke((Action)(() => {
-                        if (next == "!reload-hosts") BrowserFilter.Load(hostsFile);
+                        if (next.StartsWith("!marks:", StringComparison.Ordinal)) ReceiveMarks(next.Substring(7));
+                        else if (next == "!reload-hosts") BrowserFilter.Load(hostsFile);
                         else { Go(next); Activate(); }
                     }));
                 } catch (InvalidOperationException) { break; }
             }
+            try { BeginInvoke((Action)Close); } catch (InvalidOperationException) { }
         }) { IsBackground = true }.Start();
+    }
+
+    public class Mark { public string t { get; set; } public string u { get; set; } }
+    public class Reply {
+        public string error { get; set; }
+        public string message { get; set; }
+        public string scope { get; set; }
+        public string profile { get; set; }
+        public string navigate { get; set; }
+        public Mark[] marks { get; set; }
+    }
+
+    string pendingOp, pendingUrl;
+    void RequestMarks(string op, string address = null, int index = -1)
+    {
+        if (!bookmarks.Enabled || web.CoreWebView2 == null) return;
+        pendingOp = op;
+        pendingUrl = address;
+        var title = op == "save" && address == web.CoreWebView2.Source ? web.CoreWebView2.DocumentTitle : "";
+        if (title.Length > 200) title = title.Substring(0, 200);
+        var request = serializer.Serialize(new { op, url = address, title, index, scope });
+        bookmarks.Enabled = false;
+        Console.WriteLine("marks:" + Convert.ToBase64String(Encoding.UTF8.GetBytes(request)));
+    }
+
+    void ReceiveMarks(string encoded)
+    {
+        bookmarks.Enabled = true;
+        Reply reply;
+        try { reply = serializer.Deserialize<Reply>(Encoding.UTF8.GetString(Convert.FromBase64String(encoded))); }
+        catch (Exception) { reply = null; }
+        if (reply == null || reply.error != null || reply.message != null) {
+            MessageBox.Show(this, reply?.error ?? reply?.message ?? "Bookmarks unavailable.", "Nerdflix");
+            return;
+        }
+        if (pendingOp == "open") {
+            if (reply.navigate == pendingUrl && Uri.TryCreate(reply.navigate, UriKind.Absolute, out var target)
+                && (target.Scheme == "https" || target.Scheme == "http") && target.UserInfo == "") Go(target.AbsoluteUri);
+            return;
+        }
+        if (pendingOp != "list" || reply.marks == null) return;
+        scope = reply.scope;
+        var current = web.CoreWebView2.Source;
+        var menu = new ContextMenuStrip { ShowImageMargin = false };
+        menu.Closed += (s, e) => menu.Dispose();
+        menu.Items.Add("Bookmarks · " + reply.profile).Enabled = false;
+        var saved = Array.Exists(reply.marks, m => m.u == current);
+        menu.Items.Add(saved ? "Remove current bookmark" : "Save current page", null,
+            (s, e) => RequestMarks(saved ? "remove" : "save", current));
+        menu.Items.Add("Send page to TV", null, (s, e) => RequestMarks("send", current));
+        menu.Items.Add(new ToolStripSeparator());
+        if (reply.marks.Length == 0) menu.Items.Add("No bookmarks yet").Enabled = false;
+        for (int i = 0; i < reply.marks.Length; i++) {
+            int index = i;
+            var mark = reply.marks[index];
+            menu.Items.Add(mark.t.Replace("&", "&&"), null, (s, e) => RequestMarks("open", mark.u, index)).ToolTipText = mark.u;
+        }
+        menu.Show(bookmarks, new Point(0, bookmarks.Height));
     }
 
     void Go(string t)

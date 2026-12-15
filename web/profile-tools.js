@@ -125,6 +125,11 @@ export async function browserPanel(session) {
       () => open(addr.value.trim() || "https://duckduckgo.com/"))),
     h("div", { class: "browser-actions" }, name, add, sendButton)),
     h("h2", null, "Bookmarks"), list);
+  const changed = () => {
+    if (session.isCurrent() && panel.isConnected) void refresh();
+  };
+  window.addEventListener("nerdflix:bookmarks", changed);
+  window.addEventListener("hashchange", () => window.removeEventListener("nerdflix:bookmarks", changed), { once: true });
   void refresh();
   return panel;
 }
