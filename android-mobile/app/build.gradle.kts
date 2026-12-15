@@ -15,10 +15,18 @@ val stageDeviceLibrary by tasks.registering(Sync::class) {
     }
     into(deviceWeb.map { it.dir("device-web") })
 }
-tasks.named("preBuild").configure { dependsOn(stageDeviceLibrary) }
+
+// Reuse the signed-in player adapter from the Windows browser.
+val browserAssets = layout.buildDirectory.dir("generated/browserActions")
+val stageBrowserActions by tasks.registering(Sync::class) {
+    from("../../desktop/profile-bookmarks.js")
+    into(browserAssets)
+}
+tasks.named("preBuild").configure { dependsOn(stageDeviceLibrary, stageBrowserActions) }
 
 android {
     sourceSets["main"].assets.srcDir(deviceWeb)
+    sourceSets["main"].assets.srcDir(browserAssets)
     sourceSets["main"].java.srcDir("../../android-shared/src/main/java")
     sourceSets["main"].jniLibs.srcDir("../../library-core/jni/build/android")
     namespace = "com.nerdflix.mobile"

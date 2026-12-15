@@ -2,7 +2,7 @@
 // profile identifier is passed to the browser window or the page it displays.
 (async function profileBookmarks({ op, url, title, scope, index }) {
   try {
-    const { captureSession } = await import("/api.js");
+    const { captureSession } = await import(new URL("/api.js", location.origin).href);
     const session = captureSession();
     const viewer = await session.api("/api/me");
     if (!session.isCurrent() || viewer.locked !== false || viewer.profileKids !== false)

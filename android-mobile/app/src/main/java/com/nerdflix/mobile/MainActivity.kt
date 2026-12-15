@@ -80,6 +80,7 @@ class MainActivity : ComponentActivity() {
     private var hideFullscreen: (() -> Unit)? = null
     private var browser: View? = null // the built-in browser overlay, when open
     private var browserWeb: WebView? = null
+    private var bookmarkMenu: BrowserBookmarks? = null
     private var rootView: FrameLayout? = null
     private var rememberingLibrary: Job? = null
     private var combiningLibraries: Job? = null
@@ -711,9 +712,9 @@ class MainActivity : ComponentActivity() {
             askAddress("Update Android System WebView before signing in to this library again.")
             return
         }
+        closeBrowser()
         val root = if (hybrid) rootView ?: FrameLayout(this) else FrameLayout(this)
         if (hybrid) {
-            closeBrowser()
             hideFullscreen?.invoke()
             fullscreen?.let { root.removeView(it) }
             fullscreen = null
@@ -871,6 +872,8 @@ class MainActivity : ComponentActivity() {
         val root = rootView ?: return
         lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) { AdHosts.load(filesDir) }
         fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+        val player = web ?: return
+        val origin = displayedOrigin?.let(::checkedOrigin) ?: return
         val addr = EditText(this)
         val bw = WebView(this).apply {
             configureExternalBrowser(this, this@MainActivity)
@@ -969,13 +972,18 @@ class MainActivity : ComponentActivity() {
             close.polish()
             addView(close, dp(62), dp(48))
         }
+        val marks = BrowserBookmarks(this, player, origin, bw) {
+            web === player && browserWeb === bw && displayedOrigin?.let(::checkedOrigin) == origin
+        }
+        bookmarkMenu = marks
         val controls = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setBackgroundColor(Color.rgb(16, 21, 28))
             val buttons = listOf(
                 control("←", "Back") { if (bw.canGoBack()) bw.goBack() else closeBrowser() },
                 control("→", "Forward") { if (bw.canGoForward()) bw.goForward() },
-                control("⟳", "Reload") { bw.reload() }, shield
+                control("⟳", "Reload") { bw.reload() },
+                control("★", "Bookmarks") { marks.show() }, shield
             )
             buttons.forEach {
                 it.polish()
@@ -997,6 +1005,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun closeBrowser() {
+        bookmarkMenu?.close()
+        bookmarkMenu = null
         browser?.let { rootView?.removeView(it) }; browser = null
         browserWeb?.destroy(); browserWeb = null
         updateBackCallback()
@@ -1038,8 +1048,8 @@ class MainActivity : ComponentActivity() {
         combinedLibrariesDialog = null
         combinedPage?.returning?.close()
         combinedPage = null
+        closeBrowser()
         if (registry != null) {
-            closeBrowser()
             val pages = (listOfNotNull(web, playingPage) + retiringPages).distinct()
             web = null
             displayedOrigin = null
