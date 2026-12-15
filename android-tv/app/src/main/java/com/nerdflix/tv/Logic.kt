@@ -5,6 +5,20 @@ package com.nerdflix.tv
 /** What the show page's main button plays: the episode in progress ("Resume"), else the one after the last watched ("Play next"), else the first ("Play"). */
 data class ShowTarget(val episode: Item, val action: String)
 
+fun showTarget(detail: ShowDetail): ShowTarget? {
+    val target = detail.target ?: return showTarget(detail.seasons)
+    val episode = detail.seasons.asSequence().flatMap { it.episodes.asSequence() }
+        .firstOrNull { it.id == target.id } ?: return showTarget(detail.seasons)
+    val label = when (target.action) {
+        "resume" -> "Resume"
+        "next" -> "Play next"
+        "replay" -> "Play again"
+        else -> "Play"
+    }
+    return ShowTarget(episode, label)
+}
+
+// Compatibility with older servers.
 fun showTarget(seasons: List<Season>): ShowTarget? {
     val eps = seasons.sortedBy { it.season }.flatMap { s -> s.episodes.sortedBy { it.episode ?: 0 } }
     if (eps.isEmpty()) return null

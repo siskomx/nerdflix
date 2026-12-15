@@ -1,0 +1,80 @@
+.hybrid-sidebar .brand { display: flex; align-items: center; gap: 10px; }
+.hybrid-sidebar img { width: 36px; height: 34px; }
+.server-setup:not([data-mode]) #library-navigation :is(span, [data-library-view]) { display: none; }
+html:has(.server-setup[data-mode]) { background: #0d1015; }
+.server-setup[data-mode] main:has(.hybrid-sidebar) {
+  display: grid;
+  grid-template-columns: clamp(158px, 17vw, 240px) minmax(0, 1fr);
+  max-width: none;
+  min-height: 100vh;
+  margin: 0;
+  padding: 0;
+  background: radial-gradient(ellipse at 72% 0%, #182230 0, #0d1015 67%);
+}
+.server-setup[data-mode] .hybrid-sidebar {
+  position: sticky;
+  top: 0;
+  align-self: start;
+  min-height: 100vh;
+  box-sizing: border-box;
+  padding: 28px 16px;
+  background: #10151c;
+}
+.server-setup[data-mode] .brand { color: #fff; margin: 0 0 30px; padding: 0 8px; font-size: 24px; }
+.server-setup[data-mode] #library-navigation { display: grid; gap: 6px; }
+.server-setup[data-mode] #library-navigation button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: #c8d1df;
+  text-align: left;
+}
+.server-setup[data-mode] #library-navigation button:is(:hover,[aria-pressed=true]) { background: #242c37; color: #fff; }
+.server-setup[data-mode] #library-navigation button[aria-pressed=true] span { color: #ff5369; }
+.server-setup[data-mode] .hybrid-content { min-width: 0; padding: 26px clamp(18px, 3vw, 48px); }
+.hybrid-toolbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
+.hybrid-toolbar #connect-library { margin-left: auto; border-radius: 30px; }
+.hybrid-toolbar #library-back { background: transparent; border: 0; padding-left: 0; }
+.server-setup[data-hybrid-page=browse] :is(#library-back, #connection-settings),
+.server-setup[data-hybrid-page=server] :is(#mode-panel, #remote-settings),
+.server-setup[data-hybrid-page=settings] #local-library,
+.server-setup:not([data-hybrid-page=browse]) #combined { display: none; }
+.server-setup[data-mode] #connection-settings { max-width: none; }
+.server-setup[data-mode] h1 { font-size: clamp(30px, 3vw, 42px); letter-spacing: -.025em; }
+.server-setup[data-hybrid-page=browse] .hybrid-toolbar { margin-bottom: -40px; pointer-events: none; }
+.server-setup[data-hybrid-page=browse] .hybrid-toolbar button { pointer-events: auto; z-index: 1; }
+.server-setup[data-hybrid-page=browse] .nf-all input { max-width: calc(100% - 160px); }
+.server-setup[data-hybrid-page=server] #server-panels { display: block; }
+.server-setup[data-hybrid-page=server] #local-library { padding: 0; background: none; border: 0; }
+.server-hero { padding: clamp(18px, 2vw, 30px); border-radius: 16px; background: linear-gradient(120deg, #19383d, #19212f); }
+.server-hero h2 { font-size: clamp(26px, 2.5vw, 34px); margin: 4px 0 8px; }
+.server-setup .server-hero #host-running { margin: 0 0 4px; }
+.server-setup .server-hero #host-running[data-running=true] { color: #9ce8c9; }
+.server-hero #host-summary { margin-top: 0; }
+.server-hero .server-actions { gap: 10px; }
+.server-setup .server-hero :is(#add-media, #open-local) { background: #fff; color: #141a23; border-color: #fff; }
+.server-dashboard-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+.server-dashboard-grid h3 { margin: 18px 0 10px; }
+.server-card { min-width: 0; border-radius: 12px; padding: 6px 14px; background: #171e29; overflow-wrap: anywhere; }
+.server-card > p { margin: 12px 0; }
+.server-setup #local-library .server-card details { padding: 0; margin: 0; border: 0; }
+.server-setup #local-library .server-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  width: 100%; min-height: 46px; padding: 4px 0; border: 0; background: transparent; color: #fff; text-align: left;
+}
+.server-row span { color: #b6c6d8; font-size: .875em; }
+.server-row::-webkit-details-marker { display: none; }
+.server-card form { margin-bottom: 14px; }
+.network-switch { position: relative; width: 36px; height: 20px; flex: 0 0 auto; border-radius: 20px; background: #576376; }
+.network-switch::after { content: ''; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: white; transition: transform 120ms; }
+[aria-checked=true] .network-switch { background: #e21d48; }
+[aria-checked=true] .network-switch::after { transform: translateX(16px); }
+@media (max-width: 750px) {
+  .server-dashboard-grid { grid-template-columns: 1fr; gap: 0; }
+  .server-setup[data-mode] .hybrid-sidebar { padding-inline: 8px; }
+}

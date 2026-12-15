@@ -28,9 +28,14 @@ const lanHint = document.querySelector("#lan-hint");
 const lanActive = document.querySelector("#lan-active");
 const approveForm = document.querySelector("#approve-device");
 const deviceList = document.querySelector("#host-devices");
+const networkToggle = document.querySelector("#network-toggle");
+const addMedia = document.querySelector("#add-media");
+const addMediaSettings = document.querySelector("#add-media-settings");
+const scanLocal = document.querySelector("#scan-local");
 let retry;
 let host = null;
 let hostBusy = false;
+let scanTime;
 
 function renderLanAddresses(addresses) {
   lanInterfaces.replaceChildren(...addresses.map(address => new Option(address, address)));
@@ -50,22 +55,46 @@ function renderHost(state) {
   host = state;
   if (!state) return;
   document.body.dataset.mode = state.mode;
+  const mark = document.querySelector(".hybrid-sidebar .brand img");
+  if (mark.hidden) {
+    mark.src = "nerdflix-mark.svg";
+    mark.hidden = false;
+  }
+  for (const section of document.querySelectorAll("[data-local-section]")) section.hidden = !state.running;
   document.querySelector("#mode-panel").hidden = false;
-  document.querySelector("#settings-title").textContent = "Servers";
+  document.querySelector("#settings-title").textContent = document.body.dataset.hybridPage === "server" ? "My server" : "Settings";
   document.querySelector("#remote-settings-title").hidden = false;
   renderChoices();
   remoteSettings.hidden = state.mode === "server";
-  localLibrary.hidden = state.mode === "client";
-  document.querySelector("#host-running").textContent = state.running
-    ? `Library running. Home network sharing is ${state.lan ? "on" : "off"}.`
-    : "Library stopped. Home network sharing is off.";
+  localLibrary.hidden = false;
+  const running = document.querySelector("#host-running");
+  running.dataset.running = state.running;
+  running.textContent = state.running ? "● Running on this PC" : "Server stopped";
+  document.querySelector("#host-summary").textContent = [
+    state.title_count != null ? `${state.title_count.toLocaleString()} titles` : null,
+    state.media_names?.length ? `${state.media_names.length} ${state.media_names.length === 1 ? "WebDAV library" : "WebDAV libraries"}` : null,
+    state.media_folder ? "1 media folder" : null,
+    scanTime ? `Last scan ${scanTime.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : null,
+  ].filter(Boolean).join(" · ");
   document.querySelector("#media-folder").textContent = state.media_folder
-    ? `Media folder: ${state.media_folder}`
-    : "No media folder selected.";
-  openLocal.textContent = state.running ? "Open this library" : "Start this library";
+    ? state.media_folder : "No local media folder selected.";
+  const mediaLibraries = document.querySelector("#media-libraries");
+  mediaLibraries.replaceChildren(...(state.media_names ?? []).map(name => {
+    const row = document.createElement("li");
+    row.textContent = name;
+    return row;
+  }));
+  mediaLibraries.hidden = !mediaLibraries.childElementCount;
+  openLocal.textContent = state.running ? "Open this library" : "Start server";
   stopLocal.hidden = !state.running;
+  scanLocal.hidden = !state.running;
+  addMedia.hidden = state.mode === "client";
+  addMediaSettings.hidden = state.mode === "client";
+  document.querySelector(".server-advanced").hidden = state.mode === "client";
   lanSettings.hidden = !state.running;
-  lanForm.hidden = !!state.lan;
+  document.querySelector("#network-stopped").hidden = state.running;
+  networkToggle.setAttribute("aria-checked", String(!!state.lan));
+  lanForm.hidden = !state.running || !!state.lan;
   lanActive.hidden = !state.lan;
   if (state.running && !state.lan) renderLanAddresses(state.lan_addresses ?? []);
   document.querySelector("#pair-address").textContent = state.lan ? `http://${state.lan.address}/#/pair` : "";
@@ -127,6 +156,7 @@ for (const choice of choices) {
     if (!await serverSetting({ kind: "setup", mode })) return;
     await loadRemembered();
     if (mode === "mesh") document.querySelector("#all-libraries").click();
+    if (mode === "server") document.querySelector("#my-server").click();
     if (mode === "client") address.focus();
   });
 }
@@ -136,8 +166,14 @@ lanForm.addEventListener("submit", event => {
   const port = document.querySelector("#lan-port").valueAsNumber;
   void serverSetting({ kind: "enable_lan", address, port }, "Home network sharing is on.");
 });
-document.querySelector("#lan-disable").addEventListener("click", () =>
-  void serverSetting({ kind: "disable_lan" }, "Home network sharing is off."));
+networkToggle.addEventListener("click", () => {
+  if (host?.lan) {
+    void serverSetting({ kind: "disable_lan" }, "Home network sharing is off.");
+  } else {
+    lanForm.closest("details").open = true;
+    lanForm.querySelector("button").focus();
+  }
+});
 document.querySelector("#load-devices").addEventListener("click", () => void serverSetting({ kind: "devices" }));
 approveForm.addEventListener("submit", async event => {
   event.preventDefault();
@@ -256,6 +292,10 @@ async function controlLocalLibrary(action, options = {}) {
     const available = await invoke("local_library", { action, ...options });
     if (action === "webdav" && available) localStatus.textContent = "WebDAV library saved.";
     if (action === "tuner" && available) localStatus.textContent = "Tuner channels imported.";
+    if (action === "scan" && available) {
+      scanTime = new Date();
+      localStatus.textContent = "Library scan complete.";
+    }
   } catch (error) {
     localStatus.textContent = String(error);
   } finally {
@@ -272,7 +312,16 @@ async function runLocalControl(button, action) {
     button.disabled = false;
   }
 }
-openLocal.addEventListener("click", () => void runLocalControl(openLocal, "open"));
+openLocal.addEventListener("click", () => {
+  if (host?.mode === "client") void serverSetting({ kind: "setup", mode: "server" });
+  else void runLocalControl(openLocal, "open");
+});
+scanLocal.addEventListener("click", () => void runLocalControl(scanLocal, "scan"));
+addMedia.addEventListener("click", () => {
+  addMediaSettings.open = !addMediaSettings.open;
+  if (addMediaSettings.open) document.querySelector("#webdav-address").focus();
+});
+addMediaSettings.addEventListener("toggle", () => addMedia.setAttribute("aria-expanded", String(addMediaSettings.open)));
 stopLocal.addEventListener("click", () => {
   if (confirm("Stop this library? Other devices will lose access and current recordings will stop.")) {
     void runLocalControl(stopLocal, "stop");

@@ -7,7 +7,7 @@
     "resources": { "../web/": "web/" }
   },
   "app": {
-    "security": { "csp": "default-src 'none'; script-src 'self'; style-src 'self'; img-src http: https:; media-src http://127.0.0.1:*; base-uri 'none'; connect-src ipc: http://ipc.localhost https://api.themoviedb.org; form-action 'none'; frame-ancestors 'none'" },
-    "windows": [{ "label": "setup", "create": false, "title": "Nerdflix libraries", "url": "index.html", "width": 870, "height": 650, "resizable": true }]
+    "security": { "csp": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' http: https:; media-src http://127.0.0.1:*; base-uri 'none'; connect-src ipc: http://ipc.localhost https://api.themoviedb.org; form-action 'none'; frame-ancestors 'none'" },
+    "windows": [{ "label": "setup", "create": false, "title": "Nerdflix / Desktop Hybrid", "url": "index.html", "width": 1200, "height": 760, "resizable": true }]
   }
 }

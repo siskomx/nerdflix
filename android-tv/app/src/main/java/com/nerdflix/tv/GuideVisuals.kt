@@ -37,6 +37,19 @@ internal fun GuidePreview(
 ) {
     val background = MaterialTheme.colorScheme.background
     Box(Modifier.fillMaxWidth().height(212.dp)) {
+        if (programme?.art == null) {
+            val accent = MaterialTheme.colorScheme.primary
+            Box(Modifier.matchParentSize().background(Brush.horizontalGradient(
+                0f to background, .72f to MaterialTheme.colorScheme.surfaceVariant, 1f to background,
+            )))
+            Column(Modifier.align(Alignment.CenterEnd).padding(end = TvDesign.gutter)
+                .size(192.dp, 108.dp).clip(guideShape).background(accent.copy(alpha = .09f)),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                Text(row.label, color = TvMuted, fontSize = TvDesign.caption)
+                Text(row.name, Modifier.padding(horizontal = 12.dp), fontWeight = FontWeight.Bold,
+                    fontSize = 20.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
         programme?.art?.let {
             AsyncImage(owner.image(it, "w780"), null, Modifier.align(Alignment.CenterEnd).fillMaxWidth(.68f).fillMaxHeight(),
                 contentScale = ContentScale.Crop)

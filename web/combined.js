@@ -13,7 +13,7 @@ function button(text, action) {
   return b;
 }
 
-const headings = { resume: "Continue watching", recent: "Recently added", movies: "Movies", shows: "Shows", saved: "Watchlist", results: "Search results" };
+const headings = { resume: "Continue Watching", recent: "Recently added", movies: "Movies", shows: "Series", saved: "Watchlist", results: "Search results" };
 const sections = { home: ["resume", "recent", "movies", "shows"], resume: ["resume"], watchlist: ["saved"], search: ["results"] };
 const refKey = ({ owner, kind, id }) => JSON.stringify([owner.serverId, owner.profileId, owner.session, kind, id]);
 const groupKey = ({ owner, kind, id }, item) => {
@@ -68,13 +68,14 @@ function fallbackBatch(request) {
   return { version: 1, generation: request.generation, rows, action: request.action };
 }
 
-export function combinedView(root, sources, controls, { batch, engine, state = {} } = {}) {
+export function combinedView(root, sources, controls, { batch, engine, state = {}, browse } = {}) {
   root.classList.add("nf-all");
+  if (browse) root.classList.add("nf-browse");
   const top = el("div", "nf-top");
   const input = el("input");
   input.type = "search";
   input.maxLength = 200;
-  input.placeholder = "Search all libraries";
+  input.placeholder = browse ? "Search your libraries" : "Search all libraries";
   input.setAttribute("aria-label", input.placeholder);
   const tabs = el("div", "nf-tabs");
   const status = el("div", "nf-sources");
@@ -87,9 +88,12 @@ export function combinedView(root, sources, controls, { batch, engine, state = {
   const railOffsets = state.railOffsets ??= new Map();
   const selections = state.selections ??= Object.create(null);
   let mode = state.mode || "home", query = state.query || "", timer, disposed = false, generation = 0;
+  let sourceId = state.sourceId;
+  const sourceTabs = new Map();
   input.value = query;
   const tabsByMode = new Map();
   function switchTo(next, term = "") {
+    if (!sections[next] && !(browse && ["movies", "shows"].includes(next))) return;
     mode = state.mode = next;
     query = state.query = term;
     input.value = term;
@@ -101,8 +105,12 @@ export function combinedView(root, sources, controls, { batch, engine, state = {
     restorePage = null;
     loadSources(sources);
   }
-  for (const [id, title] of [["home","Home"], ["resume","Continue watching"], ["watchlist","Watchlist"]]) {
-    const tab = button(title, () => switchTo(id));
+  for (const [id, title] of browse ? [["home", "All libraries"], ["watchlist", "Watchlist"]] :
+    [["home", "Home"], ["resume", "Continue watching"], ["watchlist", "Watchlist"]]) {
+    const tab = button(title, () => {
+      if (browse) sourceId = state.sourceId = undefined;
+      switchTo(id);
+    });
     tabsByMode.set(id, tab);
     tabs.append(tab);
   }
@@ -112,21 +120,34 @@ export function combinedView(root, sources, controls, { batch, engine, state = {
   };
   input.oninput = () => { clearTimeout(timer); timer = setTimeout(search, 350); };
   input.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); search(); } };
-  top.append(el("h1", "", "All libraries"), input, button("Refresh", () => loadSources(sources)));
+  const heading = el("h1", "", browse ? "My Library" : "All libraries");
+  const refresh = button("Refresh", () => loadSources(sources));
+  if (browse) top.append(input, controls, heading);
+  else top.append(heading, input, refresh);
   tabs.setAttribute("role", "group");
   tabs.setAttribute("aria-label", "Library views");
   const tools = el("div", "nf-tools");
-  tools.append(tabs, controls);
-  root.replaceChildren(top, tools, status, notice, content);
+  const device = browse?.deviceAction ? button("This PC", browse.deviceAction) : null;
+  if (browse) {
+    tools.append(tabs);
+    const management = el("details", "nf-management");
+    management.append(el("summary", "", "Manage sources"), status, refresh);
+    root.replaceChildren(top, tools, notice, content, management);
+  } else {
+    tools.append(tabs, controls);
+    root.replaceChildren(top, tools, status, notice, content);
+  }
 
   function snapshot(current) {
+    const batchMode = ["movies", "shows"].includes(mode) ? "home" : mode;
     const cards = new Map();
     const ready = sources.flatMap(source => {
+      if (browse && sourceId != null && source.id !== sourceId) return [];
       const entry = entries.get(source.id);
       if (!entry?.data) return [];
       const owner = entry.owner;
       const rows = {};
-      for (const section of sections[mode]) {
+      for (const section of sections[batchMode]) {
         rows[section] = [];
         const local = new Map();
         cards.set(section, (cards.get(section) || new Map()));
@@ -142,7 +163,9 @@ export function combinedView(root, sources, controls, { batch, engine, state = {
       }
       return [{ owner, rows }];
     });
-    return { cards, request: { version: 1, generation: current, mode, query, sources: ready, selections } };
+    const scopedSelections = sourceId == null ? selections : Object.fromEntries(
+      Object.entries(selections).filter(([, ref]) => ready.some(source => source.owner.serverId === ref.owner.serverId)));
+    return { cards, request: { version: 1, generation: current, mode: batchMode, query, sources: ready, selections: scopedSelections } };
   }
 
   async function run(request) {
@@ -157,10 +180,15 @@ export function combinedView(root, sources, controls, { batch, engine, state = {
     return { result: fallbackBatch(request), engine: "javascript" };
   }
 
-  function card(group, variants) {
+  function card(group, variants, section) {
     const wrap = el("article", "nf-title");
     wrap.dataset.group = group.key;
-    const open = button("", () => act("open"));
+    const action = () => {
+      const declared = selected?.item.presentation?.action;
+      if (section !== "resume" || !browse?.resumePlayback || !selected) return "details";
+      return declared || (selected.progress?.resumable ? "resume" : selected.item.nextUp ? "next" : "details");
+    };
+    const open = button("", () => act(action() === "details" ? "open" : "play"));
     open.className = "nf-open";
     const picker = el("select");
     const save = button("", () => act("save"));
@@ -193,7 +221,7 @@ export function combinedView(root, sources, controls, { batch, engine, state = {
         const target = item.type === "show" ? { key: item.key } : { id: item.id };
         const returning = op === "open" ? { id: source.id, session: source.session } : null;
         if (returning) state.returnSource = returning;
-        const result = await source.call({ op, ...target, saved, ownerProfile: reference.owner.profileId }).catch(error => ({
+        const result = await source.call({ op, ...target, saved, action: action(), ownerProfile: reference.owner.profileId }).catch(error => ({
           error: error.message,
         }));
         if (result.error && state.returnSource === returning) delete state.returnSource;
@@ -227,17 +255,31 @@ export function combinedView(root, sources, controls, { batch, engine, state = {
       selected = variants[index];
       const { source, item, progress, watchlist } = selected || variants[0];
       const poster = el("div", "nf-poster", item.title);
-      if (typeof item.poster === "string" && /^\/?[\w.-]+\.(jpg|jpeg|png|webp)$/i.test(item.poster)) {
+      const landscape = browse && section === "resume";
+      const art = (landscape && item.backdrop) || item.poster;
+      if (typeof art === "string" && /^\/?[\w.-]+\.(jpg|jpeg|png|webp)$/i.test(art)) {
         const img = el("img");
         img.loading = "lazy"; img.referrerPolicy = "no-referrer"; img.alt = "";
         img.onerror = () => img.remove();
-        img.src = source.origin + "/api/img/w342/" + item.poster.replace(/^\//,"");
+        img.src = source.origin + "/api/img/" + (landscape && item.backdrop ? "w780/" : "w342/") + art.replace(/^\//,"");
         poster.append(img);
       }
-      const facts = [item.year, item.type === "episode" && item.season != null && item.episode != null && `S${item.season} E${item.episode}`,
-        item.artist, item.resolution, selected && progress?.resumable && Math.floor(progress.pos / 60) + " min in"];
+      const episode = item.type === "episode" && item.season != null && item.episode != null && `S${item.season} E${item.episode}`;
+      const hasDuration = progress?.resumable && progress.duration > progress.pos;
+      const remaining = item.presentation?.remainingMinutes ?? (hasDuration ? Math.ceil((progress.duration - progress.pos) / 60) : null);
+      const percent = item.presentation?.progressPercent ?? (hasDuration ? Math.min(99, Math.max(1, 100 * progress.pos / progress.duration)) : null);
+      if (landscape && Number.isFinite(percent)) {
+        const bar = el("span", "nf-progress");
+        const fill = el("i");
+        fill.style.width = percent + "%";
+        bar.append(fill);
+        poster.append(bar);
+      }
+      const facts = landscape ? [episode, remaining != null ? remaining + " min left" : item.nextUp && "Up next"] :
+        [item.year, episode, item.artist, item.resolution];
       open.replaceChildren(poster, el("strong", "", item.title), el("small", "", facts.filter(Boolean).join(" · ")));
-      open.setAttribute("aria-label", selected ? "Open " + item.title + " on " + source.label : "Choose a source for " + item.title);
+      const verb = { resume: "Resume", play: "Play", next: "Play next episode", details: "Open" }[action()] || "Open";
+      open.setAttribute("aria-label", selected ? verb + " " + item.title + " on " + source.label : "Choose a source for " + item.title);
       save.hidden = !selected || item.type === "show";
       save.textContent = watchlist ? "− Watchlist" : "+ Watchlist";
       save.setAttribute("aria-pressed", String(!!watchlist));
@@ -257,8 +299,14 @@ export function combinedView(root, sources, controls, { batch, engine, state = {
         choose(next);
       };
       wrap.append(picker);
-    } else wrap.append(el("span", "nf-origin", variants[0].source.label));
-    wrap.append(save);
+    } else if (!browse) wrap.append(el("span", "nf-origin", variants[0].source.label));
+    if (browse && variants[0].item.type !== "show") {
+      const menu = el("details", "nf-card-actions");
+      const trigger = el("summary", "", "···");
+      trigger.setAttribute("aria-label", "More actions for " + variants[0].item.title);
+      menu.append(trigger, save);
+      wrap.append(menu);
+    } else wrap.append(save);
     choose(index);
     return wrap;
   }
@@ -266,7 +314,26 @@ export function combinedView(root, sources, controls, { batch, engine, state = {
   async function render() {
     if (disposed) return;
     const current = ++generation;
-    tabsByMode.forEach((b, id) => b.setAttribute("aria-pressed", String(mode === id)));
+    tabsByMode.forEach((b, id) => b.setAttribute("aria-pressed", String(mode === id && sourceId == null)));
+    if (browse) {
+      for (const [id, tab] of sourceTabs) if (!sources.some(source => source.id === id)) {
+        tab.remove();
+        sourceTabs.delete(id);
+      }
+      for (const source of sources) {
+        if (!sourceTabs.has(source.id)) {
+          const tab = button(source.label, () => {
+            sourceId = state.sourceId = source.id;
+            switchTo("home");
+          });
+          sourceTabs.set(source.id, tab);
+          tabs.insertBefore(tab, tabsByMode.get("watchlist"));
+        }
+        sourceTabs.get(source.id).setAttribute("aria-pressed", String(mode === "home" && source.id === sourceId));
+      }
+      if (device && !device.isConnected && device.parentElement !== tabs) tabs.insertBefore(device, tabsByMode.get("watchlist"));
+      heading.textContent = ({ movies: "Movies", shows: "Series", resume: "Continue Watching" })[mode] || "My Library";
+    }
     status.replaceChildren();
     for (const source of sources) {
       const entry = entries.get(source.id);
@@ -296,26 +363,32 @@ export function combinedView(root, sources, controls, { batch, engine, state = {
     const focusControl = focused?.matches("select") ? "select" : focused?.matches(".nf-open") ? ".nf-open" : "button[aria-pressed]";
     const rails = [];
     for (const row of result.rows || []) {
+      if (["movies", "shows"].includes(mode) && row.section !== mode) continue;
       const groups = row.groups.flatMap(group => {
         const variants = group.variants.map(variant => {
           const local = cards.get(row.section)?.get(refKey(variant.reference));
           return local && { ...local, ...variant };
         });
-        return variants.length && variants.every(Boolean) ? [card(group, variants)] : [];
+        return variants.length && variants.every(Boolean) ? [card(group, variants, row.section)] : [];
       });
       if (!groups.length) continue;
       const grid = el("div", "nf-grid");
       grid.dataset.section = row.section;
       if (mode === "home") grid.classList.add("nf-rail");
       grid.append(...groups);
-      next.append(el("h2", "", headings[row.section]), grid);
+      const heading = el("h2", "", headings[row.section]);
+      if (browse && mode === "home" && row.section === "resume" && groups.length > 4) {
+        const railHead = el("div", "nf-rail-head");
+        railHead.append(heading, button("See all", () => switchTo("resume")));
+        next.append(railHead, grid);
+      } else next.append(heading, grid);
       rails.push(grid);
     }
     if (!next.childElementCount) {
       const waiting = sources.some(s => !entries.get(s.id)?.done);
       next.append(el("p", "nf-empty", result.error ? "Library results could not be processed." :
         waiting ? "Loading libraries…" : request.sources.length ? "No titles here yet." :
-          sources.length ? "No libraries available. Check the sources above." : "Choose a library to begin."));
+          sources.length ? "No libraries available. Check your connected sources." : "Choose a library to begin."));
     }
     content.replaceChildren(next);
     for (const grid of rails) {
@@ -345,6 +418,7 @@ export function combinedView(root, sources, controls, { batch, engine, state = {
       entry.load?.abort();
       entries.delete(id);
     }
+    if (sourceId != null && !sources.some(source => source.id === sourceId)) sourceId = state.sourceId = undefined;
     render();
   }
 
@@ -374,7 +448,7 @@ export function combinedView(root, sources, controls, { batch, engine, state = {
       const load = new AbortController();
       const entry = { ...previous, source, load, error: null, done: false };
       entries.set(source.id, entry);
-      const request = { op: mode === "resume" ? "home" : mode, query };
+      const request = { op: ["resume", "movies", "shows"].includes(mode) ? "home" : mode, query };
       Promise.resolve().then(() => {
         if (!load.signal.aborted) return source.call(request, load.signal);
       }).then(result => {
@@ -412,7 +486,7 @@ export function combinedView(root, sources, controls, { batch, engine, state = {
   }));
   return {
     refresh(only) { loadSources(only ? [only] : sources); },
-    reconcile, invalidate,
+    reconcile, invalidate, switchTo,
     refreshReturned() {
       const source = returnedSource();
       if (source) invalidate(source);

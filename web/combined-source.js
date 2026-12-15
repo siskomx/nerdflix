@@ -33,7 +33,8 @@ export default function librarySession() {
       ["movie", "episode", "track"].includes(i.type)).map(i => ({
         id: i.id, type: i.type, title: i.title, artist: i.artist, year: i.year,
         season: i.season, episode: i.episode, tmdbId: i.tmdbId, resolution: i.resolution,
-        poster: i.poster, progress: i.progress, watchlist: !!i.watchlist,
+        poster: i.poster, backdrop: i.backdrop, progress: i.progress, presentation: i.presentation,
+        nextUp: !!i.nextUp, watchlist: !!i.watchlist,
       }));
   }
   function shows(rows) {
@@ -73,6 +74,11 @@ export default function librarySession() {
       } else if (op === "open" && (validId(id) || (typeof key === "string" && key.length > 0))) {
         if (!current()) return { error: "Profile changed" };
         location.hash = validId(id) ? "#/title/" + id : "#/show/" + encodeURIComponent(key);
+        data = {};
+      } else if (op === "play" && validId(id) && ["resume", "next", "play"].includes(command.action)) {
+        const item = await read("/api/media/" + id);
+        if (!current()) return { error: "Profile changed" };
+        window.dispatchEvent(new CustomEvent("nerdflix:library-play", { detail: { item, action: command.action } }));
         data = {};
       } else return { error: "Unsupported request" };
       return current() ? { data, profile: me.profileName, profileId: String(me.profile) } : { error: "Profile changed" };

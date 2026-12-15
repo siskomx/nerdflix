@@ -90,7 +90,7 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
     onNumber: suspend (String) -> Boolean = { false }, onPick: (LiveChannel) -> Unit = {},
     navigation: LiveZap = LiveZap(), favs: Set<String> = emptySet(), zapMode: String = "All",
     onFav: () -> Unit = {}, onZapMode: () -> Unit = {}, onNext: (Item) -> Unit = {},
-    queueNext: (Item) -> Item? = { null }, hidden: Boolean = false, onMini: () -> Unit = {},
+    queue: List<Item> = emptyList(), queueNext: (Item) -> Item? = { null }, hidden: Boolean = false, onMini: () -> Unit = {},
     onProgressSettled: () -> Unit = {}, profileAutoSkip: Boolean? = null, onProfileLook: (TvLook) -> Unit = {},
 ) {
     val ctx = LocalContext.current
@@ -495,12 +495,12 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
         if (!live && ctrl && !menu && !hidden && error.isEmpty()) {
             Text(detailClock(), Modifier.align(Alignment.TopEnd).padding(end = TvDesign.gutter, top = 27.dp),
                 color = Color.White, fontSize = 13.sp)
-            if (!isAudio) Column(Modifier.align(Alignment.BottomStart).fillMaxWidth()
+            if (!isAudio && !showPlaybackShortcuts && !pillsHasFocus && scrub == null) Column(Modifier.align(Alignment.BottomStart).fillMaxWidth()
                 .padding(start = TvDesign.gutter, end = TvDesign.gutter, bottom = 111.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(item.title, fontSize = 28.sp, fontWeight = FontWeight.Bold, maxLines = 1, color = Color.White)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    val facts = listOfNotNull(item.year?.toString(), item.resolution, item.certification,
+                    val facts = listOfNotNull(item.year?.toString(), item.genres.take(2).joinToString(" · ").ifBlank { null }, item.resolution, item.certification,
                         item.season?.let { "S$it E${item.episode ?: 0}" })
                     Text(facts.joinToString("  ·  "), fontSize = 13.sp, color = Color.White,
                         maxLines = 1, modifier = Modifier.weight(1f))
@@ -528,9 +528,12 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
             val metadata = player.mediaMetadata
             val duration = item.duration?.takeIf { it > 0 }
                 ?: (player.duration / 1000.0 + base).takeIf { player.duration != C.TIME_UNSET && it > 0 }
-            AudioNowPlaying(item, owner.image(item.poster, "w500") ?: item.art,
-                listOfNotNull(metadata.artist?.toString(), metadata.albumTitle?.toString()).joinToString("  ·  "),
-                now, duration?.takeIf { seekable }, queueNext(item), { onNext(it) })
+            val artwork = remember(item.art, item.poster) {
+                item.art?.let { runCatching { owner.absolute(it) }.getOrNull() } ?: owner.image(item.poster, "w500")
+            }
+            AudioNowPlaying(item, artwork,
+                listOfNotNull(item.artist ?: metadata.artist?.toString(), item.album ?: metadata.albumTitle?.toString()).joinToString("  ·  "),
+                now, duration?.takeIf { seekable }, queueNext(item), onNext, queue, owner)
         }
         if (radio) Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(item.title, fontSize = 28.sp)
@@ -871,8 +874,22 @@ private fun transportTime(seconds: Double): String {
 @Composable
 private fun BoxScope.AudioNowPlaying(
     item: Item, artwork: String?, byline: String, position: Double, duration: Double?,
-    next: Item?, onNext: (Item) -> Unit,
+    next: Item?, onNext: (Item) -> Unit, queue: List<Item>, owner: Api.PlaybackOwner,
 ) {
+    var queueOpen by remember { mutableStateOf(false) }
+    var saved by remember(item) { mutableStateOf(item.watchlist) }
+    var updating by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    if (queueOpen && queue.isNotEmpty()) {
+        val current = queue.indexOfFirst { it.id == item.id && it.source?.owner == item.source?.owner }
+        PickerDialog("Play queue", queue.mapIndexed { index, track ->
+            index.toString() to listOfNotNull(track.title, track.artist).joinToString("  ·  ")
+        }, current.toString(), { queueOpen = false }) { index ->
+            queueOpen = false
+            queue.getOrNull(index.toInt())?.let(onNext)
+        }
+    }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val inset = maxWidth * 0.48f + 5.dp
         val coverSize = minOf(maxWidth * 0.36f, (maxHeight * 0.64f))
@@ -884,10 +901,10 @@ private fun BoxScope.AudioNowPlaying(
             AsyncImage(artwork, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             if (artwork == null) Text("♫", fontSize = 72.sp, color = Color.White.copy(alpha = 0.7f))
         }
-        Column(Modifier.align(Alignment.TopStart).padding(start = inset, top = maxHeight * 0.21f, end = TvDesign.gutter),
+        Column(Modifier.align(Alignment.TopStart).padding(start = inset, top = maxHeight * 0.16f, end = TvDesign.gutter),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("NOW PLAYING", fontSize = 12.sp, letterSpacing = 1.8.sp, color = Color(0xFFC0CCDD), fontWeight = FontWeight.Bold)
-            Text(item.title, fontSize = 37.sp, lineHeight = 42.sp, maxLines = 2, fontWeight = FontWeight.Bold, color = Color.White)
+            Text(item.title, fontSize = 34.sp, lineHeight = 36.sp, maxLines = 2, fontWeight = FontWeight.Bold, color = Color.White)
             if (byline.isNotBlank()) Text(byline, fontSize = 16.sp, maxLines = 1, color = Color(0xFFC0CCDD))
         }
         if (duration != null) Row(
@@ -897,9 +914,33 @@ private fun BoxScope.AudioNowPlaying(
             Text(transportTime(position), fontSize = 13.sp, color = Color.White)
             Text(transportTime(duration), fontSize = 13.sp, color = Color.White)
         }
+        Row(Modifier.align(Alignment.BottomStart).padding(start = inset, end = TvDesign.gutter, bottom = 104.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (item.type == "track" && item.id > 0) {
+                Pill(if (failed) "Retry save" else if (saved) "♥ Saved" else "♡ Save", selected = saved) {
+                    if (!updating) {
+                        updating = true
+                        scope.launch {
+                            try {
+                                Api.setWatchlist(owner, item.id, !saved)
+                                saved = !saved
+                                failed = false
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                failed = true
+                            } finally {
+                                updating = false
+                            }
+                        }
+                    }
+                }
+            }
+            if (queue.isNotEmpty()) Pill("Queue  ·  " + queue.size) { queueOpen = true }
+        }
         next?.let { candidate ->
             DetailButton("Up next   ·   ${candidate.title}   ›", { onNext(candidate) },
-                Modifier.align(Alignment.BottomStart).padding(start = inset, end = TvDesign.gutter, bottom = 100.dp))
+                Modifier.align(Alignment.BottomStart).padding(start = inset, end = TvDesign.gutter, bottom = 45.dp))
         }
     }
 }

@@ -33,10 +33,19 @@ import java.net.URL
     val watchlist: Boolean = false,
     val webMirror: Int = 0,
     val presentation: TitlePresentation? = null,
+    val showKey: String? = null, val genres: List<String> = emptyList(),
+    val artist: String? = null, val album: String? = null,
 ) {
     val label get() = if (season != null) "$title  S$season·E$episode" else title
 }
-@Serializable data class Show(val key: String, val title: String, val poster: String? = null, val episodes: Int = 0, val seasons: Int = 0, val backdrop: String? = null, val year: Int? = null)
+// Legacy hosts predate the Rust presentation decision.
+internal fun Item.opensDetails() = type == "movie" && when (presentation?.action) {
+    "details" -> true
+    "play", "resume", "next" -> false
+    else -> !nextUp && progress?.resumable != true
+}
+
+@Serializable data class Show(val key: String, val title: String, val poster: String? = null, val episodes: Int = 0, val seasons: Int = 0, val backdrop: String? = null, val year: Int? = null, val genres: List<String> = emptyList())
 @Serializable data class Album(val key: String, val album: String, val artist: String, val tracks: Int = 0, val art: String? = null)
 @Serializable data class ItemList(val items: List<Item> = emptyList())
 @Serializable data class Season(val season: Int, val episodes: List<Item> = emptyList())
@@ -44,8 +53,12 @@ import java.net.URL
 @Serializable data class PersonShow(val key: String, val title: String, val poster: String? = null)
 @Serializable data class PersonInfo(val name: String, val bio: String = "", val born: String? = null, val place: String? = null, val movies: List<Item> = emptyList(), val shows: List<PersonShow> = emptyList())
 @Serializable data class Meta(val cast: List<Person> = emptyList(), val crew: List<Person> = emptyList(), val tagline: String? = null)
-@Serializable data class ShowDetail(val title: String, val overview: String? = null, val seasons: List<Season> = emptyList(), val meta: Meta? = null)
-@Serializable data class MovieDetail(val id: Int, val title: String, val year: Int? = null, val overview: String? = null, val backdrop: String? = null, val meta: Meta? = null, val similar: List<Item> = emptyList())
+@Serializable data class SeriesTarget(val id: Int, val action: String)
+@Serializable data class ShowDetail(val title: String, val overview: String? = null, val seasons: List<Season> = emptyList(), val meta: Meta? = null,
+    val backdrop: String? = null, val poster: String? = null, val genres: List<String> = emptyList(), val target: SeriesTarget? = null)
+@Serializable data class MediaVersion(val id: Int, val resolution: String? = null, val size: Long? = null)
+@Serializable data class MovieDetail(val id: Int, val title: String, val year: Int? = null, val overview: String? = null, val backdrop: String? = null, val meta: Meta? = null, val similar: List<Item> = emptyList(),
+    val versions: List<MediaVersion> = emptyList(), val genres: List<String> = emptyList(), val tagline: String? = null)
 @Serializable data class Because(val because: String, val items: List<Item> = emptyList())
 @Serializable data class Slot(val start: Long, val end: Long = 0, val stop: Long = 0, val title: String = "", val desc: String = "", val item: Item? = null)
 @Serializable data class LibNow(val start: Long, val end: Long, val item: Item, val offset: Double = 0.0)

@@ -51,6 +51,8 @@ pub struct Settings {
     mode: HostMode,
     running: bool,
     media_folder: Option<String>,
+    media_names: Vec<String>,
+    title_count: Option<u64>,
     lan: Option<nerdflix_server::LanStatus>,
     lan_addresses: Vec<Ipv4Addr>,
     devices: Option<Vec<Device>>,
@@ -164,23 +166,41 @@ pub async fn settings(app: &AppHandle, action: SettingsAction) -> Result<Setting
     }
     let current = state.host.as_ref().map(|host| host.status());
     let running = current.as_ref().is_some_and(|status| status.running);
-    if devices.is_none()
-        && let Some(host) = state.host.as_ref().filter(|_| running)
+    let mut title_count = None;
+    if let Some(host) = state.host.as_ref().filter(|_| running)
         && let Ok(admin) = LocalAdmin::new(app, host).await
     {
-        devices = admin.devices().await.ok();
+        let (paired, titles) = tokio::join!(
+            async {
+                if devices.is_none() {
+                    admin.devices().await.ok()
+                } else {
+                    None
+                }
+            },
+            admin.title_count(),
+        );
+        devices = devices.or(paired);
+        title_count = titles;
     }
-    let media_folder =
+    let saved =
         crate::sharing_resume::load::<SavedSources>(&data_directory(app)?.join("sources.bin"))
             .await
             .ok()
             .flatten()
-            .and_then(|saved| saved.folder)
-            .map(|folder| folder.to_string_lossy().into_owned());
+            .unwrap_or_default();
     Ok(Settings {
         mode: state.mode,
         running,
-        media_folder,
+        media_folder: saved
+            .folder
+            .map(|folder| folder.to_string_lossy().into_owned()),
+        media_names: saved
+            .webdav
+            .into_iter()
+            .map(|library| library.address)
+            .collect(),
+        title_count,
         lan: current.and_then(|status| status.lan),
         lan_addresses: if running {
             nerdflix_server::private_lan_addresses()
@@ -240,6 +260,20 @@ impl LocalAdmin {
         self.client
             .request(method, format!("{}/api/{route}", self.origin))
             .bearer_auth(&self.credentials.admin)
+    }
+
+    async fn title_count(&self) -> Option<u64> {
+        let home: Value = self
+            .request(Method::GET, "home")
+            .send()
+            .await
+            .ok()?
+            .error_for_status()
+            .ok()?
+            .json()
+            .await
+            .ok()?;
+        home["stats"]["items"].as_u64()
     }
 
     async fn devices(&self) -> Result<Vec<Device>, String> {
@@ -373,6 +407,66 @@ pub async fn show(app: &AppHandle) -> Result<(), String> {
         choose(app).await?;
     }
     Ok(())
+}
+
+pub async fn open_section(app: &AppHandle, section: &str) -> Result<(), String> {
+    let state = app.state::<LocalHost>();
+    let state = state.0.lock().await;
+    let status = state
+        .host
+        .as_ref()
+        .map(|host| host.status())
+        .filter(|status| status.running)
+        .ok_or("Start the server on this PC first.")?;
+    let player = app
+        .get_webview_window("local-player")
+        .ok_or("The local library is unavailable.")?;
+    let url = tauri::Url::parse(&format!("http://{}/#{}", status.address, section))
+        .map_err(|_| "The local library address is unavailable.")?;
+    player
+        .navigate(url)
+        .map_err(|_| "Could not open the local library.")?;
+    crate::activate(app, player.label());
+    Ok(())
+}
+
+pub async fn scan(app: &AppHandle) -> Result<(), String> {
+    let state = app.state::<LocalHost>();
+    let state = state.0.lock().await;
+    let host = state
+        .host
+        .as_ref()
+        .filter(|host| host.status().running)
+        .ok_or("Start the server before scanning the library.")?;
+    let saved: SavedSources =
+        crate::sharing_resume::load(&data_directory(app)?.join("sources.bin"))
+            .await?
+            .unwrap_or_default();
+    if saved.folder.is_none() && saved.webdav.is_empty() {
+        return Err("Add a media source before scanning.".into());
+    }
+    let mut unavailable = saved.restore_webdav(host, None).await;
+    if saved.folder.is_some() {
+        let result = LocalAdmin::new(app, host)
+            .await?
+            .request(Method::POST, "scan")
+            .timeout(Duration::from_secs(120))
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status);
+        match result {
+            Ok(response) => match response.json::<Value>().await {
+                Ok(scan) if scan["offline"].as_array().is_some_and(Vec::is_empty) => {}
+                _ => unavailable += 1,
+            },
+            Err(_) => unavailable += 1,
+        }
+    }
+    match unavailable {
+        0 => Ok(()),
+        1 => Err("One media source could not be refreshed.".into()),
+        count => Err(format!("{count} media sources could not be refreshed.")),
+    }
 }
 
 async fn choose(app: &AppHandle) -> Result<(), String> {

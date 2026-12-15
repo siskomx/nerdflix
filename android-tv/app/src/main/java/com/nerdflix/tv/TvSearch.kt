@@ -31,7 +31,7 @@ import java.net.URLEncoder
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-fun SearchTab(onPlay: (Item) -> Unit, onShow: (String) -> Unit, onMovie: (Item) -> Unit = onPlay) {
+fun SearchTab(onPlay: (Item) -> Unit, onShow: (String) -> Unit, onMovie: (Item) -> Unit = onPlay, onSearchLibraries: ((String) -> Unit)? = null) {
     var query by rememberSaveable { mutableStateOf("") }
     var recent by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var previousResult by rememberSaveable { mutableStateOf<String?>(null) }
@@ -89,7 +89,7 @@ fun SearchTab(onPlay: (Item) -> Unit, onShow: (String) -> Unit, onMovie: (Item) 
             "episode" -> "Episode"
             "track" -> "Music"
             else -> null
-        }, art) { select("i${item.id}") { if (item.type == "movie") onMovie(item) else onPlay(item) } }
+        }, art) { select("i${item.id}") { if (item.opensDetails()) onMovie(item) else onPlay(item) } }
     }
     val exploring = term.length < 2 && genre.isEmpty()
     val cells = when {
@@ -120,7 +120,7 @@ fun SearchTab(onPlay: (Item) -> Unit, onShow: (String) -> Unit, onMovie: (Item) 
                 TvTextField(query, ::change, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
                     textStyle = TextStyle(color = colours.onSurface, fontSize = 17.sp),
                     cursorBrush = SolidColor(colours.onSurface),
-                    decorationBox = { inner -> if (query.isEmpty()) Text("Search your libraries", fontSize = 17.sp, color = TvMuted); inner() })
+                    decorationBox = { inner -> if (query.isEmpty()) Text("Search this library", fontSize = 17.sp, color = TvMuted); inner() })
                 Box(Modifier.fillMaxWidth().height(2.dp).background(colours.primary))
             }
             Spacer(Modifier.height(4.dp))
@@ -147,8 +147,17 @@ fun SearchTab(onPlay: (Item) -> Unit, onShow: (String) -> Unit, onMovie: (Item) 
         LazyColumn(Modifier.weight(1f).fillMaxHeight(), state = resultsState, contentPadding = PaddingValues(bottom = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
-                Text(if (exploring) "Explore your library" else genre.ifBlank { "Search results" },
-                    fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(if (exploring) "Explore your library" else genre.ifBlank { "Search results" },
+                            fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                        Api.selectedServer()?.let { Text(it.label, color = TvMuted, fontSize = TvDesign.caption,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    }
+                    if (onSearchLibraries != null && genre.isEmpty()) {
+                        Pill("Search libraries") { onSearchLibraries(term) }
+                    }
+                }
             }
             if (cells.isEmpty()) item {
                 Text(when {

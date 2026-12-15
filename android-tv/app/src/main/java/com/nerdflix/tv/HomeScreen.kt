@@ -1,6 +1,8 @@
 package com.nerdflix.tv
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
@@ -30,6 +32,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontFamily
 import androidx.tv.material3.CardDefaults
@@ -58,7 +62,6 @@ internal fun HomeScreen(
     onSignedOut: () -> Unit,
     onMovie: (Item) -> Unit = onPlay,
     coverflow: Boolean = false,
-    kids: Boolean = false,
 ) {
     val owner = remember { Api.mediaOwner("home", "") }
     val stateKey = owner.connection?.owner?.let { "home/${it.serverId}/${it.profileId}" } ?: "home"
@@ -115,11 +118,7 @@ internal fun HomeScreen(
     val listState = homeStates.getOrPut(stateKey) { LazyListState() }
     val rows = if (continued == null) h.rows else listOf(continued) + h.rows.filterNot { it == continued }
     fun open(item: Item) {
-        when (item.presentation?.action) {
-            "resume", "next", "play" -> onPlay(item)
-            "details" -> if (item.type == "movie") onMovie(item) else onPlay(item)
-            else -> if (item.nextUp || item.progress?.resumable == true || item.type != "movie") onPlay(item) else onMovie(item)
-        }
+        if (item.opensDetails()) onMovie(item) else onPlay(item)
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -134,7 +133,7 @@ internal fun HomeScreen(
                 CoverItem("h${m.id}", m.label, m.homeFacts(), Api.image(m), onPlay = { onPlay(m) }, onOpen = { open(m) })
             }, stateKey, coverHeight = 130.dp)
         } else if (spotlight != null) item("spotlight") {
-            HomeSpotlight(spotlight, owner, stateKey, onPlay, onMovie, onSignedOut, kids) { notice = it }
+            HomeSpotlight(spotlight, owner, stateKey, onPlay, onMovie, onSignedOut) { notice = it }
         }
         if (notice.isNotEmpty()) item { Text(notice, Modifier.padding(horizontal = TvDesign.gutter)) }
         if (error.isNotEmpty()) item {
@@ -226,8 +225,8 @@ internal fun CinematicBackdrop(image: String?, modifier: Modifier = Modifier) {
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun HomeSpotlight(item: Item, owner: Api.PlaybackOwner, stateKey: String,
-    onPlay: (Item) -> Unit, onMovie: (Item) -> Unit, onSignedOut: () -> Unit, kids: Boolean, onNotice: (String) -> Unit) {
+internal fun HomeSpotlight(item: Item, owner: Api.PlaybackOwner, stateKey: String,
+    onPlay: (Item) -> Unit, onMovie: (Item) -> Unit, onSignedOut: () -> Unit, kids: Boolean = false, onNotice: (String) -> Unit) {
     val mediaOwner = if (item.source == null) owner else Api.playbackOwner(item)
     val scope = rememberCoroutineScope()
     val overrides = remember(stateKey) { mutableStateMapOf<Int, Boolean>() }
@@ -239,19 +238,22 @@ private fun HomeSpotlight(item: Item, owner: Api.PlaybackOwner, stateKey: String
         verticalArrangement = Arrangement.Bottom) {
         val titleSize = when {
             kids || item.title.length > 24 -> TvDesign.title
-            item.title.length > 12 -> 46.sp
-            else -> 64.sp
+            item.title.length > 12 -> 53.sp
+            else -> 76.sp
         }
+        if (kids) Text("KIDS", color = TvMuted, fontSize = 12.sp, letterSpacing = 2.sp, fontWeight = FontWeight.Bold)
         Text(if (kids) item.title else item.title.uppercase(), Modifier.fillMaxWidth(.6f),
-            fontSize = titleSize, lineHeight = titleSize, letterSpacing = (-1).sp,
-            fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            fontSize = titleSize, lineHeight = titleSize, letterSpacing = if (kids) (-1).sp else 1.sp,
+            fontFamily = if (kids) FontFamily.SansSerif else tvHeroFont, fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.height(8.dp))
-        Text(item.homeFacts(), Modifier.fillMaxWidth(.56f), color = TvMuted,
-            fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        HeroFacts(listOfNotNull(item.episodeLabel(), item.year?.toString(), item.continueLabel(),
+            item.durationLabel()?.takeIf { !resume && !item.nextUp }, item.genres.firstOrNull()),
+            item.certification, item.resolution)
         if (!item.overview.isNullOrBlank()) {
             Spacer(Modifier.height(10.dp))
             Text(item.overview, Modifier.fillMaxWidth(.48f), fontSize = 15.sp,
-                lineHeight = 21.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                lineHeight = 21.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                style = TextStyle(lineBreak = LineBreak.Paragraph))
         }
         Spacer(Modifier.height(16.dp))
         Row(Modifier.focusProperties {
@@ -264,7 +266,7 @@ private fun HomeSpotlight(item: Item, owner: Api.PlaybackOwner, stateKey: String
                 Text(if (resume) "▶  Resume" else if ((item.presentation?.action == "next" || item.nextUp)) "▶  Next episode" else "▶  Play")
             }
             if (item.type == "movie") {
-                Button(onClick = { FocusMemory.remember(stateKey, "hero/details"); onMovie(item) },
+                if (!kids) Button(onClick = { FocusMemory.remember(stateKey, "hero/details"); onMovie(item) },
                     modifier = FocusMemory.modifier(stateKey, "hero/details")) { Text("ⓘ  Details") }
                 Button(onClick = {
                     if (!pending) {
@@ -291,6 +293,23 @@ private fun HomeSpotlight(item: Item, owner: Api.PlaybackOwner, stateKey: String
                 }
             }
         }
+    }
+}
+
+internal val tvHeroFont = FontFamily(android.graphics.Typeface.create("sans-serif-condensed", android.graphics.Typeface.BOLD))
+
+@Composable
+internal fun HeroFacts(facts: List<String>, certification: String? = null, resolution: String? = null) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        val text = facts.filter { it.isNotBlank() }.joinToString("  ·  ")
+        if (text.isNotEmpty()) Text(text, Modifier.weight(1f, fill = false), color = TvMuted,
+            fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        listOfNotNull(certification, resolution?.let { if (it == "2160p") "4K" else it })
+            .filter { it.isNotBlank() }.forEach { label ->
+                Text(label, Modifier.border(1.dp, TvMuted.copy(alpha = .75f), RoundedCornerShape(3.dp))
+                    .padding(horizontal = 5.dp, vertical = 1.dp), color = TvInk,
+                    fontWeight = FontWeight.Bold, fontSize = 10.sp, maxLines = 1)
+            }
     }
 }
 

@@ -4,12 +4,16 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.content.res.ColorStateList
 import android.widget.ImageView
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import android.os.Bundle
 import android.app.AlertDialog
 import android.view.View
+import android.view.Gravity
 import androidx.activity.result.contract.ActivityResultContracts
 import org.json.JSONObject
 import android.widget.Button
@@ -25,6 +29,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.lifecycleScope
@@ -421,17 +426,22 @@ class ServerActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         HostEntry.track(this)
         pendingDocument = savedInstanceState?.getString("pendingDocument")
+        val tvSettings = intent.getBooleanExtra(HostEntry.TV_SETTINGS, false)
+        fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+        fun rounded(vararg colors: Int) = GradientDrawable(GradientDrawable.Orientation.TL_BR, colors).apply {
+            cornerRadius = dp(13).toFloat()
+        }
         title = "My server"
         val titleView = TextView(this).apply { text = "My server"; textSize = 28f; setTextColor(Color.WHITE) }
         val message = TextView(this).apply { textSize = 16f; setTextColor(Color.LTGRAY); accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
         libraryMessage = TextView(this).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
         val library = Button(this).apply {
-            text = "Add media from this device"
+            text = if (tvSettings) "＋  Add media" else "Add media from this device"
             setOnClickListener { chooseDocuments() }
         }
         val webDav = Button(this).apply { text = "Add WebDAV library"; setOnClickListener { chooseWebDav() } }
         val refresh = Button(this).apply {
-            text = "Scan libraries again"
+            text = if (tvSettings) "↻  Scan library" else "Scan libraries again"
             setOnClickListener { refreshReadOnlyLibraries() }
         }
         val encoderMessage = TextView(this)
@@ -481,7 +491,10 @@ class ServerActivity : ComponentActivity() {
             text = "Enable LAN sharing"
             setOnClickListener { if (HostSession.state.value.lan == null) chooseLan() else share("", 0, "") }
         }
-        val pair = Button(this).apply { text = "Pair a device by code"; setOnClickListener { pair() } }
+        val pair = Button(this).apply {
+            text = if (tvSettings) "Pair a device   ›" else "Pair a device by code"
+            setOnClickListener { pair() }
+        }
         val qr = Button(this).apply { text = "Show pairing QR code"; setOnClickListener { showLanCode() } }
         val devices = Button(this).apply { text = "Paired devices"; setOnClickListener { devices() } }
         fun openLibrary(label: String, mode: String) = Button(this).apply {
@@ -503,66 +516,161 @@ class ServerActivity : ComponentActivity() {
         }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            val inset = (24 * resources.displayMetrics.density).toInt()
-            setPadding(inset, inset, inset, inset)
-            addView(titleView)
-            addView(message)
-            addView(libraryMessage)
+            val inset = dp(24)
+            setPadding(inset, if (tvSettings) 0 else inset, inset, inset)
+            if (!tvSettings) {
+                addView(titleView)
+                addView(message)
+                addView(libraryMessage)
+            }
+        }
+        fun styleButton(view: Button, primary: Boolean = false) {
+            view.isAllCaps = false
+            view.minHeight = dp(44)
+            view.setTextColor(ColorStateList(
+                arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf(android.R.attr.state_focused), intArrayOf()),
+                intArrayOf(Color.LTGRAY, Color.BLACK, Color.WHITE)
+            ))
+            view.backgroundTintList = ColorStateList(
+                arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf(android.R.attr.state_focused), intArrayOf()),
+                intArrayOf(Color.rgb(43, 43, 43), Color.WHITE,
+                    if (primary) Color.rgb(190, 34, 48) else Color.rgb(43, 55, 68))
+            )
+        }
+        fun heading(label: String) = TextView(this).apply {
+            text = label
+            setTextColor(Color.WHITE)
+            textSize = 20f
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(0, dp(16), 0, dp(8))
         }
         fun section(label: String, vararg views: View) = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(TextView(context).apply {
-                text = label
-                setTextColor(Color.WHITE)
-                textSize = 20f
-                setPadding(0, (16 * resources.displayMetrics.density).toInt(), 0, 0)
-            })
+            addView(heading(label))
             for (view in views) {
-                if (view is Button && view !is CheckBox) {
-                    view.isAllCaps = false
-                    view.isAllCaps = false
-                    view.minHeight = (48 * resources.displayMetrics.density).toInt()
-                    view.setTextColor(android.content.res.ColorStateList(
-                        arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf(android.R.attr.state_focused), intArrayOf()),
-                        intArrayOf(Color.LTGRAY, Color.BLACK, Color.WHITE)
-                    ))
-                    view.backgroundTintList = android.content.res.ColorStateList(
-                        arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf(android.R.attr.state_focused), intArrayOf()),
-                        intArrayOf(Color.rgb(43, 43, 43), Color.WHITE,
-                            if (view === start || view === open) Color.rgb(190, 34, 48) else Color.rgb(56, 56, 60))
-                    )
-                }
+                if (view is Button && view !is CheckBox) styleButton(view, view === start || view === open)
                 addView(view)
             }
             content.addView(this)
         }
-        section("Server controls", start, open, mesh)
-        val mediaSources = section("My media", library, refresh, webDav)
-        val sharingControls = section("Share on my home network", lan, pair, qr, devices)
-        val advanced = Button(this).apply { text = "Show advanced settings" }
-        section("More options", advanced)
-        val dvr = section("Live TV and recordings", enableDvr, tuner)
+        val runningLabel = TextView(this).apply { textSize = 14f }
+        val network = Switch(this).apply {
+            text = "Allow other devices to connect"
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER_VERTICAL
+            minHeight = dp(45)
+            setOnClickListener {
+                isChecked = HostSession.state.value.lan != null
+                lan.performClick()
+            }
+        }
+        val mediaSources: View
+        val sharingControls: View
+        val advanced = Button(this).apply { text = "Advanced settings   ›" }
+        val dvr: View
+        if (tvSettings) {
+            listOf(start, library, refresh, stop, pair, qr, devices, advanced).forEach { styleButton(it) }
+            content.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = rounded(Color.rgb(24, 57, 62), Color.rgb(25, 34, 49))
+                setPadding(dp(20), dp(16), dp(20), dp(15))
+                addView(runningLabel)
+                titleView.setTypeface(titleView.typeface, Typeface.BOLD)
+                addView(titleView)
+                addView(message)
+                addView(LinearLayout(this@ServerActivity).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(0, dp(6), 0, 0)
+                    addView(start)
+                    addView(library)
+                    addView(refresh)
+                    addView(stop)
+                })
+            })
+            content.addView(heading("Home network"))
+            sharingControls = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = rounded(Color.rgb(22, 29, 40), Color.rgb(22, 29, 40))
+                setPadding(dp(14), dp(6), dp(14), dp(6))
+                addView(network)
+                addView(pair)
+                addView(devices)
+            }.also(content::addView)
+            content.addView(advanced)
+            content.addView(libraryMessage)
+            mediaSources = section("Media and access", open, mesh, webDav, qr)
+            dvr = section("Live TV and recordings", enableDvr, tuner)
+        } else {
+            section("Server controls", start, open, mesh)
+            mediaSources = section("My media", library, refresh, webDav)
+            sharingControls = section("Share on my home network", lan, pair, qr, devices)
+            section("More options", advanced)
+            dvr = section("Live TV and recordings", enableDvr, tuner)
+        }
         val diagnostics = section("Diagnostics", encoder, encoderMessage)
+        var showAdvanced = false
         dvr.visibility = View.GONE
         diagnostics.visibility = View.GONE
         advanced.setOnClickListener {
-            val show = dvr.visibility == View.GONE
-            dvr.visibility = if (show) View.VISIBLE else View.GONE
+            showAdvanced = !showAdvanced
+            dvr.visibility = if (showAdvanced) View.VISIBLE else View.GONE
             diagnostics.visibility = dvr.visibility
-            advanced.text = if (show) "Hide advanced settings" else "Show advanced settings"
+            advanced.text = if (showAdvanced) "Hide advanced settings" else "Advanced settings   ›"
+            if (tvSettings) mediaSources.visibility = if (showAdvanced && HostSession.state.value.address != null) View.VISIBLE else View.GONE
         }
-        section("Switch back to watching", stop)
-        setContentView(ScrollView(this).apply {
+        if (!tvSettings) section("Switch back to watching", stop)
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
             fitsSystemWindows = true
             setBackgroundColor(Color.rgb(13, 13, 13))
             addView(content)
-        })
+        }
+        if (tvSettings) {
+            scroll.setBackgroundColor(Color.TRANSPARENT)
+            setContentView(LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = rounded(Color.rgb(12, 15, 20), Color.rgb(22, 31, 43))
+                setPadding(dp(48), dp(16), dp(24), 0)
+                addView(Button(this@ServerActivity).apply {
+                    text = "←  Settings"
+                    styleButton(this)
+                    setOnClickListener { finish() }
+                }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(44)))
+                addView(LinearLayout(this@ServerActivity).apply {
+                    setPadding(0, dp(14), 0, 0)
+                    addView(LinearLayout(this@ServerActivity).apply {
+                        orientation = LinearLayout.VERTICAL
+                        addView(heading("Settings"))
+                        listOf("Account & profiles", "Appearance & playback", "My libraries", "Servers & devices", "Live TV", "Advanced")
+                            .forEach { label ->
+                                addView(Button(this@ServerActivity).apply {
+                                    text = label
+                                    gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                                    styleButton(this, label == "Servers & devices")
+                                    setOnClickListener {
+                                        HostEntry.selectSettingsPage(label)
+                                        finish()
+                                    }
+                                }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(44)))
+                            }
+                    }, LinearLayout.LayoutParams(dp(225), LinearLayout.LayoutParams.MATCH_PARENT))
+                    addView(scroll, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
+                }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+            })
+            (if (HostSession.state.value.address != null) library else start).requestFocus()
+        } else setContentView(scroll)
         lifecycleScope.launch {
             HostSession.state.collect { status ->
                 indexPendingDocument()
                 val running = status.address != null
                 val sharing = status.lan?.let { "Sharing on your network at $it" } ?: "Only this device can connect."
-                message.text = listOfNotNull(
+                runningLabel.text = if (running) "● Running on this TV" else status.phase
+                runningLabel.setTextColor(if (running) Color.rgb(156, 231, 201) else Color.LTGRAY)
+                if (tvSettings) titleView.text = getSharedPreferences("host_display", MODE_PRIVATE)
+                    .getString("name", "Nerdflix TV") ?: "Nerdflix TV"
+                message.text = if (tvSettings) listOfNotNull(status.error,
+                    if (running) "Keep Nerdflix open while sharing or recording." else "Start the server to add media.",
+                ).joinToString("\n") else listOfNotNull(
                     if (running) "Running on this device" else status.phase,
                     status.error,
                     if (running) sharing else null,
@@ -575,6 +683,11 @@ class ServerActivity : ComponentActivity() {
                 mesh.visibility = sharingControls.visibility
                 start.visibility = if (running) View.GONE else View.VISIBLE
                 start.isEnabled = status.phase in setOf("Stopped", "Failed")
+                if (tvSettings) {
+                    library.visibility = sharingControls.visibility
+                    refresh.visibility = sharingControls.visibility
+                    network.isChecked = status.lan != null
+                }
                 stop.text = if (status.address != null || status.phase == "Starting")
                     "Stop server" else "Connect to a server"
                 stop.isEnabled = status.phase != "Stopping"
@@ -592,11 +705,12 @@ class ServerActivity : ComponentActivity() {
                     lanCodeAddress = null
                 }
                 devices.isEnabled = status.address != null
-                mediaSources.visibility = if (status.address != null) View.VISIBLE else View.GONE
+                mediaSources.visibility = if (running && (!tvSettings || showAdvanced)) View.VISIBLE else View.GONE
                 enableDvr.isEnabled = status.phase in setOf("Stopped", "Failed")
                 tuner.visibility = if (status.dvr) View.VISIBLE else View.GONE
             }
         }
+        if (savedInstanceState == null && intent.getBooleanExtra(HostEntry.PAIR, false) && HostSession.state.value.lan != null) pair()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {

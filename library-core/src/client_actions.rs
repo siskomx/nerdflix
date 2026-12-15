@@ -1,5 +1,5 @@
 //! Actions shared by clients of the standalone and embedded servers.
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// Consume the server's profile-specific progress rather than applying a second resume threshold.
 pub fn title_presentation(item: &Value) -> Value {
@@ -32,6 +32,29 @@ pub fn title_presentation(item: &Value) -> Value {
         result["progressPercent"] = json!(100);
     }
     result
+}
+
+/// Choose the main series action from visible episodes in season/episode order.
+/// Earlier gaps do not displace the viewer's furthest progress.
+pub fn series_target(seasons: &[Value]) -> Option<Value> {
+    let episodes: Vec<_> = seasons
+        .iter()
+        .filter_map(|season| season["episodes"].as_array())
+        .flatten()
+        .collect();
+    let first = *episodes.first()?;
+    let touched = episodes
+        .iter()
+        .rposition(|ep| ep["progress"]["watched"] == true || ep["progress"]["resumable"] == true);
+    let (episode, action) = match touched {
+        None => (first, "play"),
+        Some(i) if episodes[i]["progress"]["watched"] != true => (episodes[i], "resume"),
+        Some(i) => match episodes.get(i + 1) {
+            Some(next) => (*next, "next"),
+            None => (first, "replay"),
+        },
+    };
+    Some(json!({"id": episode["id"].as_i64()?, "action": action}))
 }
 
 /// All three lists must already have been scoped to the same profile and server.
@@ -73,6 +96,34 @@ pub fn recording_action(status: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn series_progress_crosses_seasons_and_replays_after_finale() {
+        assert_eq!(series_target(&[]), None);
+        let mut seasons = vec![
+            json!({"episodes":[{"id":4},{"id":5}]}),
+            json!({"episodes":[{"id":7}]}),
+        ];
+        assert_eq!(
+            series_target(&seasons),
+            Some(json!({"id":4, "action":"play"}))
+        );
+        seasons[0]["episodes"][1]["progress"] = json!({"watched":true});
+        assert_eq!(
+            series_target(&seasons),
+            Some(json!({"id":7, "action":"next"}))
+        );
+        seasons[1]["episodes"][0]["progress"] = json!({"resumable":true});
+        assert_eq!(
+            series_target(&seasons),
+            Some(json!({"id":7, "action":"resume"}))
+        );
+        seasons[1]["episodes"][0]["progress"] = json!({"watched":true});
+        assert_eq!(
+            series_target(&seasons),
+            Some(json!({"id":4, "action":"replay"}))
+        );
+    }
 
     #[test]
     fn resume_precedence_and_unknown_durations() {

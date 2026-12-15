@@ -6,7 +6,7 @@ use axum::{
     http::Method,
     routing::{delete, get, post, put},
 };
-use nerdflix_library_core::client_actions::{spotlight_id, title_presentation};
+use nerdflix_library_core::client_actions::{series_target, spotlight_id, title_presentation};
 use rusqlite::{
     Connection, OptionalExtension, Params, params, params_from_iter, types::Value as SqlValue,
 };
@@ -193,6 +193,9 @@ fn item(row: &Value) -> Value {
         "language": row["language"], "resolution": resolution(row), "artist": row["artist"], "album": row["album"],
         "track": row["track"], "watchlist": row["wl"].as_i64() == Some(1),
     });
+    if kind == "episode" {
+        value["showKey"] = row["show_key"].clone();
+    }
     if let Some(id) = row["tmdb_id"].as_i64().filter(|id| *id > 0) {
         value["tmdbId"] = json!(id);
     }
@@ -839,7 +842,7 @@ async fn show(
         Ok(Json(json!({
             "key": key, "title": first["title"], "poster": first["poster"], "backdrop": first["backdrop"],
             "overview": first["overview"], "genres": decode(&first["genres"], json!([])),
-            "meta": decode(&first["meta"], Value::Null), "seasons": seasons,
+            "meta": decode(&first["meta"], Value::Null), "target": series_target(&seasons), "seasons": seasons,
         })))
     }).await
 }

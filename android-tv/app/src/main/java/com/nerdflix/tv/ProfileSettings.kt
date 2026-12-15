@@ -19,6 +19,7 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.LocalContext
@@ -88,6 +89,7 @@ internal fun ProfileSettings(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var page by remember(owner) { mutableStateOf(SettingsPage.Servers) }
+    val destination by HostEntry.settingsDestination.collectAsState()
     val sidebarFocus = remember(owner) { SettingsPage.entries.associateWith { FocusRequester() } }
     val panelFocus = remember(owner) { FocusRequester() }
     var enterPanel by remember(owner) { mutableStateOf(false) }
@@ -158,6 +160,13 @@ internal fun ProfileSettings(
     LaunchedEffect(owner) {
         withFrameNanos { }
         sidebarFocus.getValue(page).requestFocus()
+    }
+    LaunchedEffect(destination) {
+        val next = SettingsPage.entries.firstOrNull { it.label == destination } ?: return@LaunchedEffect
+        page = next
+        HostEntry.selectSettingsPage(null)
+        withFrameNanos { }
+        sidebarFocus.getValue(next).requestFocus()
     }
     LaunchedEffect(enterPanel, page) {
         if (enterPanel) {
@@ -453,6 +462,8 @@ private fun ServerSettings(
     onCombine: (() -> Unit)?,
 ) {
     val host by HostEntry.runningHost.collectAsState()
+    val sharing by HostEntry.sharingAddress.collectAsState()
+    val activity = LocalContext.current as? android.app.Activity
     val server = Api.selectedServer()
     val address = owner.connection?.origin ?: owner.origins.firstOrNull()
     val colours = MaterialTheme.colorScheme
@@ -461,28 +472,44 @@ private fun ServerSettings(
         TvSettingsDescription("Choose where to watch from and who can connect.")
         Column(Modifier.fillMaxWidth().background(colours.surface, RoundedCornerShape(12.dp)).padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            SettingsAction("Pair a device", if (host != null && onHostSettings != null) "Enter a six-digit code" else "Approval instructions") {
-                if (host != null && onHostSettings != null) onHostSettings() else pairingHelp = true
+            SettingsAction("Pair a device", when {
+                sharing != null && onHostSettings != null -> "Enter a six-digit code"
+                host != null && onHostSettings != null -> "Turn on home network sharing"
+                else -> "Approval instructions"
+            }) {
+                if (sharing != null && onHostSettings != null && activity != null) HostEntry.openTvSettings(activity, pair = true)
+                else if (host != null && onHostSettings != null && activity != null) HostEntry.openTvSettings(activity)
+                else pairingHelp = true
             }
             SettingsAction("Connected libraries", "${Api.servers().size} servers", onServer)
-            onAddLibrary?.let { SettingsAction("Connect another library", "", it) }
-        }
-        if (server != null || !address.isNullOrBlank()) {
-            TvSettingsDescription(listOfNotNull(server?.label, address).joinToString(" · "))
+            onAddLibrary?.let { SettingsAction("Connect another library", "Find nearby", it) }
         }
         if (onHostSettings != null) {
             SettingsLabel("This TV")
-            Column(Modifier.fillMaxWidth().background(colours.secondaryContainer, RoundedCornerShape(12.dp)).padding(18.dp),
+            Column(Modifier.fillMaxWidth().background(
+                Brush.horizontalGradient(listOf(Color(0xFF17383D), Color(0xFF192333))), RoundedCornerShape(14.dp),
+            ).padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(if (host == null) "Server stopped" else "● Server running", color = colours.onSecondaryContainer, fontSize = 13.sp)
+                Text(if (host == null) "Server stopped" else "● Server running",
+                    color = if (host == null) Color(0xFFDCE3F0) else Color(0xFF9CE7C9), fontSize = 13.sp)
                 Text(Api.servers().firstOrNull { it.local }?.label ?: "Nerdflix TV",
-                    color = colours.onSecondaryContainer, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                    color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                Text(when {
+                    sharing != null -> "Sharing on your home network"
+                    host != null -> "Only this TV can connect"
+                    else -> "Start the server to share media from this TV"
+                }, color = Color(0xFFDCE3F0), fontSize = 14.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    TvSettingsChoice(if (host == null) "Set up hosting" else "Manage server", onClick = onHostSettings)
+                    TvSettingsChoice(if (host == null) "Set up hosting" else "Manage server") {
+                        if (activity != null) HostEntry.openTvSettings(activity) else onHostSettings()
+                    }
                     onCombine?.let { TvSettingsChoice("Combine libraries", onClick = it) }
                 }
             }
         } else {
+            if (server != null || !address.isNullOrBlank()) {
+                TvSettingsDescription(listOfNotNull(server?.label, address).joinToString(" · "))
+            }
             TvSettingsDescription("This build runs as a client. Pair a server to browse its library.")
         }
     }

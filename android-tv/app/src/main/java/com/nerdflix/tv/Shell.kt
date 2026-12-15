@@ -69,7 +69,7 @@ private val destinations = linkedMapOf(
     "Home" to "Home", "Movies" to "Movies", "Shows" to "Series", "TV" to "Live TV", "Library" to "My Library",
 )
 private val librarySections = listOf(
-    listOf("Albums", "Radio", "Music videos", "Home videos", "Podcasts", "Playlists"),
+    listOf("Music", "Albums", "Radio", "Music videos", "Home videos", "Podcasts", "Playlists"),
     listOf("Web", "Collections", "YouTube", "Browser"),
     listOf("Reading", "Games"),
 )
@@ -262,7 +262,7 @@ internal fun TopBar(
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun NavTab(label: String, active: Boolean, preview: Boolean, modifier: Modifier, size: Int = 14, onSelect: () -> Unit) {
+internal fun NavTab(label: String, active: Boolean, preview: Boolean, modifier: Modifier, size: Int = 14, onSelect: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     val pick by rememberUpdatedState(onSelect)
     LaunchedEffect(focused, preview, active) {
@@ -435,7 +435,7 @@ fun MoviesTab(onOpen: (Item) -> Unit, onPlay: (Item) -> Unit = onOpen) {
         Load("movies|$q", { Api.movies(q) }) { list ->
             if (list.isEmpty()) Text(if (genre.isEmpty() && decade.isEmpty()) "No movies yet." else "No movies match. Change a filter above.", Modifier.padding(48.dp), color = TvMuted)
             else if (grid) MoviesWall(list, q, sort == "newest", genre.isEmpty() && decade.isEmpty(), onOpen, onPlay)
-            else Coverflow(list.map { m -> CoverItem("m${m.id}", m.title, listOfNotNull(m.year?.toString(), m.rating?.takeIf { it > 0 }?.let { "★ %.1f".format(it) }, m.duration?.takeIf { it > 0 }?.let { "${(it / 60).toInt()} min" }).joinToString(" · "), Api.image(m), onPlay = { onPlay(m) }, onOpen = { onOpen(m) }) }, "movies|$q", Modifier.fillMaxWidth(), coverHeight = 200.dp)
+            else Coverflow(list.map { m -> CoverItem("m${m.id}", m.title, listOfNotNull(m.year?.toString(), m.rating?.takeIf { it > 0 }?.let { "★ %.1f".format(it) }, m.duration?.takeIf { it > 0 }?.let { "${(it / 60).toInt()} min" }).joinToString(" · "), Api.image(m), onPlay = { onPlay(m) }, onOpen = { if (m.opensDetails()) onOpen(m) else onPlay(m) }) }, "movies|$q", Modifier.fillMaxWidth(), coverHeight = 200.dp)
         }
     }
     when (pick) {
@@ -518,16 +518,19 @@ fun AlbumScreen(album: Album, onPlay: (Item, List<Item>) -> Unit) {
 /** Who is watching: saved profiles on this TV, plus pairing another one or removing the current one. */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-fun ProfileScreen(onPick: (Account) -> Unit, onAdd: () -> Unit, onSignOut: () -> Unit) {
+fun ProfileScreen(onPick: (Account) -> Unit, onAdd: () -> Unit, onSignOut: () -> Unit,
+    onManage: (() -> Unit)? = null, child: Boolean = false) {
     val firstFocus = remember { FocusRequester() }
     var confirming by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         withFrameNanos { }
         firstFocus.requestFocus()
     }
-    val colors = listOf(Color(0xff186278), Color(0xff72467a), Color(0xff905134), Color(0xff365694))
-    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(26.dp, Alignment.CenterVertically)) {
+    val frame = RoundedCornerShape(18.dp)
+    val tile = RoundedCornerShape(14.dp)
+    Column(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.verticalGradient(
+        listOf(Color(0xFF1B2737), Color(0xFF0B0E13)))), horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(28.dp, Alignment.CenterVertically)) {
         NerdflixBrand()
         Text("Who's watching?", fontWeight = FontWeight.Bold, fontSize = 34.sp)
         LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = TvDesign.gutter, vertical = 8.dp),
@@ -537,13 +540,15 @@ fun ProfileScreen(onPick: (Account) -> Unit, onAdd: () -> Unit, onSignOut: () ->
                 val current = account?.token == Api.token
                 var focused by remember { mutableStateOf(false) }
                 val focus = if (index == 0) Modifier.focusRequester(firstFocus) else Modifier
-                Column(focus.width(118.dp).onFocusChanged { focused = it.hasFocus }
+                Column(focus.width(136.dp).onFocusChanged { focused = it.hasFocus }
+                    .semantics { selected = current }
                     .clickable { if (account == null) onAdd() else onPick(account) },
                     horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Box(Modifier.size(96.dp).border(3.dp, if (focused) Color.White else Color.Transparent, CircleShape)
-                        .padding(6.dp).background(if (account == null) Color(0xff242836) else colors[index % colors.size], CircleShape),
-                        contentAlignment = Alignment.Center) {
-                        Text(account?.name?.take(1)?.uppercase() ?: "+", fontSize = 36.sp, color = Color.White)
+                    Box(Modifier.size(136.dp).border(3.dp, if (focused) TvRing else Color.Transparent, frame)
+                        .padding(7.dp), contentAlignment = Alignment.Center) {
+                        if (account != null) ProfileIllustration(account.name, child && current, Modifier.fillMaxSize())
+                        else Box(Modifier.fillMaxSize().background(Color(0xFF1A212B), tile).border(1.dp, TvMuted.copy(alpha = .65f), tile),
+                            contentAlignment = Alignment.Center) { Text("+", fontSize = 48.sp, color = Color.White) }
                     }
                     Text(account?.name ?: "Add profile", fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         color = if (focused) Color.White else TvMuted)
@@ -554,7 +559,11 @@ fun ProfileScreen(onPick: (Account) -> Unit, onAdd: () -> Unit, onSignOut: () ->
         if (confirming) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Pill("Cancel") { confirming = false }
             Pill("Confirm sign out", onClick = onSignOut)
-        } else Pill("Sign out of this profile") { confirming = true }
+        } else if (onManage == null) Pill("Sign out of this profile") { confirming = true }
+        else Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Pill("⚙  Manage profiles", onClick = onManage)
+            Pill("Sign out") { confirming = true }
+        }
     }
 }
 

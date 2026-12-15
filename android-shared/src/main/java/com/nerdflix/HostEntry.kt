@@ -11,7 +11,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 object HostEntry {
-    @Volatile private var lanAddress: String? = null
+    private val lanAddress = MutableStateFlow<String?>(null)
+    internal val sharingAddress = lanAddress.asStateFlow()
+    private val destination = MutableStateFlow<String?>(null)
+    internal val settingsDestination = destination.asStateFlow()
     internal data class RunningHost(val id: String, val origin: String)
     private val hosts = MutableStateFlow<RunningHost?>(null)
     internal val runningHost = hosts.asStateFlow()
@@ -25,9 +28,9 @@ object HostEntry {
         rememberLanAddress(lan)
     }
 
-    internal fun rememberLanAddress(lan: String?) { lanAddress = lan }
+    internal fun rememberLanAddress(lan: String?) { lanAddress.value = lan }
 
-    internal fun isOwnLanAddress(address: String): Boolean = address == lanAddress
+    internal fun isOwnLanAddress(address: String): Boolean = address == lanAddress.value
 
     private fun intent(context: Context) = Intent().setClassName(context, "com.nerdflix.host.ServerActivity")
 
@@ -44,6 +47,13 @@ object HostEntry {
         @Suppress("DEPRECATION")
         activity.startActivityForResult(intent(activity), requestCode)
     }
+
+    internal fun openTvSettings(activity: Activity, pair: Boolean = false) {
+        @Suppress("DEPRECATION")
+        activity.startActivityForResult(intent(activity).putExtra(TV_SETTINGS, true).putExtra(PAIR, pair), REQUEST)
+    }
+
+    internal fun selectSettingsPage(label: String?) { destination.value = label }
 
     internal sealed interface Selection {
         data object Client : Selection
@@ -99,4 +109,6 @@ object HostEntry {
     const val MESH = "mesh"
     const val CLIENT = "client"
     const val DEVICE = "com.nerdflix.host.DEVICE"
+    internal const val TV_SETTINGS = "com.nerdflix.host.TV_SETTINGS"
+    internal const val PAIR = "com.nerdflix.host.PAIR"
 }

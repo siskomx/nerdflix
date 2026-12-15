@@ -23,6 +23,19 @@ const deleteBtn = (d, after, session = captureSession()) => btn("Delete", "", as
 const canManage = (me) => me?.kind === "admin" || me?.kind === "manager"; // library-content tools; security and infrastructure stay admin-only
 
 const view = document.getElementById("view");
+const searchBox = document.getElementById("search");
+for (const link of document.querySelectorAll("#browse-shell nav [data-icon]")) link.prepend(icon(link.dataset.icon));
+
+// The shared dimensions are TV-scale. Convert artwork corners to CSS pixels.
+fetch(new URL("shared/design.json", import.meta.url)).then(response => response.json()).then(design => {
+  const style = document.documentElement.style;
+  for (const [token, color] of Object.entries(design.colors)) {
+    if (/^#[0-9a-f]{6}$/i.test(color)) style.setProperty("--design-" + token, color);
+  }
+  style.setProperty("--design-radius", design.layout.radius * .625 + "px");
+  style.setProperty("--design-landscape", design.artwork.landscape);
+  style.setProperty("--design-poster", design.artwork.poster);
+}).catch(() => {});
 
 // QR code as an <svg> (vendored qrcode-generator, loaded the first time one is needed). Falls back to nothing if the script is blocked.
 async function qrCode(text) {
@@ -37,7 +50,6 @@ window.addEventListener("nerdflix:close-player", (event) => {
   event.preventDefault();
   player.close();
 });
-let heroTimer = 0;
 let chooseProfile = async () => {}; // set by profileSwitcher: the PIN-aware profile change, also used by the Who's watching page
 let leave = null; // set by a view that holds a resource (the TV preview stream) to release when the route changes
 
@@ -57,6 +69,10 @@ function showSignedImage(image, url, refresh) {
 }
 
 const play = (item, opts) => player.start(item, opts);
+window.addEventListener("nerdflix:library-play", event => {
+  const { item, action } = event.detail;
+  play(item, { session: captureSession(), fresh: action !== "resume" });
+});
 // Sub-sections of Music (keeps the top menu short).
 const subTabs = (list, on) => h("div", { class: "subtabs" }, list.map(([k, t]) => h("a", { href: "#/" + k, class: k === on ? "on" : "" }, t)));
 const musicTabs = (on) => subTabs([["music", "Albums"], ["radio", "Live radio"], ["musicvideos", "Music videos"], ["homevideos", "Home videos"], ["podcasts", "Podcasts"]], on);
@@ -257,12 +273,12 @@ async function toggleWatchlist(item, b, session) {
   }
 }
 
-function playButtons(item, queue) {
+function playButtons(item, queue, session = captureSession()) {
   const p = item.progress;
-  const resumable = p?.resumable && !p.watched;
+  const resumable = item.presentation ? item.presentation.action === "resume" : p?.resumable && !p.watched;
   return h("div", { class: "actions" },
-    btn(resumable ? `Resume ${fmtClock(p.pos)}` : p?.watched ? "Watch again" : "Play", "primary", () => play(item, { queue, index: queue?.indexOf(item) ?? 0 }), "play"),
-    resumable ? btn("Start over", "", () => play(item, { fresh: true, queue, index: queue?.indexOf(item) ?? 0 })) : null);
+    btn(resumable ? "Resume" : p?.watched ? "Watch again" : "Play", "primary", () => session.isCurrent() && play(item, { session, queue, index: queue?.indexOf(item) ?? 0 }), "play"),
+    resumable ? btn("Start over", "", () => session.isCurrent() && play(item, { session, fresh: true, queue, index: queue?.indexOf(item) ?? 0 })) : null);
 }
 
 // Save for offline (movies, episodes, tracks). Shows progress while the server prepares and the browser stores it.
@@ -436,21 +452,23 @@ const views = {
     leave = () => close?.();
     return root;
   },
-  libraries(_arg, session, setLeave) { return allLibraries(session, setLeave); },
+  libraries(_arg, session, setLeave) { return allLibraries(session, setLeave, views.more); },
   "link-library"(_arg, session, setLeave) { return approveLibrary(session, setLeave); },
   async home(_arg, session) {
     const { api } = session;
     const d = await api("/api/home");
     const s = d.stats;
     const movies = homeItems(d.movies), recent = homeItems(d.recentlyAdded);
-    const hero = [...recent, ...movies].filter((i) => i.backdrop).slice(0, 5);
+    const candidates = [...recent, ...movies];
+    const hero = candidates.find(item => String(item.id) === String(d.spotlightId)) ||
+      candidates.find(item => item.backdrop) || candidates.find(item => item.poster);
     const root = h("div", null);
     if (!s.items) root.append(await emptyLibrary(session, "Library is empty."));
     const o = display();
     const layout = Array.isArray(d.layout) ? d.layout : await api("/shared/home.json");
     const carousel = o.homeCovers && videoCovers(featured(layout, d));
     if (carousel) root.append(carousel);
-    else if (hero.length) root.append(heroBlock(hero));
+    else if (hero) root.append(heroBlock(hero, session));
     if (s.missing) root.append(h("p", { class: "banner" }, `${s.missing} item(s) are offline (share unreachable or files removed).`));
     if (!o.grouped) {
       const seen = new Set(), all = [...recent, ...movies, ...homeItems(d.shows)].filter((i) => !seen.has(i.id) && seen.add(i.id));
@@ -459,7 +477,7 @@ const views = {
     }
     // Continue row: media (movies, episodes, audiobooks/tracks) + in-progress podcasts and books; each has a remove button
     const dismiss = (url) => async (e) => { e.preventDefault(); e.stopPropagation(); try { await session.action(url, { method: "DELETE" }); if (session.isCurrent()) route(); } catch (x) { toast(x.message); } };
-    const contRow = [...homeItems(d.continueWatching).map((i) => h("div", { class: "cont" }, card(i, { onclick: (e) => { e.preventDefault(); if (session.isCurrent()) play(i, { session }); } }),
+    const contRow = [...homeItems(d.continueWatching).map((i) => h("div", { class: "cont" }, continueCard(i, session),
         i.nextUp ? null : h("button", { class: "ib cx", title: "Remove from Continue", "aria-label": "Remove from Continue", onclick: dismiss("/api/history/" + i.id) }, icon("close", 14)))),
       ...homeItems(d.continueExtras).map((x) => h("div", { class: "cont" }, h("a", { class: "card", href: x.href },
         h("div", { class: "poster ph" }, h("div", { class: "bar" }, h("i", { style: { width: Math.round(x.pct * 100) + "%" } }))), h("div", { class: "ct" }, x.title), h("div", { class: "cs" }, x.sub)),
@@ -469,7 +487,10 @@ const views = {
       : [];
     for (const row of homeRows(layout, d, cols, contRow, o)) {
       const render = row.source === "continueWatching" ? (node) => node : (item) => card(item);
-      root.append(rail(row.title, row.items, { seeAll: row.seeAll, render }));
+      const continuing = row.source === "continueWatching";
+      const section = rail(continuing ? "Continue Watching" : row.title, row.items, { seeAll: row.seeAll, render });
+      if (continuing) section.classList.add("continue-rail");
+      root.append(section);
     }
     return root;
   },
@@ -601,26 +622,25 @@ const views = {
   },
 
   more() {
-    const links = [...document.querySelectorAll("nav a.sec")].filter(link => link.hash !== "#/settings");
-    return h("div", null, h("h1", null, "More"),
-      h("div", { class: "morelist" },
-        h("a", { href: "#/settings" }, "Settings"),
-        h("a", { href: "#/settings/servers" }, "Servers & devices"),
-        h("a", { href: "#/browser" }, "Browser bookmarks"),
-        h("a", { href: "#/device" }, "On this device"),
-        ...links.map(link => h("a", { href: link.hash }, link.textContent))));
+    const links = [["movies", "Movies"], ["shows", "Series"], ["music", "Music"], ["watchlist", "Watchlist"],
+      ["playlists", "Playlists"], ["books", "Books"], ["photos", "Photos & more"], ["downloads", "Downloads"],
+      ["youtube", "YouTube"], ["recordings", "Recordings"], ["history", "History"], ["device", "On this device"],
+      ["browser", "Browser bookmarks"], ["settings", "Settings"], ["settings/servers", "Servers & devices"]];
+    return h("section", { class: "library-shortcuts" }, h("h2", null, "More"),
+      h("div", { class: "morelist" }, links.map(([route, label]) => h("a", { href: "#/" + route }, label))));
   },
 
   async show(key) {
     const [d, me] = await Promise.all([api("/api/shows/" + encodeURIComponent(key)), api("/api/me")]);
     const m = d.meta;
     const all = d.seasons.flatMap((s) => s.episodes);
-    const resumeEp = all.find((e) => e.progress?.resumable && !e.progress.watched) || all.find((e) => !e.progress?.watched) || all[0];
+    const target = all.find((e) => e.id === d.target?.id);
+    const resumeEp = target || all.find((e) => e.progress?.resumable && !e.progress.watched) || all.find((e) => !e.progress?.watched) || all[0];
     return h("div", { class: "detail" }, backdrop(d), h("div", { class: "dhead" },
       h("div", { class: "dposter", style: { backgroundImage: d.poster ? `url(${img(d.poster, "w342")})` : "", viewTransitionName: d.poster ? "hero" : "" } }),
       h("div", { class: "dinfo" }, h("h1", null, d.title), chips(rating(m?.rating), m?.certification, ...(d.genres || [])), m?.tagline ? h("p", { class: "tag" }, m.tagline) : null,
         h("p", { class: "ov" }, d.overview || ""),
-        h("div", { class: "actions" }, btn(resumeEp.progress?.resumable ? "Resume " + epLabel(resumeEp) : "Play " + epLabel(resumeEp), "primary", () => play(resumeEp, { queue: all, index: all.indexOf(resumeEp) }), "play")))),
+        h("div", { class: "actions" }, btn((target ? ({ resume: "Resume ", next: "Play next ", replay: "Play again " }[d.target.action] || "Play ") : resumeEp.progress?.resumable ? "Resume " : "Play ") + epLabel(resumeEp), "primary", () => play(resumeEp, { queue: all, index: all.indexOf(resumeEp) }), "play")))),
       d.seasons.map((s) => h("section", null, secHead(`Season ${s.season}`), h("div", { class: "eps" }, s.episodes.map((e) => episodeRow(e, all))))),
       canManage(me) ? matchPanel(all[0].id, true, d.title) : null, castCrew(m), tmdbNote());
   },
@@ -628,19 +648,33 @@ const views = {
   async title(id, session) {
     const [d, me] = await Promise.all([session.api("/api/media/" + id), session.api("/api/me")]);
     const m = d.meta;
-    if (d.type === "episode") {
-      return h("div", { class: "detail" }, backdrop(d), h("div", { class: "dhead" }, h("div", { class: "dinfo" }, h("h1", null, `${d.title} · ${epLabel(d)}`), chips(rating(d.rating), d.resolution, fmtDur(d.duration)),
-        h("p", { class: "ov" }, d.overview || ""), playButtons(d), watchlistBtn(d, session), me.kind === "admin" ? deleteBtn(d, () => history.back(), session) : null)));
-    }
-    return h("div", { class: "detail" }, backdrop(d), h("div", { class: "dhead" },
+    const episode = d.type === "episode";
+    const [primary, ...secondary] = playButtons(d, undefined, session).children;
+    const actions = [...secondary,
+      !episode && playlistBtn([d.id], "/api/playlists", "Add to playlist", "Playlist", session),
+      !episode && canManage(me) && playlistBtn([d.id], "/api/collections", "Add to collection", "Collection", session),
+      !episode && canManage(me) && btn("Edit details", "", () => editDialog(d, session).catch((e) => toast(e.message))),
+      !episode && downloadBtn(d),
+      me.kind === "admin" && deleteBtn(d, () => { location.hash = "#/movies"; }, session),
+      !episode && btn(d.progress?.watched ? "Mark unwatched" : "Mark watched", "", async () => {
+        try {
+          await session.action(`/api/media/${d.id}/watched`, { method: "POST", body: { watched: !d.progress?.watched } });
+          if (session.isCurrent()) { window.dispatchEvent(new Event("nerdflix:progress-saved")); route(); }
+        } catch (error) { toast(error.message); }
+      })].filter(Boolean);
+    const back = h("a", { class: "btn title-back", href: lastBrowseRoute, "aria-label": "Back" }, icon("back", 22));
+    const recs = rail("More like this", d.similar);
+    recs?.classList.add("title-recommendations");
+    return h("div", { class: "detail video-detail" }, backdrop(d, true), back,
+      actions.length ? titleMenu(actions) : null, h("div", { class: "dhead" },
       h("div", { class: "dposter", style: { backgroundImage: d.poster ? `url(${img(d.poster, "w342")})` : "", viewTransitionName: d.poster ? "hero" : "" } }),
-      h("div", { class: "dinfo" }, h("h1", null, d.title), chips(d.year, rating(d.rating), d.certification, fmtDur(d.duration), d.resolution, ...d.genres),
+      h("div", { class: "dinfo" }, h("h1", null, episode ? `${d.title} · ${epLabel(d)}` : d.title), titleFacts(d),
         d.tagline ? h("p", { class: "tag" }, d.tagline) : null,
-        h("p", { class: "ov" }, d.overview || "No synopsis yet. Run a metadata refresh in Settings."),
-        h("div", { class: "actions" }, ...playButtons(d).children, watchlistBtn(d, session), playlistBtn([d.id]), canManage(me) ? playlistBtn([d.id], "/api/collections", "Add to collection", "Collection", session) : null, canManage(me) ? btn("Edit details", "", () => editDialog(d, session).catch((e) => toast(e.message))) : null, downloadBtn(d), me.kind === "admin" ? deleteBtn(d, () => { location.hash = "#/movies"; }, session) : null,
-          btn(d.progress?.watched ? "Mark unwatched" : "Mark watched", "", async () => { try { await session.action(`/api/media/${d.id}/watched`, { method: "POST", body: { watched: !d.progress?.watched } }); if (session.isCurrent()) { window.dispatchEvent(new Event("nerdflix:progress-saved")); route(); } } catch (e) { toast(e.message); } })))),
+        d.overview ? h("p", { class: "ov" }, d.overview) : null,
+        h("div", { class: "actions title-actions" }, primary, watchlistBtn(d, session)),
+        m?.cast?.length ? h("p", { class: "title-cast" }, m.cast.slice(0, 3).map(person => person.name).join(", ")) : null)),
       d.versions?.length ? h("div", { class: "versions" }, h("span", { class: "note" }, "Versions"), d.versions.map((v) => h("a", { class: "btn pill" + (v.id === d.id ? " on" : ""), href: "#/title/" + v.id }, [v.resolution, v.size ? fmtBytes(v.size) : null].filter(Boolean).join(" · ") || "File " + v.id))) : null,
-      d.similar?.length ? rail("More like this", d.similar) : null, castCrew(m), studioRow(m), detailsTable(d), canManage(me) ? matchPanel(d.id, false, d.title, d.year) : null, tmdbNote());
+      recs, castCrew(m), studioRow(m), episode ? null : detailsTable(d), !episode && canManage(me) ? matchPanel(d.id, false, d.title, d.year) : null, tmdbNote());
   },
 
   // Full-screen profile picker (admin only: other profiles cannot see the list). Same PIN rule as the menu.
@@ -2140,26 +2174,58 @@ function guidePreview(sourceSession = null) {
 }
 
 // ---- pieces ---------------------------------------------------------------------------------
-function backdrop(d) {
-  const b = h("div", { class: "backdrop", style: d.backdrop ? { backgroundImage: `url(${img(d.backdrop, "w1280")})` } : {} });
+function backdrop(d, full = false) {
+  const art = d.backdrop || (full && d.poster);
+  const b = h("div", { class: "backdrop", style: art ? { backgroundImage: `url(${img(art, d.backdrop ? "w1280" : "w780")})` } : {} });
   // Tint the detail page with the poster's dominant colour (a soft wash plus a glow under the poster); see .detail.tinted in app.css.
   if (d.poster) tintOf(img(d.poster, "w342")).then((t) => { const p = b.parentElement; if (t && p) { p.style.setProperty("--tint", t); p.classList.add("tinted"); } });
   return b;
 }
-function heroBlock(items) {
-  let i = 0;
-  const root = h("section", { class: "hero" });
-  const draw = () => {
-    const it = items[i];
-    root.style.backgroundImage = `url(${img(it.backdrop, "w1280")})`;
-    root.replaceChildren(h("div", { class: "hero-bg", style: { backgroundImage: `url(${img(it.backdrop, "w1280")})` } }), h("div", { class: "hero-in" }, h("h1", null, it.title), chips(it.year, rating(it.rating), it.certification, fmtDur(it.duration)),
-      h("p", { class: "ov" }, (it.overview || "").slice(0, 220)), h("div", { class: "actions" }, btn("Play", "primary", () => play(it), "play"), h("a", { class: "btn", href: it.type === "episode" ? "#/title/" + it.id : "#/title/" + it.id }, "Details"))),
-      h("div", { class: "dots" }, items.map((_, n) => h("button", { class: n === i ? "on" : "", "aria-label": "Slide " + (n + 1), onclick: () => { i = n; draw(); } }))));
-  };
-  draw();
-  clearInterval(heroTimer);
-  if (items.length > 1) heroTimer = setInterval(() => { if (!document.contains(root)) return clearInterval(heroTimer); i = (i + 1) % items.length; draw(); }, 8000);
-  return root;
+function titleFacts(item) {
+  return h("div", { class: "title-facts" },
+    [item.year, fmtDur(item.duration), item.genres?.[0]].filter(Boolean).map(value => h("span", null, value)),
+    item.certification ? h("span", { class: "title-cert" }, item.certification) : null);
+}
+
+function heroBlock(item, session) {
+  const art = item.backdrop || item.poster;
+  return h("section", { class: "hero spotlight" },
+    h("div", { class: "hero-bg", style: art ? { backgroundImage: `url(${img(art, item.backdrop ? "w1280" : "w780")})` } : {} }),
+    h("div", { class: "hero-in" }, h("h1", null, item.title), titleFacts(item),
+      item.overview ? h("p", { class: "ov" }, item.overview) : null,
+      h("div", { class: "actions title-actions" }, playButtons(item, undefined, session).firstElementChild,
+        h("a", { class: "btn", href: "#/title/" + item.id }, icon("info", 18), "Details"))));
+}
+
+function continueCard(item, session) {
+  const action = item.presentation?.action;
+  const progress = item.progress;
+  const duration = progress?.duration || item.duration;
+  const resumable = action ? action === "resume" : progress?.resumable && !progress.watched;
+  const remaining = item.presentation?.remainingMinutes ??
+    (resumable && duration > progress?.pos ? Math.ceil((duration - progress.pos) / 60) : null);
+  const percent = item.presentation?.progressPercent ??
+    (resumable && duration > 0 ? Math.min(99, Math.max(1, (progress.pos / duration) * 100)) : null);
+  const art = item.backdrop || item.poster;
+  const facts = [item.type === "episode" && epLabel(item), remaining != null ? `${remaining} min left` :
+    action === "next" || item.nextUp ? "Up next" : null].filter(Boolean);
+  return h("a", { class: "card", href: "#/title/" + item.id, onclick: event => {
+    if (action === "details" || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    if (session.isCurrent()) play(item, { session, fresh: action ? action !== "resume" : false });
+  } }, h("div", { class: "poster", style: art ? { backgroundImage: `url(${img(art, item.backdrop ? "w780" : "w342")})` } : {} },
+    !art ? h("span", { class: "ph" }, item.title) : null,
+    Number.isFinite(percent) ? h("div", { class: "bar" }, h("i", { style: { width: percent + "%" } })) : null),
+  h("div", { class: "ct" }, item.title), facts.length ? h("div", { class: "cs" }, facts.join(" · ")) : null);
+}
+
+function titleMenu(actions) {
+  const trigger = h("summary", { class: "btn", "aria-label": "More actions" }, icon("dots"));
+  const menu = h("details", { class: "title-more" }, trigger, h("div", { class: "title-menu" }, actions));
+  menu.addEventListener("keydown", event => {
+    if (event.key === "Escape" && menu.open) { menu.open = false; trigger.focus(); }
+  });
+  return menu;
 }
 function episodeRow(e, all) {
   const p = e.progress;
@@ -2222,30 +2288,32 @@ function syncNow() { const id = String(player.item?.id ?? ""); for (const b of d
 for (const ev of ["play", "playing", "pause", "ended", "loadstart"]) document.addEventListener(ev, (e) => { audible = ev === "play" || ev === "playing" || (ev === "loadstart" && audible); syncNow(); }, true);
 
 let routeRevision = 0;
+let lastBrowseRoute = "#/";
 async function route() {
   const revision = ++routeRevision;
   failedRoute = -1;
   const session = captureSession();
   if (getToken()) void loadProfileLook(session);
-  clearInterval(heroTimer);
   leave?.(); leave = null;
   const [, name = "home", arg] = location.hash.replace(/^#/, "").split("/");
+  if (name !== "title") lastBrowseRoute = location.hash || "#/";
   const fn = views[name || "home"] || views.home;
   document.body.classList.toggle("home", !name || name === "home");
-  const title = { movies: "Video", libraries: "All libraries" }[name] || (name && name[0].toUpperCase() + name.slice(1));
+  document.body.dataset.route = name || "home";
+  const title = { libraries: "My Library", tv: "Live TV", shows: "Series" }[name] || (name && name[0].toUpperCase() + name.slice(1));
   document.title = name && name !== "home" ? `${title} | Nerdflix` : "Nerdflix";
   document.body.classList.toggle("reading", name === "book"); // phones: the reader takes the whole screen
-  const section = ["show", "shows", "title", "web"].includes(name) ? "movies" : ["album", "podcast", "podcasts", "radio", "musicvideos", "homevideos"].includes(name) ? "music" : ["photos", "comic", "comics", "game", "games"].includes(name) ? "photos" : name === "playlist" ? "playlists" : name === "live" ? "tv" : name === "book" ? "books" : name === "home" ? "" : name;
-  document.querySelectorAll("nav a").forEach(a => {
+  const lastSection = lastBrowseRoute.split("/")[1] || "";
+  const section = name === "title" ? lastSection : name === "show" ? "shows" : name === "web" ? "movies" :
+    ["album", "podcast", "podcasts", "radio", "musicvideos", "homevideos"].includes(name) ? "music" :
+    name === "live" ? "tv" : ["watchlist", "more", "device", "history", "downloads", "playlists", "books", "photos", "recordings"].includes(name) ? "libraries" :
+    name === "settings" && arg === "servers" && !document.getElementById("native-server").hidden ? "settings/servers" : name === "home" ? "" : name;
+  document.querySelectorAll("#browse-shell nav a").forEach(a => {
     const current = a.hash === "#/" + section;
     a.classList.toggle("on", current);
     if (current) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
   });
-  const nav = document.querySelector("nav");
-  const selectedSecondary = nav.querySelector("a.sec.on");
-  nav.querySelector("a.more")?.classList.toggle("on", ["more", "browser", "device"].includes(name) ||
-    !!selectedSecondary && getComputedStyle(selectedSecondary).display === "none");
   // Keep the old page (and its clicked poster) on screen for fast loads so the shared "hero" View Transition has something to morph from; slow loads get the skeleton.
   const wait = setTimeout(() => {
     if (revision === routeRevision && session.isCurrent()) view.replaceChildren(skeleton(8));
@@ -2286,12 +2354,12 @@ async function route() {
   }
 }
 
-// Round profile picture: the chosen drawing, else the default one for the profile (the admin profile shows the logo).
+// Round profile picture: the chosen drawing, default avatar, or initial.
 function avatarEl(p) {
   const key = p.avatar || defaultAvatar(p.id);
   const pic = h("span", { class: "avatar" }, p.kids ? h("i", { class: "kidbadge", title: "Kids" }, "K") : null);
   if (key) pic.insertAdjacentHTML("afterbegin", AVATAR_ART[key] || ""); // static strings from avatars.js
-  else pic.prepend(h("img", { src: "logo.svg", alt: "" }));
+  else pic.prepend(document.createTextNode(p.name?.trim().charAt(0).toUpperCase() || "P"));
   return pic;
 }
 
@@ -2318,23 +2386,25 @@ async function profileSwitcher(me, accountSession = null) {
     await profileSwitcher(next);
     route();
   };
-  const cur = list.find((p) => String(p.id) === (getProfile() ?? "1")) || list[0] || { id: 0, name: me.name || "Profile" };
+  const cur = list.find((p) => String(p.id) === (getProfile() ?? "1")) || list[0] || { id: 0, name: me.profileName || me.name || "Profile" };
+  document.getElementById("native-server").hidden = !window.__TAURI__ ||
+    typeof window.NerdflixHostSettings?.open !== "function" || !await libraryLinkAllowed(session, me);
   const menu = h("div", { class: "pmenu", hidden: true },
-    h("div", { class: "plinks" }, h("a", { href: "#/libraries" }, "All libraries"), h("a", { href: "#/watchlist" }, "Watchlist"), h("a", { href: "#/history" }, "History"), h("a", { href: "#/browser" }, "Browser bookmarks"), h("a", { href: "#/device" }, "On this device"), me.profileKids === false && me.locked === false ? h("a", { href: "#/settings/pair-device" }, "Pair a device") : null, h("a", { href: "#/settings" }, "Settings"), list.length > 1 ? h("a", { href: "#/profiles" }, "Who's watching?") : null),
+    h("div", { class: "plinks" }, h("a", { href: "#/libraries" }, "My Library"), h("a", { href: "#/watchlist" }, "Watchlist"), h("a", { href: "#/history" }, "History"), h("a", { href: "#/more" }, "More"), h("a", { href: "#/browser" }, "Browser bookmarks"), h("a", { href: "#/device" }, "On this device"), me.profileKids === false && me.locked === false ? h("a", { href: "#/settings/pair-device" }, "Pair a device") : null, h("a", { href: "#/settings" }, "Settings"), list.length > 1 ? h("a", { href: "#/profiles" }, "Who's watching?") : null),
     list.length > 1 ? h("div", { class: "prow" }, list.map((p) => h("button", { class: "pitem" + (p === cur ? " on" : ""), onclick: () => choose(p) }, avatar(p), h("span", null, p.name)))) : null);
   const setMenu = open => {
     menu.hidden = !open;
     btnEl.setAttribute("aria-expanded", String(open));
   };
   const btnEl = h("button", { class: "pbtn", "aria-label": "Profile: " + cur.name,
-    "aria-expanded": "false", onclick: (e) => { e.stopPropagation(); setMenu(menu.hidden); } }, avatar(cur));
+    "aria-expanded": "false", onclick: (e) => { e.stopPropagation(); setMenu(menu.hidden); } }, avatar(cur), h("span", { class: "profile-name" }, cur.name));
   menu.addEventListener("keydown", event => {
     if (event.key !== "Escape") return;
     setMenu(false);
     btnEl.focus();
   });
   document.addEventListener("click", () => setMenu(false));
-  document.getElementById("search").after(h("div", { id: "profile" }, btnEl, menu));
+  document.getElementById("profile-slot").replaceChildren(h("div", { id: "profile" }, btnEl, menu));
 }
 
 function showSignedIn(me) {
@@ -2346,7 +2416,11 @@ function showSignedIn(me) {
 }
 
 async function boot() {
-  const searchBox = document.getElementById("search");
+  document.querySelector('#browse-shell nav a[href="#/search"]').addEventListener("click", event => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    document.body.dataset.route = "search";
+    searchBox.focus();
+  });
   searchBox.addEventListener("keydown", (e) => { if (e.key === "Enter") location.hash = "#/search/" + encodeURIComponent(e.target.value); });
   let searchTimer = 0; // search as you type: from two letters on, after a short pause
   searchBox.addEventListener("input", () => { clearTimeout(searchTimer); const v = searchBox.value.trim(); if (v.length >= 2) searchTimer = setTimeout(() => { location.hash = "#/search/" + encodeURIComponent(v); }, 350); });

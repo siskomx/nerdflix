@@ -71,8 +71,9 @@ internal fun LibraryHub(onTab: (String) -> Unit, onLibraries: () -> Unit, onComb
                 item { Pill("All libraries", onClick = onCombine) }
                 item { Pill("Watchlist") { onTab("Watchlist") } }
                 item { Pill("History") { onTab("History") } }
-                item { Pill("Music") { onTab("Albums") } }
-                item { Pill("Reading") { onTab("Reading") } }
+                item { Pill("Music") { onTab("Music") } }
+                item { Pill("Books") { onTab("Books") } }
+                item { Pill("Photos") { onTab("Photos") } }
                 item { Pill("Games") { onTab("Games") } }
                 item { Pill("Browser") { onTab("Browser") } }
                 item { Pill("More") { shortcuts = true } }
@@ -103,7 +104,7 @@ internal fun LibraryHub(onTab: (String) -> Unit, onLibraries: () -> Unit, onComb
         }
         if (continuing.isNotEmpty()) item("continue") {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Continue Watching", Modifier.padding(horizontal = TvDesign.gutter),
+                Text("Continue Watching" + (servers.firstOrNull { it.id == selected }?.let { "  ·  " + it.label } ?: ""), Modifier.padding(horizontal = TvDesign.gutter),
                     fontSize = TvDesign.section, fontWeight = FontWeight.Bold)
                 LazyRow(state = libraryHubStates.getOrPut("$stateKey/continue") { LazyListState() },
                     contentPadding = PaddingValues(horizontal = TvDesign.gutter, vertical = 5.dp),
@@ -118,14 +119,14 @@ internal fun LibraryHub(onTab: (String) -> Unit, onLibraries: () -> Unit, onComb
         }
         if (saved.isNotEmpty()) item("watchlist") {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Saved for later", Modifier.padding(horizontal = TvDesign.gutter),
+                Text("Saved for later" + (servers.firstOrNull { it.id == selected }?.let { "  ·  " + it.label } ?: ""), Modifier.padding(horizontal = TvDesign.gutter),
                     fontSize = TvDesign.section, fontWeight = FontWeight.Bold)
                 LazyRow(state = libraryHubStates.getOrPut("$stateKey/watchlist") { LazyListState() },
                     contentPadding = PaddingValues(horizontal = TvDesign.gutter, vertical = 5.dp),
                     horizontalArrangement = Arrangement.spacedBy(TvDesign.gap)) {
                     items(saved, key = { it.id }) { item ->
                         HomeCard(item.label, Api.image(item), stateKey, "saved/${item.id}", onPlay = { onPlay(item) }) {
-                            if (item.type == "movie") onMovie(item) else onPlay(item)
+                            if (item.opensDetails()) onMovie(item) else onPlay(item)
                         }
                     }
                 }

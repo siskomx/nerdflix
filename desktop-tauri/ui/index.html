@@ -6,16 +6,31 @@
 <title>Connect to Nerdflix</title>
 <link rel="stylesheet" href="setup.css">
 <link rel="stylesheet" href="combined.css">
+<link rel="stylesheet" href="hybrid.css">
 <script type="module" src="libraries.js"></script>
 <script defer src="setup.js"></script>
 </head>
 <body class="server-setup">
 <main>
-  <p class="brand">Nerdflix</p>
-  <nav id="library-navigation" aria-label="Library navigation" hidden>
-    <button type="button" id="servers-tab" aria-controls="connection-settings" aria-pressed="true">Servers</button>
-    <button type="button" id="all-libraries" aria-controls="combined" aria-pressed="false">All libraries</button>
-  </nav>
+  <aside class="hybrid-sidebar">
+    <p class="brand"><img hidden alt="">Nerdflix</p>
+    <nav id="library-navigation" aria-label="Library navigation" hidden>
+      <button type="button" data-library-view="home"><span aria-hidden="true">⌂</span>Home</button>
+      <button type="button" data-library-view="movies"><span aria-hidden="true">▶</span>Movies</button>
+      <button type="button" data-library-view="shows"><span aria-hidden="true">▣</span>Series</button>
+      <button type="button" data-local-section="live" hidden><span aria-hidden="true">☰</span>Live TV</button>
+      <button type="button" id="all-libraries" aria-controls="combined" aria-pressed="false"><span aria-hidden="true">▥</span>My Library</button>
+      <button type="button" data-local-section="music" hidden><span aria-hidden="true">♫</span>Music</button>
+      <button type="button" id="servers-tab" aria-controls="connection-settings" aria-pressed="true"><span aria-hidden="true">⚙</span>Settings</button>
+      <button type="button" id="my-server" aria-controls="connection-settings" aria-pressed="false" hidden><span aria-hidden="true">▤</span>My server</button>
+    </nav>
+  </aside>
+  <div class="hybrid-content">
+  <div class="hybrid-toolbar" hidden>
+    <button type="button" id="library-back">← &nbsp; My Library</button>
+    <button type="button" id="connect-library">＋ &nbsp; Connect library</button>
+  </div>
+  <p id="hybrid-notice" role="status"></p>
   <section id="combined" hidden></section>
   <section id="connection-settings">
   <h1 id="settings-title">Connect to a server</h1>
@@ -30,17 +45,48 @@
   </section>
   <div id="server-panels">
   <section id="local-library" class="server-panel" aria-labelledby="local-library-title" hidden>
-    <h2 id="local-library-title">Library on this PC</h2>
-    <p id="host-running" role="status"></p>
-    <p id="media-folder"></p>
-    <div class="server-actions">
-      <button id="open-local" type="button">Start this library</button>
-      <button id="stop-local" type="button">Stop this library</button>
+    <div class="server-hero">
+      <p id="host-running" role="status"></p>
+      <h2 id="local-library-title">This PC</h2>
+      <p id="host-summary"></p>
+      <div class="server-actions">
+        <button id="add-media" type="button" aria-expanded="false">＋ &nbsp; Add media</button>
+        <button id="scan-local" type="button">↻ &nbsp; Scan library</button>
+        <button id="stop-local" type="button">Stop server</button>
+        <button id="open-local" type="button">Start server</button>
+      </div>
     </div>
-    <details>
-      <summary>Advanced library settings</summary>
-      <details>
-      <summary>Add read-only WebDAV library</summary>
+    <div class="server-dashboard-grid">
+      <div>
+        <h3>Home network</h3>
+        <div id="network-stopped" class="server-card"><p>Start the server to share on your home network.</p></div>
+        <section id="lan-settings" class="server-card" aria-label="Home network controls" hidden>
+          <button id="network-toggle" class="server-row" type="button" role="switch" aria-checked="false">
+            Allow other devices to connect <span class="network-switch" aria-hidden="true"></span>
+          </button>
+          <details id="lan-active" hidden>
+            <summary class="server-row">Pair a device <span>Enter code &nbsp; ›</span></summary>
+            <p>Open <code id="pair-address"></code> on the device you want to pair.</p>
+            <form id="approve-device">
+              <label for="pair-code">Six-digit code shown on the device</label>
+              <input id="pair-code" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" autocomplete="off" required>
+              <button type="submit">Approve device</button>
+            </form>
+          </details>
+          <details>
+            <summary class="server-row">Paired devices <span id="device-count" role="status"></span></summary>
+            <ul id="host-devices" aria-label="Paired devices"></ul>
+            <button id="load-devices" type="button">Refresh paired devices</button>
+          </details>
+        </section>
+      </div>
+      <div>
+      <h3>Media folders</h3>
+      <div class="server-card">
+      <p id="media-folder"></p>
+      <ul id="media-libraries" aria-label="WebDAV libraries" hidden></ul>
+      <details id="add-media-settings">
+      <summary class="server-row">Add read-only WebDAV library <span aria-hidden="true">›</span></summary>
       <form id="webdav">
         <label for="webdav-address">Private WebDAV collection address</label>
         <input id="webdav-address" type="url" placeholder="https://192.168.1.20/media/" required>
@@ -51,6 +97,21 @@
         <button type="submit">Add library</button>
       </form>
     </details>
+    </div>
+    </div>
+    </div>
+    <details class="server-advanced">
+      <summary class="server-row">Advanced settings <span>Network &amp; recordings &nbsp; ›</span></summary>
+      <form id="lan-enable" hidden>
+        <p>Share over HTTP on a trusted home network. Each device needs approval.</p>
+        <label for="lan-address">Private IPv4 address of this PC</label>
+        <input id="lan-address" list="lan-interfaces" placeholder="Choose automatically" spellcheck="false" aria-describedby="lan-hint">
+        <datalist id="lan-interfaces"></datalist>
+        <p id="lan-hint"></p>
+        <label for="lan-port">Port (0 chooses an available port)</label>
+        <input id="lan-port" type="number" value="0" min="0" max="65535" required>
+        <button type="submit">Enable home network sharing</button>
+      </form>
     <details>
       <summary>Live TV and recordings</summary>
       <p>Choose a recording folder and start this library before importing tuner channels.</p>
@@ -64,35 +125,6 @@
       </form>
     </details>
     </details>
-    <section id="lan-settings" aria-labelledby="pair-title" hidden>
-      <h3 id="pair-title">Pair a device</h3>
-      <p>Share over HTTP on a trusted home network. Each device needs approval before it can use this library.</p>
-      <form id="lan-enable">
-        <button type="submit">Enable home network sharing</button>
-        <details>
-          <summary>Advanced network settings</summary>
-          <label for="lan-address">Private IPv4 address of this PC</label>
-          <input id="lan-address" list="lan-interfaces" placeholder="Choose automatically" spellcheck="false" aria-describedby="lan-hint">
-          <datalist id="lan-interfaces"></datalist>
-          <p id="lan-hint"></p>
-          <label for="lan-port">Port (0 chooses an available port)</label>
-          <input id="lan-port" type="number" value="0" min="0" max="65535" required>
-        </details>
-      </form>
-      <div id="lan-active" hidden>
-        <p>Open <code id="pair-address"></code> on the device you want to pair.</p>
-        <form id="approve-device">
-          <label for="pair-code">Six-digit code shown on the device</label>
-          <input id="pair-code" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" autocomplete="off" required>
-          <button type="submit">Approve device</button>
-        </form>
-        <button id="lan-disable" type="button">Turn off sharing</button>
-      </div>
-      <h3>Paired devices</h3>
-      <p id="device-count" role="status"></p>
-      <ul id="host-devices" aria-label="Paired devices"></ul>
-      <button id="load-devices" type="button">Refresh paired devices</button>
-    </section>
     <p id="local-status" role="status"></p>
   </section>
   <section id="remote-settings" class="server-panel" aria-labelledby="remote-settings-title">
@@ -118,6 +150,7 @@
   </section>
   </div>
   </section>
+</div>
 </main>
 </body>
 </html>

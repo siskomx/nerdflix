@@ -55,16 +55,22 @@ fun ShowScreen(key: String, onPlay: (Item) -> Unit, onPerson: (Person) -> Unit, 
         }
         return
     }
-    val target = remember(d) { showTarget(d.seasons) }
+    val target = remember(d) { showTarget(d) }
     val episode = target?.episode
     val owner = remember(episode) { episode?.let { Api.playbackOwner(it) } }
     var season by rememberSaveable(key) { mutableStateOf(episode?.season ?: d.seasons.firstOrNull()?.season) }
     var cast by rememberSaveable(key) { mutableStateOf(false) }
     var about by rememberSaveable(key) { mutableStateOf(false) }
-    var focusedEpisode by remember(key, season) { mutableStateOf<Item?>(null) }
-    DetailLayout((episode?.backdrop ?: episode?.poster)?.let { owner?.image(it, "w1280") }, "Series", onBack, series = true, hero = {
-        DetailTitle(d.title, d.seasons.size.takeIf { it > 0 }?.let { "$it " + if (it == 1) "season" else "seasons" })
-        DetailFacts(listOfNotNull(episode?.certification, episode?.season?.let(::seasonLabel), episode?.episode?.let { "Episode $it" }, episode?.title))
+    var focusedEpisode by remember(key, season, cast) { mutableStateOf<Item?>(null) }
+    val seriesOwner = remember(key) { Api.mediaOwner("show", key) }
+    val backdrop = seriesOwner.image(d.backdrop, "w1280")
+        ?: owner?.image(episode?.backdrop, "w1280")
+        ?: seriesOwner.image(d.poster, "w780") ?: owner?.image(episode?.poster, "w780")
+    DetailLayout(backdrop, "Series", onBack, series = true, hero = {
+        val seasons = d.seasons.size.takeIf { it > 0 }?.let { "$it " + if (it == 1) "season" else "seasons" }
+        DetailTitle(d.title, listOfNotNull(d.genres.firstOrNull(), seasons).joinToString("   /   ").ifBlank { null })
+        HeroFacts(listOfNotNull(episode?.season?.let(::seasonLabel), episode?.episode?.let { "Episode $it" },
+            episode?.title?.takeIf { it != d.title }), episode?.certification)
         DetailSynopsis(episode?.overview ?: d.overview)
         EpisodeActions(episode, target?.action, owner, onPlay, { about = true })
     }) {
@@ -83,14 +89,23 @@ fun ShowScreen(key: String, onPlay: (Item) -> Unit, onPerson: (Person) -> Unit, 
                     DetailCard(
                         label = e.episode?.let { "$it. ${e.title}" } ?: e.title,
                         image = art.image(e.backdrop ?: e.poster, "w500"),
-                        subtitle = listOfNotNull(e.durationLabel(), e.watchStatus()).joinToString(" · "),
+                        subtitle = listOfNotNull(e.durationLabel(), e.watchStatus(), "Up next".takeIf {
+                            e.id == episode?.id && target?.action == "Play next"
+                        }).joinToString(" · "),
                         progress = e.progressFraction(),
-                        onFocused = { focusedEpisode = e },
+                        onFocus = { focused ->
+                            if (focused) focusedEpisode = e
+                            else if (focusedEpisode == e) focusedEpisode = null
+                        },
                     ) { onPlay(e) }
                 }
             }
-            focusedEpisode?.overview?.takeIf { it.isNotBlank() }?.let {
-                Text(it, Modifier.widthIn(max = 650.dp), color = TvMuted, fontSize = TvDesign.caption, maxLines = 2)
+            focusedEpisode?.let { focused ->
+                focused.overview?.takeIf { it.isNotBlank() && focused.id != episode?.id }?.let { synopsis ->
+                    Text(listOfNotNull(focused.episode?.let { "Episode $it" }, synopsis).joinToString("  ·  "),
+                        Modifier.widthIn(max = 650.dp), color = TvMuted, fontSize = TvDesign.caption, maxLines = 2,
+                        overflow = TextOverflow.Ellipsis)
+                }
             }
         }
     }
@@ -146,24 +161,29 @@ fun MovieScreen(
     }
     val d = detail
     val overview = d?.overview ?: item.overview
+    val genres = d?.genres.orEmpty().ifEmpty { item.genres }
+    val tagline = (d?.tagline ?: d?.meta?.tagline)?.takeIf { it.isNotBlank() }
+    val rating = item.rating?.takeIf { it > 0 }?.let { "★ %.1f".format(it) }
+    val versions = d?.versions.orEmpty()
     val tabs = buildList {
         if (!d?.similar.isNullOrEmpty()) add("More like this")
         if (d?.meta.hasPeople()) add("Cast & crew")
-        add("About")
+        if (versions.size > 1) add("Versions")
+        if (tagline != null || rating != null || genres.size > 1) add("About")
     }
     var selection by rememberSaveable(owner.origins, item.id) { mutableStateOf<String?>(null) }
-    val tab = selection?.takeIf { it in tabs } ?: tabs.first()
+    val tab = selection?.takeIf { it in tabs } ?: tabs.firstOrNull()
     var more by rememberSaveable(owner.origins, item.id) { mutableStateOf(false) }
     DetailLayout(owner.image(d?.backdrop ?: item.backdrop ?: item.poster, "w1280"), "Back", onBack, series = false, hero = {
         DetailTitle(item.title)
-        DetailFacts(listOfNotNull(item.year?.toString(), item.durationLabel(), item.certification, item.resolution))
+        HeroFacts(listOfNotNull(item.year?.toString(), item.durationLabel(), genres.firstOrNull()), item.certification, item.resolution)
         DetailSynopsis(overview)
         d?.meta?.cast?.takeIf { it.isNotEmpty() }?.let { people ->
             Text("Starring   " + people.take(3).joinToString { it.name }, color = TvMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         EpisodeActions(item, if (item.canResume()) "Resume" else "Play", owner, onPlay, { more = true })
     }) {
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        if (tabs.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             items(tabs, key = { it }) { name -> DetailTab(name, name == tab) { selection = name } }
         }
         when (tab) {
@@ -179,11 +199,28 @@ fun MovieScreen(
                 val source = item.source?.owner
                 source == null || (active != null && source.serverId == active.serverId && source.profileId == active.profileId)
             }) { owner.image(it, "w185") }
-            else -> {
-                d?.meta?.tagline?.takeIf { it.isNotBlank() }?.let { Text(it, fontWeight = FontWeight.Medium) }
-                Text(overview?.takeIf { it.isNotBlank() } ?: "No synopsis available.", color = TvMuted, fontSize = TvDesign.body)
-                item.rating?.takeIf { it > 0 }?.let { Text("★ %.1f".format(it), color = TvMuted, fontSize = TvDesign.body) }
+            "Versions" -> LazyRow(horizontalArrangement = Arrangement.spacedBy(TvDesign.gap),
+                contentPadding = PaddingValues(vertical = 5.dp)) {
+                items(versions, key = { it.id }) { version ->
+                    val label = if (version.resolution == "2160p") "4K" else version.resolution ?: "Video"
+                    val name = if (version.id == item.id) "$label · Current" else label
+                    val size = version.size?.takeIf { it > 0 }?.let {
+                        android.text.format.Formatter.formatShortFileSize(androidx.compose.ui.platform.LocalContext.current, it)
+                    }
+                    DetailButton(listOfNotNull(name, size).joinToString(" · "), {
+                        val playback = if (version.id == item.id) item else
+                            owner.item(item.copy(id = version.id, progress = null, presentation = null,
+                                resolution = version.resolution, source = null))
+                        onPlay(playback)
+                    })
+                }
             }
+            "About" -> {
+                tagline?.let { Text(it, fontWeight = FontWeight.Medium) }
+                val facts = listOfNotNull(rating, genres.joinToString("  ·  ").takeIf { it.isNotBlank() })
+                if (facts.isNotEmpty()) Text(facts.joinToString("  ·  "), color = TvMuted, fontSize = TvDesign.body)
+            }
+            null -> Unit
         }
     }
     if (more) DetailMore(item.title, overview, item, { more = false }, onPlay)
@@ -271,15 +308,9 @@ internal fun detailClock(): String {
 @Composable
 private fun DetailTitle(title: String, eyebrow: String? = null) {
     eyebrow?.let { Text(it.uppercase(), color = TvMuted, fontSize = 12.sp, letterSpacing = 2.sp, fontWeight = FontWeight.Bold) }
-    Text(title.uppercase(), fontSize = if (eyebrow == null) 58.sp else 49.sp, lineHeight = 57.sp,
-        fontWeight = FontWeight.Black, fontFamily = FontFamily.SansSerif,
+    Text(title.uppercase(), fontSize = if (eyebrow == null) 70.sp else 49.sp, lineHeight = if (eyebrow == null) 70.sp else 57.sp,
+        fontWeight = FontWeight.Black, fontFamily = if (eyebrow == null) tvHeroFont else FontFamily.SansSerif,
         color = MaterialTheme.colorScheme.onBackground, maxLines = 2, overflow = TextOverflow.Ellipsis)
-}
-
-@Composable
-private fun DetailFacts(facts: List<String>) {
-    if (facts.isNotEmpty()) Text(facts.joinToString("  ·  "), fontWeight = FontWeight.SemiBold,
-        fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
 @Composable
@@ -365,10 +396,10 @@ private fun DetailTab(label: String, selected: Boolean, onSelect: () -> Unit) {
 @Composable
 private fun DetailCard(
     label: String, image: String?, subtitle: String = "", progress: Float = 0f,
-    onFocused: () -> Unit = {}, onClick: () -> Unit,
+    onFocus: (Boolean) -> Unit = {}, onClick: () -> Unit,
 ) {
     Column(Modifier.width(200.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Card(onClick, Modifier.fillMaxWidth().height(104.dp).onFocusChanged { if (it.isFocused) onFocused() }) {
+        Card(onClick, Modifier.fillMaxWidth().height(104.dp).onFocusChanged { onFocus(it.isFocused) }) {
             Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
                 Text(label, Modifier.padding(10.dp), fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 AsyncImage(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)

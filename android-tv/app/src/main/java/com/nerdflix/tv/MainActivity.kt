@@ -5,6 +5,7 @@ import android.content.Intent
 import com.nerdflix.host.DeviceLibraryActivity
 import com.nerdflix.host.HostEntry
 import com.nerdflix.host.CombinedSource
+import com.nerdflix.host.libraryQuery
 import com.nerdflix.host.LibraryMode
 import com.nerdflix.host.SourceConnection
 import com.nerdflix.host.selectLibrarySources
@@ -321,7 +322,7 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
         Api.switchTo(ctx, account)
         rev++
     }
-    fun enterCombined(mesh: Boolean = false) {
+    fun enterCombined(mesh: Boolean = false, search: String = "") {
         val a = activity ?: return
         fun unavailable(message: String) {
             android.app.AlertDialog.Builder(a)
@@ -398,7 +399,11 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
                             ?.mapNotNull(profiles::get)
                         if (!selected.isNullOrEmpty() && (mode == LibraryMode.MESH || selected.size > 1)) {
                             if (mode == LibraryMode.MESH) HostEntry.mode = HostEntry.MESH
-                            combined = CombinedSelection(selected, primaryGrant)
+                            combined = CombinedSelection(selected, primaryGrant).also {
+                                // Only dispatch after the existing source picker and PIN checks.
+                                it.state.search = libraryQuery(search)
+                                it.state.changeMode(it.state.search, false)
+                            }
                         } else {
                             unavailable("The selected libraries are unavailable. Check their connections and try again.")
                         }
@@ -540,6 +545,9 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
         return true
     }
     val item = playing
+    LaunchedEffect(item?.id, item?.source?.owner) {
+        item?.takeIf { it.isAudioTrack }?.let { recordMusicPlay(ctx, it) }
+    }
     LaunchedEffect(item?.takeIf { it.type == "live" }?.let(::lineupKey), rev) {
         if (item?.type == "live") {
             loadChans(item)
@@ -557,10 +565,13 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
     }
     val featureOwner = remember(rev, paired) { Api.mediaOwner("features", "") }
     val presentation = remember(featureOwner) { TvPresentation(ctx, featureOwner) }
-    var childProfile by remember(featureOwner) { mutableStateOf(false) }
+    var viewer by remember(featureOwner) { mutableStateOf<Me?>(null) }
+    val childProfile = viewer?.profileKids == true
+    val adult = viewer?.let { it.profileKids == false && !it.locked } == true
     LaunchedEffect(featureOwner, paired) {
         if (paired) try {
-            childProfile = Api.profileViewer(featureOwner).profileKids == true
+            viewer = Api.profileViewer(featureOwner)
+            if (viewer?.profileKids == true && tab !in listOf("Home", "Movies", "Shows", "Search")) tab = "Home"
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { /* Content visibility remains enforced by the server. */ }
     }
@@ -573,7 +584,12 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
         } catch (error: kotlinx.coroutines.CancellationException) { throw error }
         catch (_: Exception) {}
     }
-    val goTab: (String) -> Unit = { tab = it }
+    val goTab: (String) -> Unit = { destination ->
+        if (destination == "Books" || destination == "Photos") {
+            readingSection = destination
+            tab = "Reading"
+        } else tab = destination
+    }
     val key = show
     val alb = album
     val languagePrompt = rememberTvLanguagePrompt(featureOwner, paired && !adding && !picking &&
@@ -643,9 +659,13 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
                 },
                 onAdd = addProfile,
                 onSignOut = signOut,
+                child = childProfile,
+                onManage = if (adult) ({ picking = false; tab = "Settings" }) else null,
             )
         }
         languagePrompt != null -> TvLanguageOnboarding(languagePrompt)
+        childProfile && tab == "Home" -> KidsScreen(onPlay = playSingle, onShow = { show = it },
+            onProfile = { picking = true }, onSignedOut = signOut, onTab = goTab)
         else -> Column {
             val topSelection = remember { FocusRequester() }
             val subSelection = remember { FocusRequester() }
@@ -675,7 +695,8 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
             LaunchedEffect(update) { update?.check(manual = false) }
             if (!browserFs) {
                 Column(Modifier.zIndex(1f).onFocusChanged { navHasFocus = it.hasFocus }.focusGroup()) {
-                    TopBar(
+                    if (childProfile) KidsNavigation(tab, goTab, { picking = true }, topSelection)
+                    else TopBar(
                         tab, goTab, onProfile = { picking = true }, onLibraries = ::chooseServer,
                         onDevice = openDevice, topSelection = topSelection, subSelection = subSelection,
                         serverName = Api.selectedServer()?.label, hosting = runningHost != null,
@@ -696,6 +717,8 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
                 "Web" -> WebCatalogue(featureOwner) { webTitle = it }
                 "Settings" -> ProfileSettings(featureOwner, look, changeLook, ::chooseServer, bookmarks, update, hostSettings, onAddLibrary = ::connectLibrary, onCombine = { enterCombined() })
                 "Shows" -> ShowsTab(onPlay = playSingle) { show = it }
+                "Music" -> MusicLanding(onAlbum = { album = it }, onPlay = ::startPlayback, onTab = goTab,
+                    onNowPlaying = if (mini && item?.isAudioTrack == true) ({ mini = false }) else null)
                 "Albums" -> MusicTab({ album = it }, ::startPlayback, presentation.coverflow)
                 "Radio" -> RadioTab { startPlayback(it, emptyList()) }
                 "Music videos" -> SideVideosTab("music", playSingle)
@@ -719,12 +742,13 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
                     val guideRevision = remember { rev }
                     TvTab(favs, favsReady, { if (rev == guideRevision) toggleFav(it) }, playSingle)
                 }
-                "Search" -> guideState.SaveableStateProvider("search") { SearchTab(playSingle, { show = it }, onMovie = { movie = it }) }
+                "Search" -> guideState.SaveableStateProvider("search") { SearchTab(playSingle, { show = it }, onMovie = { movie = it },
+                    onSearchLibraries = if (adult && Api.servers().size > 1) ({ query -> enterCombined(search = query) }) else null) }
                 "Watchlist" -> WatchlistTab(playSingle)
                 "History" -> HistoryTab(playSingle)
                 "YouTube" -> YouTubeTab { u, t -> yt = u to t }
                 "Browser" -> BrowserTab(featureOwner, bookmarks, { u, r, t -> webv = Triple(u, r, t) }, { browserFs = it })
-                else -> HomeScreen(onMovie = { movie = it }, coverflow = presentation.coverflow, kids = childProfile, onPlay = playSingle, onShow = { show = it }, onExtra = { extra, owner ->
+                else -> HomeScreen(onMovie = { movie = it }, coverflow = presentation.coverflow, onPlay = playSingle, onShow = { show = it }, onExtra = { extra, owner ->
                     extra.destination?.let { id ->
                         val mediaOwner = owner.forMedia(extra.type, id.toString())
                         if (extra.type == "book") read = ReaderSelection("book", id.toString(), mediaOwner)
@@ -752,7 +776,7 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
             chans = channels, recent = guide?.recent.orEmpty(), onNumber = { tuneNumber(item, it) },
             onPick = { continueLive(item, it) }, navigation = navigation, favs = playerFavs, zapMode = zapMode,
             onFav = { togglePlayerFavourite(item) }, onZapMode = { zapMode = navigation.nextMode },
-            onNext = { playing = it }, hidden = mini, onMini = { mini = true }, queueNext = { cur -> queue.indexOfFirst { it.id == cur.id && it.source?.owner == cur.source?.owner }.let { if (it >= 0) queue.getOrNull(it + 1) else null } }, profileAutoSkip = look.autoskip.takeIf { profileFeatures }, onProfileLook = changeLook, onProgressSettled = {
+            onNext = { playing = it }, hidden = mini, onMini = { mini = true }, queue = queue, queueNext = { cur -> queue.indexOfFirst { it.id == cur.id && it.source?.owner == cur.source?.owner }.let { if (it >= 0) queue.getOrNull(it + 1) else null } }, profileAutoSkip = look.autoskip.takeIf { profileFeatures }, onProfileLook = changeLook, onProgressSettled = {
             if (controller != null && refreshSource != null) scope.launch {
                 if (combined === controller) controller.state.reload.trySend(listOf(refreshSource))
             }

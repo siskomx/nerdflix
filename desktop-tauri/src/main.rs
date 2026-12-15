@@ -222,6 +222,9 @@ enum LocalLibraryAction {
     Status,
     Open,
     Stop,
+    Scan,
+    Live,
+    Music,
     Webdav,
     Recordings,
     Tuner,
@@ -264,6 +267,9 @@ async fn local_library(
                 }
                 LocalLibraryAction::Open => local_host::show(app).await?,
                 LocalLibraryAction::Stop => local_host::stop(app).await,
+                LocalLibraryAction::Scan => local_host::scan(app).await?,
+                LocalLibraryAction::Live => local_host::open_section(app, "/tv").await?,
+                LocalLibraryAction::Music => local_host::open_section(app, "/music").await?,
                 LocalLibraryAction::Webdav => {
                     local_host::add_webdav(app, webdav.ok_or("Enter the WebDAV library address.")?)
                         .await?;

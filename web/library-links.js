@@ -48,7 +48,7 @@ function connectTab(tab, origin, port) {
     label: new URL(origin).host, port,
     call(cmd, signal) {
       if (tab.closed) return Promise.resolve({ error: "Tab closed. Disconnect and add again." });
-      if (cmd.op === "open") tab.focus();
+      if (["open", "play"].includes(cmd.op)) tab.focus();
       return new Promise(resolve => {
         const id = ++next;
         const cancel = () => {
@@ -117,17 +117,18 @@ function isLibraryWebView() {
   return !!(window.NerdflixLibraries || window.NerdflixDevice?.postMessage || window.HmpAndroid || window.__TAURI__);
 }
 
-export async function allLibraries(session, setLeave) {
+export async function allLibraries(session, setLeave, shortcuts) {
   const me = await session.api("/api/me");
   if (!await libraryLinkAllowed(session, me)) {
-    return h("p", { class: "note" }, "All libraries requires an unlocked adult profile.");
+    return h("section", null, h("h1", null, "My Library"), shortcuts?.());
   }
   if (!session.isCurrent()) return h("div");
   const native = nativeLibrariesButton(session);
-  if (native) return h("section", { class: "panel" }, h("h1", null, "All libraries"),
+  if (native) return h("section", { class: "panel" }, h("h1", null, "My Library"),
     h("p", { class: "note" }, "Browse the libraries from servers connected in the Nerdflix app."),
-    h("div", { class: "actions" }, native, h("a", { class: "btn", href: "#/settings/servers" }, "Servers")));
+    h("div", { class: "actions" }, native, h("a", { class: "btn", href: "#/settings/servers" }, "Servers")), shortcuts?.());
   const root = h("section");
+  const area = h("div", null, root, shortcuts?.());
   let view;
   const onFocus = () => view.refreshReturned();
   const onProgress = () => { if (session.isCurrent()) view.invalidate(localSource); };
@@ -140,16 +141,20 @@ export async function allLibraries(session, setLeave) {
   }
   if (!setLeave(stop)) return root;
   localSource ??= {
-    id: location.origin, coreId: "local", session: "local-" + ++nextSource, label: "This server",
+    id: location.origin, coreId: "local", session: "local-" + ++nextSource, label: "Home library",
     origin: location.origin, call: localRequest(),
   };
   const sources = [localSource, ...links.values()];
-  const controls = h("div", { class: "nf-controls" }, h("a", { class: "btn", href: "#/settings/servers" }, isLibraryWebView() ? "Servers" : "Connect another library"));
-  view = combinedView(root, sources, controls, { batch: browserBatch, engine: "wasm", state: viewState });
+  const controls = h("div", { class: "nf-controls" }, h("a", { class: "btn", href: "#/settings/servers" }, "＋ ", isLibraryWebView() ? "Servers" : "Connect library"));
+  const deviceAction = typeof window.NerdflixDeviceLauncher?.open === "function" ? () => {
+    window.NerdflixDeviceLauncher.open().catch(error => toast(error.message));
+  } : undefined;
+  view = combinedView(root, sources, controls, { batch: browserBatch, engine: "wasm", state: viewState,
+    browse: { deviceAction, resumePlayback: true } });
   window.addEventListener("focus", onFocus);
   window.addEventListener("nerdflix:progress-saved", onProgress);
   active = { view, sources, stop };
-  return root;
+  return area;
 }
 
 export function manageLinkedServers(session, setLeave) {
@@ -295,7 +300,7 @@ export async function approveLibrary(session, setLeave) {
       opener.focus();
     };
     box.replaceChildren(h("h1", null, "Share this library?"), h("strong", null, e.origin),
-      h("p", null, "Allow this site to browse your catalog, see your progress, open titles and change your watchlist while this tab is open. Approve only a server you trust."),
+      h("p", null, "Allow this site to browse your catalog, see your progress, open and play titles, and change your watchlist while this tab is open. Approve only a server you trust."),
       h("div", { class: "actions" }, btn("Allow", "primary", approve), btn("Decline", "", finish)));
   }
   window.addEventListener("message", receive);

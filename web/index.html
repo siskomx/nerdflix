@@ -8,21 +8,32 @@
 <link rel="stylesheet" href="app.css">
 <link rel="stylesheet" href="combined.css">
 <link rel="stylesheet" href="device-library.css">
+<link rel="stylesheet" href="browse.css">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
-<meta name="theme-color" content="#0d0d0d">
+<meta name="theme-color" content="#080b10">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 </head>
 <body>
-<header>
-  <a class="logo" href="#/" aria-label="Nerdflix" title="Nerdflix"><img src="logo.svg" alt="" width="34" height="34"><span class="wm">NERD<b>FLIX</b></span></a>
+<header id="browse-shell">
+  <a class="logo" href="#/" aria-label="Nerdflix"><img src="logo.svg" alt="" width="34" height="34"><span class="wm">Nerdflix</span></a>
   <nav aria-label="Primary navigation">
-    <a href="#/">Home</a><a href="#/movies">Video</a><a href="#/music">Music</a><a href="#/tv">TV</a><a class="sec" href="#/playlists">Playlists</a><a class="sec" href="#/books">Books</a><a class="sec" href="#/photos">Photos &amp; more</a><a class="sec nav-wide" href="#/libraries">All libraries</a><a class="sec" href="#/downloads">Downloads</a><a class="sec" href="#/youtube">YouTube</a><a class="sec" href="#/recordings">Recordings</a>
-    <a class="sec nav-wide" href="#/settings">Settings</a>
-    <a class="more" href="#/more">More</a>
+    <a href="#/" data-icon="home" data-phone>Home</a>
+    <a href="#/search" data-icon="search" data-phone>Search</a>
+    <a href="#/movies" data-icon="play">Movies</a>
+    <a href="#/shows" data-icon="tv">Series</a>
+    <a href="#/tv" data-icon="tv" data-phone>Live TV</a>
+    <a href="#/libraries" data-icon="library" data-phone><span class="desktop-label">My Library</span><span class="phone-label">Library</span></a>
+    <a href="#/music" data-icon="music">Music</a>
+    <a href="#/settings" data-icon="gear">Settings</a>
+    <a href="#/settings/servers" data-icon="server" id="native-server" hidden>My server</a>
   </nav>
-  <input id="search" type="search" placeholder="Search" aria-label="Search">
+  <div class="browse-tools">
+    <input id="search" type="search" placeholder="Search your library" aria-label="Search your library">
+    <a class="btn browse-connect" href="#/settings/servers"><span aria-hidden="true">+</span> Connect library</a>
+  </div>
+  <div id="profile-slot"></div>
 </header>
 <main id="view"></main>
 <div id="player"></div>
