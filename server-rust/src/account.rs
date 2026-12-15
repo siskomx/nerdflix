@@ -494,6 +494,7 @@ async fn delete_profile(
         crate::profile_preferences::remove(&tx, id)?;
         tx.commit()?;
         state.tv_open.clear(id);
+        state.receivers.clear(id);
         changed(count)
     })
     .await

@@ -39,6 +39,7 @@ pub struct AppState {
     pub host_id: String,
     pub storage: Option<Arc<dyn crate::StorageProvider>>,
     pub webdav: Mutex<HashMap<String, crate::host_webdav::WebDav>>,
+    pub receivers: crate::connect::Receivers,
     pub tv_open: crate::profile_preferences::TvOpen,
     pub vpn: crate::vpn::Vpn,
     pub(crate) live_health: crate::live::HealthScans,
@@ -403,6 +404,7 @@ pub fn router(state: Shared, web: PathBuf) -> Router {
         ));
     }
     account::routes(&mut api);
+    crate::connect::routes(&mut api);
     crate::profile_preferences::routes(&mut api);
     crate::webvideo::routes(&mut api);
     crate::vpn::routes(&mut api);
@@ -650,6 +652,7 @@ async fn authorize(
         Some("/invites/redeem") => rate_hit(&state, Limit::Invite, ip)?,
         _ => {}
     }
+    let connecting = matched.is_some_and(|path| path.starts_with("/connect/"));
     req.extensions_mut().insert(ip);
     if access == Access::Public {
         return Ok(next.run(req).await);
@@ -678,6 +681,15 @@ async fn authorize(
             [principal.profile],
             |row| row.get::<_, bool>(0),
         )?;
+        if connecting
+            && !db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM profiles WHERE id = ? AND coalesce(pin, '') = '')",
+                [principal.profile],
+                |row| row.get::<_, bool>(0),
+            )?
+        {
+            return Err(ApiError::forbidden("Use an unlocked profile"));
+        }
         if access == Access::Adults && kids {
             return Err(ApiError::forbidden("not allowed for this profile"));
         }

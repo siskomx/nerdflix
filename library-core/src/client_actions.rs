@@ -1,5 +1,5 @@
 //! Actions shared by clients of the standalone and embedded servers.
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 /// Consume the server's profile-specific progress rather than applying a second resume threshold.
 pub fn title_presentation(item: &Value) -> Value {

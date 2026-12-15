@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 pub mod browser_filter;
 pub mod client_actions;
 mod client_ops;
+pub mod connect;
 mod device_sequence;
 pub use client_ops::{media_kind, MediaKind};
 pub mod library_selection;

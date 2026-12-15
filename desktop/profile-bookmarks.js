@@ -1,6 +1,6 @@
 // This function is evaluated only in the signed-in Nerdflix player. No credential or
 // profile identifier is passed to the browser window or the page it displays.
-(async function profileBookmarks({ op, url, title, scope, index }) {
+(async function profileBookmarks({ op, url, title, scope, index, target }) {
   try {
     const { captureSession } = await import(new URL("/api.js", location.origin).href);
     const session = captureSession();
@@ -30,8 +30,15 @@
       return { navigate: safe(entry.u) };
     }
     if (op === "send") {
+      if (target) {
+        try {
+          const { sendToReceiver } = await import(new URL("/connect.js", location.origin).href);
+          await sendToReceiver(session, target, safe(url));
+          return { message: "Device accepted the page." };
+        } catch (error) { return { error: error.message || "Delivery unconfirmed." }; }
+      }
       await session.action("/api/profile/tv-open", { method: "POST", body: { url: safe(url) } });
-      return { message: "Sent to the TV browser." };
+      return { message: "Queued for two minutes. Open the TV browser. Delivery is unconfirmed." };
     }
     if (op === "save" || op === "remove") {
       const u = safe(url);
@@ -44,7 +51,13 @@
       if (session.isCurrent()) window.dispatchEvent(new Event("nerdflix:bookmarks"));
     }
     if (!session.isCurrent()) throw Error("Profile changed");
-    return { scope: state.key, profile: viewer.profileName || "My profile",
+    let devices = [];
+    try {
+      const { browserReceivers } = await import(new URL("/connect.js", location.origin).href);
+      devices = await browserReceivers(session);
+    } catch { /* Older servers still support the untargeted queue. */ }
+    if (!session.isCurrent()) throw Error("Profile changed");
+    return { devices, scope: state.key, profile: viewer.profileName || "My profile",
       marks: marks.map(({ t, u }) => ({ t: String(t || u), u: safe(u) })) };
   } catch {
     return { error: "Could not access bookmarks. Check the signed-in library." };

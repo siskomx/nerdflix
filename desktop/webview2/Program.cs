@@ -148,7 +148,9 @@ class BrowserForm : Form
     }
 
     public class Mark { public string t { get; set; } public string u { get; set; } }
+    public class Receiver { public string id { get; set; } public string name { get; set; } }
     public class Reply {
+        public Receiver[] devices { get; set; }
         public string error { get; set; }
         public string message { get; set; }
         public string scope { get; set; }
@@ -158,14 +160,14 @@ class BrowserForm : Form
     }
 
     string pendingOp, pendingUrl;
-    void RequestMarks(string op, string address = null, int index = -1)
+    void RequestMarks(string op, string address = null, int index = -1, string target = null)
     {
         if (!bookmarks.Enabled || web.CoreWebView2 == null) return;
         pendingOp = op;
         pendingUrl = address;
         var title = op == "save" && address == web.CoreWebView2.Source ? web.CoreWebView2.DocumentTitle : "";
         if (title.Length > 200) title = title.Substring(0, 200);
-        var request = serializer.Serialize(new { op, url = address, title, index, scope });
+        var request = serializer.Serialize(new { op, url = address, title, index, scope, target });
         bookmarks.Enabled = false;
         Console.WriteLine("marks:" + Convert.ToBase64String(Encoding.UTF8.GetBytes(request)));
     }
@@ -194,7 +196,12 @@ class BrowserForm : Form
         var saved = Array.Exists(reply.marks, m => m.u == current);
         menu.Items.Add(saved ? "Remove current bookmark" : "Save current page", null,
             (s, e) => RequestMarks(saved ? "remove" : "save", current));
-        menu.Items.Add("Send page to TV", null, (s, e) => RequestMarks("send", current));
+        if (reply.devices != null && reply.devices.Length > 0) {
+            foreach (var device in reply.devices) {
+                menu.Items.Add("Send to " + device.name.Replace("&", "&&"), null,
+                    (s, e) => RequestMarks("send", current, -1, device.id));
+            }
+        } else menu.Items.Add("Queue for TV browser (any TV)", null, (s, e) => RequestMarks("send", current));
         menu.Items.Add(new ToolStripSeparator());
         if (reply.marks.Length == 0) menu.Items.Add("No bookmarks yet").Enabled = false;
         for (int i = 0; i < reply.marks.Length; i++) {

@@ -31,7 +31,7 @@ import java.net.URLEncoder
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-fun SearchTab(onPlay: (Item) -> Unit, onShow: (String) -> Unit, onMovie: (Item) -> Unit = onPlay, onSearchLibraries: ((String) -> Unit)? = null) {
+fun SearchTab(onPlay: (Item) -> Unit, onShow: (String) -> Unit, onMovie: (Item) -> Unit = onPlay, onSearchLibraries: ((String) -> Unit)? = null, remoteSearch: Pair<String, String>? = null) {
     var query by rememberSaveable { mutableStateOf("") }
     var recent by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var previousResult by rememberSaveable { mutableStateOf<String?>(null) }
@@ -75,6 +75,13 @@ fun SearchTab(onPlay: (Item) -> Unit, onShow: (String) -> Unit, onMovie: (Item) 
         }
     }
     fun change(text: String) { query = text; genre = ""; previousResult = null }
+    var appliedRemoteSearch by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(remoteSearch) {
+        if (remoteSearch != null && remoteSearch.first != appliedRemoteSearch) {
+            appliedRemoteSearch = remoteSearch.first
+            change(remoteSearch.second)
+        }
+    }
     fun select(key: String, action: () -> Unit) {
         previousResult = key
         if (term.length >= 2 && genre.isEmpty()) recent = ArrayList((listOf(term) + recent.filterNot { it.equals(term, true) }).take(3))

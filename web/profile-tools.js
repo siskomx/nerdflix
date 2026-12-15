@@ -1,3 +1,4 @@
+import { sendPage } from "./connect.js";
 import { h, btn, toast, icon } from "./ui.js";
 
 export async function languagesPanel(session) {
@@ -79,8 +80,7 @@ export async function browserPanel(session) {
   }
   async function send(value) {
     try {
-      await session.action("/api/profile/tv-open", { method: "POST", body: { url: destination(value) } });
-      if (session.isCurrent()) toast("Sent to the TV browser");
+      sendPage(session, destination(value));
     } catch (error) { toast(error.message); }
   }
   async function save(change) {

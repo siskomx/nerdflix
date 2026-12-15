@@ -45,6 +45,7 @@ pub(crate) fn app_state(work: &TempDir) -> http::Shared {
         storage: None,
         webdav: Default::default(),
         tv_open: Default::default(),
+        receivers: Default::default(),
         vpn: Default::default(),
         live_health: Default::default(),
         capabilities: crate::HostCapabilities::standalone(),
@@ -619,4 +620,82 @@ async fn live_refresh_revisits_only_stale_enabled_sources_after_an_hour() {
         "fresh and disabled sources kept their timestamps"
     );
     provider.abort();
+}
+
+#[tokio::test]
+async fn connect_delivery_and_ack_use_the_authenticated_profile() {
+    let work = TempDir::new().unwrap();
+    let router = app(&work);
+    let token = Some("test-admin");
+    let mut poll = json!({"key":"b".repeat(32),"kind":"tv","name":"TV","capabilities":["open"]});
+    let first = request(
+        &router,
+        "POST",
+        "/api/connect/poll",
+        token,
+        Some(poll.clone()),
+    )
+    .await;
+    let receiver = json_body(first, StatusCode::OK).await;
+    let list = request(&router, "GET", "/api/v1/connect/devices", token, None).await;
+    assert_eq!(list.headers()["cache-control"], "private, no-store");
+    assert_eq!(
+        json_body(list, StatusCode::OK).await["devices"][0]["id"],
+        receiver["id"]
+    );
+    for kids in [true, false] {
+        let profile = json_body(
+            request(
+                &router,
+                "POST",
+                "/api/profiles",
+                token,
+                Some(json!({"name": if kids { "Child" } else { "Other" }, "kids": kids})),
+            )
+            .await,
+            StatusCode::OK,
+        )
+        .await;
+        let other = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/connect/devices")
+                    .header("authorization", "Bearer test-admin")
+                    .header("x-profile", profile["id"].as_i64().unwrap().to_string())
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        if kids {
+            assert_eq!(other.status(), StatusCode::FORBIDDEN);
+        } else {
+            assert_eq!(json_body(other, StatusCode::OK).await["devices"], json!([]));
+        }
+    }
+    let msg = json!({"target":receiver["id"],"action":"open","url":"https://example.org/"});
+    let sent = request(&router, "POST", "/api/connect/send", token, Some(msg)).await;
+    let id = json_body(sent, StatusCode::OK).await["id"].clone();
+    let delivery = request(
+        &router,
+        "POST",
+        "/api/connect/poll",
+        token,
+        Some(poll.clone()),
+    )
+    .await;
+    assert_eq!(
+        json_body(delivery, StatusCode::OK).await["command"]["id"],
+        id
+    );
+    poll["ack"] = json!({"id":id,"ok":true});
+    let ack = request(&router, "POST", "/api/connect/poll", token, Some(poll)).await;
+    assert!(json_body(ack, StatusCode::OK).await["command"].is_null());
+    let path = format!("/api/connect/status?id={}", id.as_str().unwrap());
+    let status = request(&router, "GET", &path, token, None).await;
+    assert_eq!(
+        json_body(status, StatusCode::OK).await["status"],
+        "accepted"
+    );
 }

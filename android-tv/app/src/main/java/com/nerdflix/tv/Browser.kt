@@ -20,6 +20,8 @@ import androidx.compose.ui.platform.LocalFocusManager
 import android.view.ViewGroup
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CancellationException
 import com.nerdflix.host.browserAddress
 import com.nerdflix.host.AdHosts
@@ -66,7 +68,17 @@ private const val START = "https://www.google.com"
 private data class SeenVideo(val url: String, val page: String)
 private val MEDIA = Regex("""\.(m3u8|mpd|mp4|webm|mkv)(\?|#|$)""", RegexOption.IGNORE_CASE)
 // Owned by the current server/profile, retained through playback but never persisted.
-internal class BrowserPage { var url = START }
+internal class BrowserPage {
+    var url = START
+    var remoteNavigation by mutableIntStateOf(0)
+        private set
+
+    fun openFromConnect(raw: String): Boolean {
+        url = browserAddress(raw) ?: return false
+        remoteNavigation++
+        return true
+    }
+}
 
 
 /** "youtube.com" -> https://youtube.com; anything with a space or no dot is a search. */
@@ -155,6 +167,7 @@ internal fun BrowserTab(
     browserOwner: Api.PlaybackOwner,
     page: BrowserPage,
     bookmarks: TvBookmarks,
+    legacyReceiverLifecycle: Lifecycle?,
     onPlayUrl: (url: String, referer: String, title: String) -> Unit,
     onFullscreen: (Boolean) -> Unit,
 ) {
@@ -194,14 +207,18 @@ internal fun BrowserTab(
     fun closePanel() { web?.requestFocus(); panel = false; vidPanel = false } // hand focus to the page first: a focused button that vanishes drops focus to the tab bar, which opens Home
     val browserScope = rememberCoroutineScope()
     LaunchedEffect(panel) { if (panel) bookmarks.refresh() }
-    LaunchedEffect(browserOwner, web, bookmarks.synchronized) {
+    LaunchedEffect(legacyReceiverLifecycle, browserOwner, web, bookmarks.synchronized) {
         val current = web ?: return@LaunchedEffect
-        while (bookmarks.synchronized) {
-            val link = try { Api.suppliedUrl(browserOwner) }
-            catch (error: CancellationException) { throw error }
-            catch (_: Exception) { null }
-            link?.let { browserAddress(it)?.let(current::loadUrl) }
-            delay(2500)
+        val lifecycle = legacyReceiverLifecycle ?: return@LaunchedEffect
+        if (!bookmarks.synchronized) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                val link = try { Api.suppliedUrl(browserOwner) }
+                catch (error: CancellationException) { throw error }
+                catch (_: Exception) { null }
+                link?.let { browserAddress(it)?.let(current::loadUrl) }
+                delay(2_500)
+            }
         }
     }
     fun saveMarks(updated: List<TvBookmark>) {

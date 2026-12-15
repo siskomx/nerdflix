@@ -583,6 +583,29 @@ object Api {
     internal suspend fun saveBookmarks(owner: PlaybackOwner, marks: List<TvBookmark>) =
         mediaCall(owner, "PUT", "/api/profile/bookmarks", json.encodeToString(marks))
 
+    internal suspend fun connectPoll(owner: PlaybackOwner, poll: ConnectPoll): ConnectResponse =
+        json.decodeFromString(playbackCall(owner, "POST", "/api/connect/poll", json.encodeToString(poll)))
+
+    internal suspend fun connectItem(owner: PlaybackOwner, media: ConnectMedia): Item? {
+        if (media.id <= 0 || !media.start.isFinite() || media.start < 0.0) return null
+        val item = when (media.kind) {
+            "media" -> json.decodeFromString<Item>(mediaCall(owner, "GET", "/api/media/${media.id}"))
+            "web" -> {
+                val doc = webDoc(owner, "w${media.id}")
+                if (!doc.canPlay || doc.servers.isEmpty()) return null
+                Item(media.id, "web", doc.title)
+            }
+            "live" -> (liveLineup(owner = owner, ids = listOf(media.id), guideFirst = false).channels
+                .firstOrNull { it.id == media.id }?.asItem()
+                ?: liveLineup(radio = "only", owner = owner, ids = listOf(media.id)).channels
+                    .firstOrNull { it.id == media.id }?.asItem(radio = true))
+                ?: return null
+            else -> return null
+        }
+        if (item.id != media.id && media.kind != "live") return null
+        return owner.item(item.copy(progress = Progress(pos = media.start, resumable = media.start > 0)))
+    }
+
     internal suspend fun suppliedUrl(owner: PlaybackOwner): String? =
         json.decodeFromString<TvOpen>(mediaCall(owner, "GET", "/api/profile/tv-open")).url
 

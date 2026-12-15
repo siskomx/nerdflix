@@ -91,6 +91,7 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
     navigation: LiveZap = LiveZap(), favs: Set<String> = emptySet(), zapMode: String = "All",
     onFav: () -> Unit = {}, onZapMode: () -> Unit = {}, onNext: (Item) -> Unit = {},
     queue: List<Item> = emptyList(), queueNext: (Item) -> Item? = { null }, hidden: Boolean = false, onMini: () -> Unit = {},
+    receiver: TvReceiver? = null,
     onProgressSettled: () -> Unit = {}, profileAutoSkip: Boolean? = null, onProfileLook: (TvLook) -> Unit = {},
 ) {
     val ctx = LocalContext.current
@@ -252,6 +253,90 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
         catch (e: Exception) { error = friendlyError(e.message) }
     }
     fun absolutePos() = cast?.position() ?: (base + player.currentPosition / 1000.0)
+
+    fun connectAudio(playback: Playback): List<Track> =
+        if (live) playback.audioTracks.mapIndexed { index, track -> track.asTrack(index, "Audio") }
+        else playback.audio
+    fun connectSubtitles(playback: Playback): List<Track> =
+        if (live) playback.subTracks.mapIndexed { index, track -> track.asTrack(index, "Subtitle") }
+        else playback.subtitles + playback.bitmapSubtitles
+
+    val receiverState = rememberUpdatedState<() -> ConnectState> {
+        val current = pb
+        if (cast != null || current == null) ConnectState()
+        else {
+            val position = absolutePos().coerceAtLeast(0.0)
+            val duration = item.duration ?: (player.duration / 1000.0).takeIf { it > 0.0 }?.plus(base)
+            ConnectState(
+                title = item.title.take(256),
+                position = position.takeUnless { live },
+                duration = duration.takeUnless { live },
+                paused = !player.playWhenReady,
+                volume = player.volume,
+                media = ConnectMedia(
+                    if (live) "live" else if (webVideo) "web" else "media",
+                    if (live) -item.id else item.id,
+                    if (live) 0.0 else position,
+                ).takeIf { it.id > 0 },
+                audio = connectAudio(current).take(32).map { ConnectTrack(it.index, tname(it).take(96)) },
+                subtitles = connectSubtitles(current).take(32).map { ConnectTrack(it.index, tname(it).take(96)) },
+            )
+        }
+    }
+    val receiverCommand = rememberUpdatedState<suspend (ConnectCommand) -> Boolean> { command ->
+        val current = pb
+        val value = command.value?.takeIf { it.isFinite() }
+        val index = value?.toInt()?.takeIf { it.toDouble() == value }
+        if (cast != null) false
+        else when {
+            command.action == "stop" -> { onExit(); true }
+            current == null -> false
+            command.action == "pause" -> { player.pause(); true }
+            command.action == "resume" -> { player.play(); true }
+            command.action == "seek" && !live && value != null && value >= 0.0 -> {
+                val duration = item.duration ?: (player.duration / 1000.0).takeIf { it > 0.0 }?.plus(base)
+                val target = duration?.let { value.coerceAtMost(it) } ?: value
+                if (current.mode == "direct") player.seekTo((target * 1000).toLong())
+                else scope.launch {
+                    val resume = player.playWhenReady
+                    load(target)
+                    player.playWhenReady = resume
+                }
+                true
+            }
+            command.action == "volume" && value != null && value in 0.0..1.0 -> {
+                player.volume = value.toFloat()
+                true
+            }
+            command.action == "channel" && live && index == -1 && navigation.previous != null -> { onZap(-1); true }
+            command.action == "channel" && live && index == 1 && navigation.next != null -> { onZap(1); true }
+            command.action == "audio" && index != null && connectAudio(current).any { it.index == index } -> {
+                audioIdx = index
+                scope.launch { load(if (live) 0.0 else absolutePos()) }
+                true
+            }
+            command.action == "subtitle" && index != null &&
+                (index == -1 || connectSubtitles(current).any { it.index == index }) -> {
+                if (live) liveSub = index.takeIf { it >= 0 }
+                else {
+                    chose = true
+                    subIdx = index.takeIf { choice -> current.subtitles.any { it.index == choice } } ?: -1
+                    bitmapSub = index.takeIf { choice -> current.bitmapSubtitles.any { it.index == choice } }
+                }
+                scope.launch { load(if (live) 0.0 else absolutePos()) }
+                true
+            }
+            else -> false
+        }
+    }
+    DisposableEffect(receiver) {
+        receiver?.playerState = { receiverState.value() }
+        receiver?.playerCommand = { receiverCommand.value(it) }
+        onDispose {
+            receiver?.playerState = null
+            receiver?.playerCommand = null
+        }
+    }
 
     fun resumeLocal(remote: ReceiverPlayback) {
         if (cast !== remote) return

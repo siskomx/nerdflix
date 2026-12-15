@@ -86,6 +86,10 @@ internal fun ProfileSettings(
     onHostSettings: (() -> Unit)?,
     onAddLibrary: (() -> Unit)? = null,
     onCombine: (() -> Unit)? = null,
+    connectEnabled: Boolean = false,
+    onConnectEnabled: (() -> Unit)? = null,
+    connectName: String = "",
+    onRenameConnect: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -339,6 +343,13 @@ internal fun ProfileSettings(
                                     item {
                                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                             TvSettingsDescription(listOfNotNull("Nerdflix TV", version).joinToString(" · "))
+                                            if (adult && viewer?.locked == false && onConnectEnabled != null) {
+                                                val status = if (connectEnabled) "On" else "Off"
+                                                TvSettingsChoice("Nerdflix Connect · $status") { onConnectEnabled() }
+                                                onRenameConnect?.let { rename ->
+                                                    TvSettingsChoice("Device name · $connectName", onClick = rename)
+                                                }
+                                            }
                                             if (update != null) {
                                                 TvSettingsChoice("Check for updates") { update.check() }
                                                 update.release?.let { release ->

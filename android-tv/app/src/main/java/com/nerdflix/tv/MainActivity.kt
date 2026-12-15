@@ -1,6 +1,8 @@
 package com.nerdflix.tv
 
 import android.os.Bundle
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import android.content.Intent
 import com.nerdflix.host.DeviceLibraryActivity
 import com.nerdflix.host.HostEntry
@@ -25,6 +27,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -109,6 +112,7 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
     val hostSettings: (() -> Unit)? = activity?.takeIf(HostEntry::available)?.let { a -> { HostEntry.open(a, HostEntry.REQUEST) } }
     val openDevice: () -> Unit = { ctx.startActivity(Intent(ctx, DeviceLibraryActivity::class.java)) }
     var paired by remember { mutableStateOf(Api.token.isNotEmpty()) }
+    var connectPlayback by remember { mutableIntStateOf(0) }
     var playing by remember { mutableStateOf<Item?>(null) }
     var mini by remember { mutableStateOf(false) } // an audio track keeps playing while you browse (the player stays composed, 1 dp, out of focus)
     var browserFs by remember { mutableStateOf(false) } // the browser has a video full screen: hide the tab bar
@@ -165,7 +169,6 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
     var returnToReading by remember(rev) { mutableStateOf(false) }
     val guideState = androidx.compose.runtime.key(rev) { rememberSaveableStateHolder() }
     LaunchedEffect(paired) { if (paired && Api.accounts.none { it.token == Api.token }) { Api.remember(ctx); rev++ } }
-    LaunchedEffect(paired, rev) { while (paired) { runCatching { Api.handoff() }.getOrNull()?.let(playSingle); delay(5000) } }
     var lineup by remember { mutableStateOf(LiveGuide()) }
     fun lineupKey(item: Item) = Api.playbackOwner(item).liveProfile() to (item.overview == "radio")
     var chansKey by remember { mutableStateOf<Pair<LiveProfile?, Boolean>?>(null) }
@@ -600,6 +603,84 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { /* Older servers keep the original header. */ }
     }
+    val connectPrefs = remember { ctx.getSharedPreferences("hmp", 0) }
+    var connectEnabled by remember { mutableStateOf(connectPrefs.getBoolean("connect_receiver", true)) }
+    var connectName by remember { mutableStateOf(connectPrefs.getString("connect_name", null) ?: "Nerdflix TV") }
+    val currentConnectName = rememberUpdatedState(connectName)
+    val receiver = remember(featureOwner, connectEnabled) { TvReceiver() }
+    var remoteSearch by remember(featureOwner) { mutableStateOf<Pair<String, String>?>(null) }
+    fun revealRemoteTab(target: String) {
+        stopPlayback()
+        combined = null
+        webTitle = null
+        webv = null
+        yt = null
+        person = null
+        movie = null
+        show = null
+        read = null
+        pod = null
+        game = null
+        lst = null
+        album = null
+        browserFs = false
+        tab = target
+    }
+    val canReceive = paired && adult && !adding && !picking && pinFor == null && combinedPin == null && connectEnabled
+    fun openRemote(address: String): Boolean {
+        return if (!canReceive || !browserPage.openFromConnect(address)) false
+        else { revealRemoteTab("Browser"); true }
+    }
+    val receiveOwner = rememberUpdatedState(featureOwner.takeIf { canReceive })
+    val receive = rememberUpdatedState<suspend (ConnectCommand) -> Boolean> { command ->
+        if (!canReceive) false
+        else when (command.action) {
+            "open" -> command.url?.let(::openRemote) ?: false
+            "play" -> {
+                val next = command.media?.let { Api.connectItem(featureOwner, it) }
+                if (next == null || receiveOwner.value !== featureOwner || Api.token != featureOwner.credential) false
+                else {
+                    webv = null
+                    yt = null
+                    connectPlayback++
+                    startPlayback(next)
+                    true
+                }
+            }
+            "text" -> {
+                val query = command.text?.takeIf { it.isNotBlank() && it.length <= 512 }
+                if (query == null) false
+                else {
+                    remoteSearch = command.id to query
+                    revealRemoteTab("Search")
+                    true
+                }
+            }
+            else -> receiver.playerCommand?.invoke(command) ?: false
+        }
+    }
+    // Older players still use the paired-device handoff endpoint.
+    LaunchedEffect(featureOwner, canReceive, activity) {
+        if (canReceive && activity != null) activity.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                val pending = try { Api.handoff() }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { null }
+                if (pending != null && receiveOwner.value === featureOwner && Api.token == featureOwner.credential) {
+                    playSingle(pending)
+                }
+                delay(5000)
+            }
+        }
+    }
+    LaunchedEffect(receiver, canReceive, activity) {
+        if (canReceive && activity != null) {
+            receiver.listen(activity.lifecycle, featureOwner, { currentConnectName.value }) { command ->
+                if (receiveOwner.value === featureOwner && Api.token == featureOwner.credential) receive.value(command)
+                else false
+            }
+        }
+    }
     val key = show
     val alb = album
     val languagePrompt = rememberTvLanguagePrompt(featureOwner, paired && !adding && !picking &&
@@ -721,12 +802,33 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
                     if (!browserFs && requestedFocusDirection == FocusDirection.Up) focusSelectedTab()
                 }
             }.focusGroup()) {
+            val selectedTab = tab
             androidx.compose.runtime.key(rev) { androidx.compose.animation.Crossfade(tab, animationSpec = androidx.compose.animation.core.tween(TvDesign.transition), label = "tab") { tab -> when (tab) {
                 "More" -> navigation?.let { MoreSections(it, goTab) }
                 "Library" -> LibraryHub(goTab, ::chooseServer, { enterCombined() }, ::switchLibrary, hostSettings, openDevice, ::connectLibrary, { movie = it }, playSingle)
                 "Movies" -> MoviesTab({ movie = it }, playSingle)
                 "Web" -> WebCatalogue(featureOwner) { webTitle = it }
-                "Settings" -> ProfileSettings(featureOwner, navigation, look, changeLook, ::chooseServer, bookmarks, update, hostSettings, onAddLibrary = ::connectLibrary, onCombine = { enterCombined() })
+                "Settings" -> ProfileSettings(featureOwner, navigation, look, changeLook, ::chooseServer, bookmarks, update, hostSettings, onAddLibrary = ::connectLibrary, onCombine = { enterCombined() },
+                    connectEnabled = connectEnabled, onConnectEnabled = {
+                        connectEnabled = !connectEnabled
+                        connectPrefs.edit().putBoolean("connect_receiver", connectEnabled).apply()
+                    }, connectName = connectName, onRenameConnect = activity?.let { a ->
+                        {
+                            val field = android.widget.EditText(a).apply {
+                                setSingleLine()
+                                filters = arrayOf(android.text.InputFilter.LengthFilter(48))
+                                setText(connectName)
+                                setSelection(text.length)
+                            }
+                            android.app.AlertDialog.Builder(a).setTitle("Nerdflix Connect device name").setView(field)
+                                .setNegativeButton("Cancel", null)
+                                .setPositiveButton("Save") { _, _ ->
+                                    connectName = field.text.toString().filterNot(Char::isISOControl).trim().ifBlank { "Nerdflix TV" }
+                                    connectPrefs.edit().putString("connect_name", connectName).apply()
+                                }.show()
+                            Unit
+                        }
+                    })
                 "Shows" -> ShowsTab(onPlay = playSingle) { show = it }
                 "Music" -> MusicLanding(onAlbum = { album = it }, onPlay = ::startPlayback, onTab = goTab,
                     onNowPlaying = if (mini && item?.isAudioTrack == true) ({ mini = false }) else null)
@@ -754,11 +856,13 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
                     TvTab(favs, favsReady, { if (rev == guideRevision) toggleFav(it) }, playSingle)
                 }
                 "Search" -> guideState.SaveableStateProvider("search") { SearchTab(playSingle, { show = it }, onMovie = { movie = it },
-                    onSearchLibraries = if (adult && Api.servers().size > 1) ({ query -> enterCombined(search = query) }) else null) }
+                    onSearchLibraries = if (adult && Api.servers().size > 1) ({ query -> enterCombined(search = query) }) else null, remoteSearch = remoteSearch) }
                 "Watchlist" -> WatchlistTab(playSingle)
                 "History" -> HistoryTab(playSingle)
                 "YouTube" -> YouTubeTab { u, t -> yt = u to t }
-                "Browser" -> BrowserTab(featureOwner, browserPage, bookmarks, { u, r, t -> webv = Triple(u, r, t) }, { browserFs = it })
+                "Browser" -> androidx.compose.runtime.key(browserPage.remoteNavigation) {
+                    BrowserTab(featureOwner, browserPage, bookmarks, activity?.lifecycle?.takeIf { canReceive && selectedTab == "Browser" }, { u, r, t -> webv = Triple(u, r, t) }, { browserFs = it })
+                }
                 else -> HomeScreen(onMovie = { movie = it }, coverflow = presentation.coverflow, onPlay = playSingle, onShow = { show = it }, onExtra = { extra, owner ->
                     extra.destination?.let { id ->
                         val mediaOwner = owner.forMedia(extra.type, id.toString())
@@ -770,7 +874,7 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
             }
         }
     }
-    if (item != null) androidx.compose.runtime.key(item.source?.owner ?: item.id) {
+    if (item != null) androidx.compose.runtime.key(item.source?.owner ?: item.id, connectPlayback) {
         val controller = combined
         val owner = item.source?.owner
         val refreshSource = controller?.sources?.firstOrNull {
@@ -783,7 +887,11 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
             if (channels.isEmpty()) LiveZap()
             else LiveSelection.zap(channels.map(LiveChannel::choice), zapMode, playerFavs, -item.id)
         }
-        PlayerScreen(item, onExit = ::stopPlayback, onZap = { direction -> zap(item, direction, navigation) },
+        val playbackOwner = Api.playbackOwner(item)
+        val connectsPlayback = if (featureOwner.connection != null) sameSelectedProfile(item)
+            else playbackOwner.connection == null && playbackOwner.credential == featureOwner.credential &&
+                playbackOwner.origins.any { it in featureOwner.origins }
+        PlayerScreen(item, receiver = receiver.takeIf { canReceive && connectsPlayback && webv == null && yt == null }, onExit = ::stopPlayback, onZap = { direction -> zap(item, direction, navigation) },
             chans = channels, recent = guide?.recent.orEmpty(), onNumber = { tuneNumber(item, it) },
             onPick = { continueLive(item, it) }, navigation = navigation, favs = playerFavs, zapMode = zapMode,
             onFav = { togglePlayerFavourite(item) }, onZapMode = { zapMode = navigation.nextMode },

@@ -104,6 +104,8 @@ pub(crate) fn allowed(method: &Method, route: Option<&str>) -> bool {
                 | "/pin/verify"
                 | "/profile/pin/verify"
                 | "/profile/tv-open"
+                | "/connect/poll"
+                | "/connect/send"
         ),
         Method::PUT => matches!(
             route,

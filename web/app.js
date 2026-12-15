@@ -1,4 +1,5 @@
 // Views + router. Hash routes: #/ #/movies #/shows #/show/:key #/music #/album/:key #/title/:id #/search/:q #/watchlist #/settings
+import { setupConnect } from "./connect.js";
 import { canBrowse, loadNavigation, menuLayout, navigationPanel } from "./navigation.js";
 import { featured, homeItems, homeRows } from "./home.js";
 import { allLibraries, approveLibrary, libraryLinkAllowed, manageLinkedServers } from "./library-links.js";
@@ -2399,6 +2400,8 @@ async function profileSwitcher(me, accountSession = null) {
   };
   const cur = list.find((p) => String(p.id) === (getProfile() ?? "1")) || list[0] || { id: 0, name: me.profileName || me.name || "Profile" };
   if (me.profile == null) me = await session.api("/api/me");
+  if (!session.isCurrent()) return;
+  setupConnect(session, me, player);
   await loadNavigation(session, me);
   if (!session.isCurrent()) return;
   document.getElementById("native-server").hidden = !window.__TAURI__ ||

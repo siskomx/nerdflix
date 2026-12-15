@@ -387,6 +387,7 @@ pub async fn start(mut config: ServerConfig) -> Result<ServerHandle> {
         storage: config.storage,
         webdav: Default::default(),
         tv_open: Default::default(),
+        receivers: Default::default(),
         vpn: Default::default(),
         live_health: Default::default(),
         capabilities: config.capabilities,

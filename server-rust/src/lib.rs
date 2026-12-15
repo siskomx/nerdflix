@@ -6,6 +6,7 @@ mod auth;
 mod backup;
 mod books;
 mod catalog;
+mod connect;
 mod content;
 mod db;
 mod direct;

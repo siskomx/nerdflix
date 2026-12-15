@@ -70,6 +70,9 @@ class MainActivity : ComponentActivity() {
     private var pendingLocalToken: String? = null
     private var web: WebView? = null
     private var displayedOrigin: String? = null
+    private val phoneCast by lazy {
+        PhoneCast(this, { page, origin -> page === web && displayedOrigin == origin }, ::browserCredential)
+    }
     private var playingPage: WebView? = null
     private var playingOrigin: String? = null
     private var playbackServiceRunning = false
@@ -179,6 +182,7 @@ class MainActivity : ComponentActivity() {
             if (stoppedPage != null && stoppedPage !== web) finishPlaybackPage(stoppedPage, stoppedOrigin)
         }
         if (displayedOrigin == stoppedOrigin && stoppedOrigin != null) {
+            phoneCast.reset()
             closeBrowser()
             hideFullscreen?.invoke()
             web?.let { finishPlaybackPage(it, stoppedOrigin) }
@@ -230,7 +234,7 @@ class MainActivity : ComponentActivity() {
             page.evaluateJavascript("""
                 (function() {
                   if (location.origin !== ${JSONObject.quote(origin)}) return null;
-                  return JSON.stringify({token: localStorage.getItem("hmp_token")});
+                  return JSON.stringify({token: localStorage.getItem("hmp_token"), profile: localStorage.getItem("hmp_profile")});
                 })()
             """.trimIndent()) { result ->
                 if (continuation.isActive) continuation.resume(runCatching {
@@ -486,6 +490,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun askAddress(error: String? = null) {
+        phoneCast.reset()
         val box = EditText(this).apply {
             hint = "Server address"; setTextColor(Color.WHITE); setHintTextColor(Color.LTGRAY)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
@@ -625,6 +630,12 @@ class MainActivity : ComponentActivity() {
     private fun installLibraryBridge(view: WebView, origin: String) {
         if (!supportsLibraryBridge()) return
         val origins = setOf(origin)
+        if (phoneCast.available) {
+            WebViewCompat.addWebMessageListener(view, "NerdflixCast", origins) { source, message, sender, mainFrame, _ ->
+                if (mainFrame && source === web && displayedOrigin == origin && browser == null &&
+                    checkedOrigin(sender.toString()) == origin) phoneCast.message(source, origin, message.data)
+            }
+        }
         var reset: ScriptHandler? = null
         WebViewCompat.addWebMessageListener(view, "NerdflixLibrary", origins) { source, message, sender, mainFrame, _ ->
             if (!mainFrame || checkedOrigin(sender.toString()) != origin) return@addWebMessageListener
@@ -698,6 +709,7 @@ class MainActivity : ComponentActivity() {
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun openWeb(url: String, requestedTitle: CombinedPage? = null) {
+        if (displayedOrigin != url || requestedTitle != null) phoneCast.reset()
         rememberingLibrary?.cancel()
         combiningLibraries?.cancel()
         if (requestedTitle == null) combinedPage?.returning?.close()
@@ -809,6 +821,9 @@ class MainActivity : ComponentActivity() {
                 }
                 override fun doUpdateVisitedHistory(v: WebView, url: String, isReload: Boolean) {
                     if (v === web) updateBackCallback()
+                }
+                override fun onPageStarted(v: WebView, url: String?, icon: android.graphics.Bitmap?) {
+                    if (v === web) phoneCast.reset()
                 }
             }
             webChromeClient = object : WebChromeClient() {
@@ -1044,6 +1059,7 @@ class MainActivity : ComponentActivity() {
     }.start()
 
     override fun onDestroy() {
+        phoneCast.reset()
         combinedLibrariesDialog?.dismiss()
         combinedLibrariesDialog = null
         combinedPage?.returning?.close()

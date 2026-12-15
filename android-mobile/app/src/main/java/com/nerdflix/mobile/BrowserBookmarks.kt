@@ -79,9 +79,10 @@ internal class BrowserBookmarks(
         val page = browser.url?.let { browserAddress(it) }
         val title = browser.title?.trim()?.take(200)
         val options = mutableListOf<Pair<String, () -> Unit>>()
-        val actionCount = if (page == null) 0 else 2
-        fun act(op: String, url: String, index: Int = -1) {
+        val devices = reply.optJSONArray("devices")
+        fun act(op: String, url: String, index: Int = -1, target: String? = null) {
             val data = JSONObject().put("op", op).put("scope", scope).put("url", url).put("index", index)
+            if (target != null) data.put("target", target)
             if (op == "save") data.put("title", title)
             request(data)
         }
@@ -89,8 +90,16 @@ internal class BrowserBookmarks(
             val saved = (0 until marks.length()).any { marks.getJSONObject(it).getString("u") == page }
             if (saved) options.add("Remove current bookmark" to { act("remove", page) })
             else options.add("Save current page" to { act("save", page) })
-            options.add("Send page to TV" to { act("send", page) })
+            if (devices != null && devices.length() > 0) {
+                for (i in 0 until devices.length()) {
+                    val device = devices.getJSONObject(i)
+                    options.add(("Send to " + device.getString("name")) to {
+                        act("send", page, target = device.getString("id"))
+                    })
+                }
+            } else options.add("Queue for TV browser (any TV)" to { act("send", page) })
         }
+        val actionCount = options.size
         for (i in 0 until marks.length()) {
             val mark = marks.getJSONObject(i)
             val url = mark.getString("u")

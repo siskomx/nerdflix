@@ -76,7 +76,7 @@ async function bookmarkAction(op = "list", index, silent = false) {
   const url = op === "open" ? snapshot?.marks[index]?.u : op === "list" ? undefined : page;
   try {
     // The native player handles authentication and checks the active profile.
-    const reply = await control("bookmarks", JSON.stringify({ op, index, url, scope: snapshot?.scope }));
+    const reply = await control("bookmarks", JSON.stringify({ op, index, url, target: op === "send" ? snapshot?.devices?.[index]?.id : undefined, scope: snapshot?.scope }));
     if (reply.error) throw Error(reply.error);
     if (op === "open") {
       if (reply.navigate !== url) throw Error("Refresh bookmarks first.");
@@ -87,7 +87,8 @@ async function bookmarkAction(op = "list", index, silent = false) {
     const saved = snapshot.marks.some(mark => mark.u === latestAddress);
     bookmarks.replaceChildren(new Option("★ Bookmarks", ""),
       new Option(saved ? "Remove current bookmark" : "Save current page", saved ? "remove" : "save"),
-      new Option("Send page to TV", "send"), new Option("Refresh bookmarks", "list"));
+      ...(snapshot.devices?.length ? snapshot.devices.map((d, i) => new Option("Send to " + d.name, "send-" + i))
+        : [new Option("Queue for TV browser (any TV)", "send")]), new Option("Refresh bookmarks", "list"));
     const group = document.createElement("optgroup");
     group.label = snapshot.profile;
     snapshot.marks.forEach(({ t, u }, i) => {

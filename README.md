@@ -99,9 +99,20 @@ Several folders under it can be added as separate libraries (Movies, Anime, Musi
 
 The server image and `cloudflared-quick` have run end to end on Docker Desktop (build, healthy, scan, ffmpeg HLS transcode, public URL). The Tailscale sidecar (needs `TS_AUTHKEY`) and the token tunnel (needs `CLOUDFLARED_TOKEN`) are config-validated only.
 
-## Casting
+## Connect to TV (development branch)
 
-Chromecast/Google TV receivers fetch media from the server themselves, so it must be reachable on the LAN: set `BIND=0.0.0.0` and `PUBLIC_URL=http://<this-pc-LAN-ip>:8080`. Stream URLs are HMAC-signed and short-lived. Not yet tested on a real receiver.
+On phone, Windows or the web, choose **Connect to TV** in the header or player. Open Nerdflix on the receiving device and select the same unlocked adult profile on the same Rust server. The receiver list uses the server connection. No IP entry or separate discovery service is needed.
+
+- Android TV receives while the app is in the foreground. Change **Settings → Advanced → Device name** to distinguish TVs or turn **Nerdflix Connect** off there.
+- Windows, phone and web players can opt in under **Connect to TV → Receive on this device**. Keep the player visible. Everyone using that profile can then view playback status, search and control playback. Native browsers can also receive website links.
+- Start a library title, Live TV channel or supported web video, select a receiver and choose **Play on…**. Use **Play here** to bring it back. **Disconnect** leaves playback running. The available controls depend on the media and receiver. Search enters a library query, without injecting keystrokes into other apps or websites.
+- From Browser or bookmarks, use **Send to TV** and choose a device. The TV can open a page from Home. An acknowledgment means the app accepted the command. It does not guarantee that a website or stream loaded. Older players can only queue requests without confirmation.
+
+## Google Cast
+
+The Android phone and TV apps can send library media to Google Cast receivers. Compatible browsers offer their own remote playback picker. For Live TV, web video and remote search, use a Nerdflix receiver. Offline downloads and titles from another server are excluded from transfer.
+
+Chromecast and Google TV receivers fetch media directly from the server. For LAN access, set `BIND=0.0.0.0` and `PUBLIC_URL=http://<this-pc-LAN-ip>:8080`. Stream URLs are HMAC-signed and short-lived. Not yet tested on a real receiver.
 
 ## Naming files
 
