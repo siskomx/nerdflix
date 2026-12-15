@@ -3,6 +3,7 @@ package com.nerdflix.tv
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -12,11 +13,13 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -32,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.ButtonDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
+import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.nerdflix.host.HostEntry
 import kotlinx.coroutines.CancellationException
@@ -80,6 +84,9 @@ internal fun ProfileSettings(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var page by remember(owner) { mutableStateOf(SettingsPage.Appearance) }
+    val sidebarFocus = remember(owner) { SettingsPage.entries.associateWith { FocusRequester() } }
+    val panelFocus = remember(owner) { FocusRequester() }
+    var enterPanel by remember(owner) { mutableStateOf(false) }
     var access by remember(owner) { mutableStateOf<ProfileSettingsAccess?>(null) }
     var attempt by remember(owner) { mutableIntStateOf(0) }
     var profileNote by remember(owner) { mutableStateOf("") }
@@ -149,6 +156,18 @@ internal fun ProfileSettings(
     }.ifEmpty { profileNote }
     val panelShape = RoundedCornerShape(16.dp)
 
+    LaunchedEffect(owner) {
+        withFrameNanos { }
+        sidebarFocus.getValue(page).requestFocus()
+    }
+    LaunchedEffect(enterPanel, page) {
+        if (enterPanel) {
+            withFrameNanos { }
+            panelFocus.requestFocus(FocusDirection.Enter)
+            enterPanel = false
+        }
+    }
+
     Column(
         Modifier.fillMaxSize().padding(horizontal = 40.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -162,7 +181,19 @@ internal fun ProfileSettings(
             ) {
                 SettingsPage.entries.filterNot { kid && it == SettingsPage.Bookmarks }.forEach { option ->
                     item(option.name) {
-                        TvSettingsChoice(option.label, page == option, Modifier.fillMaxWidth(), alignStart = true) {
+                        TvSettingsChoice(
+                            option.label,
+                            page == option,
+                            Modifier.fillMaxWidth().focusRequester(sidebarFocus.getValue(option)).onPreviewKeyEvent { event ->
+                                if (event.key != Key.DirectionRight) return@onPreviewKeyEvent false
+                                if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) {
+                                    page = option
+                                    enterPanel = true
+                                }
+                                true
+                            },
+                            alignStart = true,
+                        ) {
                             page = option
                         }
                     }
@@ -172,7 +203,14 @@ internal fun ProfileSettings(
                 Modifier.weight(1f).fillMaxHeight()
                     .background(TvInk.copy(alpha = 0.055f), panelShape)
                     .border(1.dp, TvInk.copy(alpha = 0.12f), panelShape)
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .focusProperties {
+                        onExit = {
+                            if (requestedFocusDirection == FocusDirection.Left) sidebarFocus.getValue(page).requestFocus()
+                        }
+                    }
+                    .focusRequester(panelFocus)
+                    .focusGroup(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(page.label, Modifier.padding(horizontal = 6.dp), color = TvInk, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
@@ -385,19 +423,17 @@ private fun ServerSettings(owner: Api.PlaybackOwner, onServer: () -> Unit, onHos
     val host by HostEntry.runningHost.collectAsState()
     val server = Api.selectedServer()
     val address = owner.connection?.origin ?: owner.origins.firstOrNull()
-    val mode = when {
-        host == null -> "Client only"
-        HostEntry.mode == HostEntry.MESH -> "Mesh"
-        else -> "Host this device"
-    }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        SettingsLabel(mode)
-        if (server != null) TvSettingsDescription("Current library · ${server.label}")
+        SettingsLabel(server?.let { "Current library · ${it.label}" } ?: "Current library")
         if (!address.isNullOrBlank()) TvSettingsDescription(address)
         TvSettingsChoice("Choose libraries", onClick = onServer)
+        TvSettingsDescription("All libraries shows media from multiple paired servers.")
         if (onHostSettings != null) {
-            TvSettingsChoice("Server settings", onClick = onHostSettings)
-            TvSettingsDescription("Start or stop hosting, manage media sources, or pair devices on your network.")
+            SettingsLabel(if (host == null) "Hosting is stopped" else "Hosting is running")
+            TvSettingsChoice(if (host == null) "Set up hosting" else "Manage hosting", onClick = onHostSettings)
+            TvSettingsDescription("Mesh combines this TV’s hosted library with paired servers.")
+        } else {
+            TvSettingsDescription("This build runs as a client. Pair a server to browse its library.")
         }
     }
 }
@@ -489,20 +525,23 @@ internal fun TvSettingsChoice(
     onClick: () -> Unit,
 ) {
     val foreground = TvInk
-    val onForeground = if (foreground.luminance() > 0.5f) Color.Black else Color.White
+    val accent = MaterialTheme.colorScheme.primary
     val chosen = selected == true
     Button(
         onClick = onClick,
         modifier = if (selected == null) modifier else modifier.semantics { this.selected = chosen },
         colors = ButtonDefaults.colors(
-            containerColor = if (chosen) foreground else foreground.copy(alpha = 0.09f),
-            contentColor = if (chosen) onForeground else foreground,
-            focusedContainerColor = if (chosen) lerp(foreground, onForeground, 0.28f) else foreground.copy(alpha = 0.19f),
-            focusedContentColor = if (chosen) onForeground else foreground,
+            containerColor = if (chosen) accent.copy(alpha = 0.25f) else foreground.copy(alpha = 0.09f),
+            contentColor = foreground,
+            focusedContainerColor = if (chosen) accent.copy(alpha = 0.36f) else foreground.copy(alpha = 0.19f),
+            focusedContentColor = foreground,
         ),
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
     ) {
         if (swatch != null) Box(Modifier.padding(end = 6.dp).size(12.dp).background(swatch, CircleShape))
+        if (alignStart && selected != null) {
+            Box(Modifier.padding(end = 8.dp).size(4.dp, 16.dp).background(if (chosen) accent else Color.Transparent, CircleShape))
+        }
         Text(
             label,
             modifier = if (alignStart) Modifier.fillMaxWidth() else Modifier,

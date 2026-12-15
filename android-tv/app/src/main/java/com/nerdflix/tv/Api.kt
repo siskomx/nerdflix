@@ -140,36 +140,49 @@ object Api {
     var accounts = listOf<Account>()
 
     private var registry: ServerRegistry? = null
+    private val savedEndpoints get() = appCtx?.getSharedPreferences("tv-server-endpoints", Context.MODE_PRIVATE)
 
     fun load(c: Context) {
         appCtx = c.applicationContext
         val prefs = c.getSharedPreferences("hmp", 0)
         base = prefs.getString("base", "").orEmpty()
         token = prefs.getString("token", "").orEmpty()
-        alt = prefs.getString("alt", "").orEmpty().split(' ').filter { it.isNotBlank() }
+        alt = prefs.getString("alt", "").orEmpty().split(' ').mapNotNull(::checkedOrigin)
         accounts = runCatching { json.decodeFromString<List<Account>>(prefs.getString("accounts", "[]") ?: "[]") }.getOrDefault(emptyList())
-        if (!HostEntry.available(c)) return
-        val sources = ServerRegistry(c)
-        registry = sources
+        registry = null
         val profiles = (accounts + listOfNotNull(token.takeIf(String::isNotBlank)?.let { Account("Profile", it) }))
             .distinctBy { it.token }.map { RegisteredProfile(it.name, UUID.randomUUID().toString(), it.token) }
-        sources.migrate(base, profiles, profiles.firstOrNull { it.credential == token }?.id,
-            org.json.JSONObject().put("base", base).put("token", token).put("alt", prefs.getString("alt", ""))
-                .put("accounts", prefs.getString("accounts", "[]")).toString())
-        val selected = if (HostEntry.loopbackOrigin == null && sources.list().any { it.local }) sources.returnToClient()
-            else sources.selected()
+        val selected = try {
+            val sources = ServerRegistry(c)
+            sources.migrate(base, profiles, profiles.firstOrNull { it.credential == token }?.id,
+                org.json.JSONObject().put("base", base).put("token", token).put("alt", prefs.getString("alt", ""))
+                    .put("accounts", prefs.getString("accounts", "[]")).toString())
+            val legacy = sources.list().firstOrNull { !it.local && it.origin == checkedOrigin(base) }
+            if (legacy != null && alt.isNotEmpty() && savedEndpoints?.contains(legacy.id) == false) {
+                saveEndpoints(legacy.id, fallbacksAfterSwitch(legacy.origin, legacy.origin, emptyList(), alt))
+            }
+            val server = if (HostEntry.loopbackOrigin == null && sources.list().any { it.local }) sources.returnToClient()
+                else sources.selected()
+            registry = sources
+            server
+        } catch (e: Exception) {
+            android.util.Log.w("Nerdflix", "Could not load the saved library registry (${e.javaClass.simpleName})")
+            return
+        }
         if (selected != null) select(selected)
         else { base = ""; token = ""; alt = emptyList(); accounts = emptyList() }
     }
 
     private fun select(server: RegisteredServer) {
         base = server.origin
-        alt = emptyList()
+        alt = if (server.local) emptyList() else savedEndpoints?.getString(server.id, "").orEmpty()
+            .split(' ').mapNotNull(::checkedOrigin).filter { it != base }
         accounts = server.profiles.map { Account(it.label, it.credential) }
         token = server.profiles.firstOrNull { it.id == server.selectedProfile }?.credential.orEmpty()
     }
 
     internal fun servers() = registry?.available().orEmpty()
+    internal fun savedLibrariesAvailable() = registry != null
     internal fun selectServer(id: String): Boolean {
         val server = registry?.choose(id) ?: return false
         select(server)
@@ -182,6 +195,7 @@ object Api {
         val sources = registry ?: return
         val current = sources.current == id
         sources.forget(id)
+        savedEndpoints?.edit()?.remove(id)?.apply()
         appCtx?.let { OfflineLiveChannels.forget(it, id) }
         if (current) {
             val replacement = sources.selected()
@@ -266,32 +280,69 @@ object Api {
         if (item.source == null) image(item.poster) else playbackOwner(item).image(item.poster)
     fun absolute(url: String) = if (url.startsWith("/")) base + url else url
 
-    /** The first fallback address whose /api/health answers becomes [base]; false when none does. */
-    private suspend fun failover(): Boolean = withContext(Dispatchers.IO) {
-        for (u in alt) {
-            val ok = runCatching {
-                val c = URL("$u/api/health").openConnection() as HttpURLConnection
-                try { c.connectTimeout = 2500; c.readTimeout = 2500; c.responseCode == 200 } finally { c.disconnect() }
-            }.getOrDefault(false)
-            if (ok) { alt = fallbacksAfterSwitch(base, u, alt); base = u; appCtx?.let { save(it) }; return@withContext true }
+    /** Remember alternate addresses for the selected client without changing its paired origin. */
+    private fun saveEndpoints(id: String, addresses: List<String>) {
+        savedEndpoints?.edit()?.putString(id, addresses.joinToString(" "))?.apply()
+    }
+
+    private fun persistEndpoints(server: RegisteredServer?) {
+        if (server != null) {
+            saveEndpoints(server.id, fallbacksAfterSwitch(base, server.origin, alt))
+        } else {
+            appCtx?.let { save(it) }
         }
-        false
+    }
+
+    private suspend fun failover(origin: String, server: RegisteredServer?, credential: String) {
+        val addresses = alt
+        if (server?.local == true || addresses.isEmpty()) return
+        val reachable = withContext(Dispatchers.IO) {
+            addresses.firstOrNull { address ->
+                runCatching {
+                    val c = URL("$address/api/health").openConnection() as HttpURLConnection
+                    try {
+                        c.instanceFollowRedirects = false
+                        c.connectTimeout = 2500
+                        c.readTimeout = 2500
+                        c.responseCode == 200
+                    } finally { c.disconnect() }
+                }.getOrDefault(false)
+            }
+        } ?: return
+        val selected = selectedServer()
+        if (base != origin || token != credential || selected?.id != server?.id ||
+            selected?.selectedProfile != server?.selectedProfile) return
+        alt = fallbacksAfterSwitch(origin, reachable, addresses)
+        base = reachable
+        persistEndpoints(server)
     }
 
     /** Learns the server's other addresses (needs a token). Quietly does nothing when offline or the server predates /api/endpoints. */
     suspend fun refreshEndpoints() {
-        if (registry != null) return
+        val server = selectedServer()
+        val credential = token
+        if (server?.local == true || credential.isBlank()) return
         runCatching {
             val j = json.parseToJsonElement(call("GET", "/api/endpoints")).jsonObject
-            val known = listOf("lan", "direct").mapNotNull { (j[it] as? JsonPrimitive)?.contentOrNull }
-            alt = fallbacksAfterSwitch(base, base, alt, known); appCtx?.let { save(it) }
+            val known = listOf("lan", "direct").mapNotNull { (j[it] as? JsonPrimitive)?.contentOrNull?.let(::checkedOrigin) }
+            if (token == credential && selectedServer()?.id == server?.id) {
+                alt = fallbacksAfterSwitch(base, base, alt, known)
+                persistEndpoints(server)
+            }
         }
     }
 
     private suspend fun call(method: String, path: String, body: String? = null, tok: String = token): String {
         val origin = base
+        val server = selectedServer()
+        val credential = token
         return try { callOnce(method, path, body, tok, origin) } catch (error: java.io.IOException) {
-            if (registry == null && base == origin && failover()) callOnce(method, path, body, tok) else throw error
+            if (base == origin) failover(origin, server, credential)
+            val selected = selectedServer()
+            val currentOrigin = base
+            if (currentOrigin == origin || token != credential || selected?.id != server?.id ||
+                selected?.selectedProfile != server?.selectedProfile) throw error
+            callOnce(method, path, body, tok, currentOrigin)
         }
     }
 
@@ -400,10 +451,10 @@ object Api {
     private fun ownsOfflineLineup(owner: PlaybackOwner): Boolean {
         if (owner.credential.isBlank()) return false
         val route = owner.connection ?: return owner.credential == token && base in owner.origins
-        return registry?.list()?.any { server ->
-            server.id == route.owner.serverId && server.origin == route.origin &&
-                server.profiles.any { it.id == route.owner.profileId && route.matchesCredential(it.credential) }
-        } == true
+        val server = registry?.list()?.firstOrNull { it.id == route.owner.serverId } ?: return false
+        val knownOrigin = route.origin == server.origin || savedEndpoints?.getString(server.id, "").orEmpty().split(' ')
+            .any { checkedOrigin(it) == route.origin }
+        return knownOrigin && server.profiles.any { it.id == route.owner.profileId && route.matchesCredential(it.credential) }
     }
 
     internal fun offlineLineup(owner: PlaybackOwner, radio: String = "no", language: String = "", country: String = "") =
@@ -554,7 +605,19 @@ object Api {
     }
     internal suspend fun castPlayback(owner: PlaybackOwner, id: Int, start: Double) =
         json.decodeFromString<Playback>(playbackCall(owner, "POST", "/api/media/$id/playback", """{"cast":true,"start":$start}"""))
-    internal class PlaybackOwner(val credential: String, val origins: List<String>, val connection: SourceConnection?) {
+    internal class PlaybackOwner(
+        val credential: String,
+        val origins: List<String>,
+        connection: SourceConnection?,
+        internal val canFailOver: Boolean = false,
+    ) {
+        internal var connection = connection
+            private set
+
+        internal fun useOrigin(origin: String) {
+            connection = connection?.let { SourceConnection(it.owner, origin, it.credential) }
+        }
+
         fun absolute(url: String): String =
             connection?.url(url)?.toString() ?: if (url.startsWith("/")) origins.firstOrNull().orEmpty() + url else url
 
@@ -567,8 +630,7 @@ object Api {
     internal fun pin(item: Item): Item = if (item.source == null) playbackOwner(item).item(item) else item
 
     private suspend fun browse(owner: PlaybackOwner, path: String): String {
-        val connection = owner.connection
-        if (connection != null) return callOnce("GET", path, tok = owner.credential, origin = connection.origin)
+        if (owner.connection != null) return playbackCall(owner, "GET", path, timeoutMs = 20_000)
         return if (owner.credential == token && base in owner.origins) call("GET", path)
             else playbackCall(owner, "GET", path)
     }
@@ -586,11 +648,35 @@ object Api {
             SourceConnection(MediaOwner(selected.id, id, kind, mediaId), base, token)
             else null
         return if (route == null) PlaybackOwner(token, (listOf(base) + alt).filter { it.isNotBlank() }.distinct(), null)
-            else PlaybackOwner(route.credential, listOf(route.origin), route)
+            else PlaybackOwner(route.credential, listOf(route.origin), route, canFailOver = source == null && selected?.local == false)
     }
 
     private suspend fun playbackCall(owner: PlaybackOwner, method: String, path: String, body: String? = null, timeoutMs: Int = 8000): String {
-        if (owner.connection != null) return withContext(Dispatchers.IO) { owner.connection.request(method, path, body, timeoutMs) }
+        val connection = owner.connection
+        if (connection != null) {
+            fun matchesCurrentProfile(server: RegisteredServer?): Boolean =
+                server != null && server.id == connection.owner.serverId && server.selectedProfile == connection.owner.profileId &&
+                    connection.matchesCredential(token)
+
+            suspend fun request(route: SourceConnection): String = withContext(Dispatchers.IO) {
+                try { route.request(method, path, body, timeoutMs) }
+                catch (e: java.io.IOException) {
+                    if (e.message == "HTTP 401" && matchesCurrentProfile(selectedServer())) throw Unauthorized()
+                    throw e
+                }
+            }
+            return try { request(connection) }
+            catch (e: java.io.IOException) {
+                val selected = selectedServer()
+                if (!owner.canFailOver || method != "GET" || e.message?.startsWith("HTTP ") == true ||
+                    !matchesCurrentProfile(selected)) throw e
+                if (base == connection.origin) failover(connection.origin, selected, owner.credential)
+                val origin = base
+                if (origin == connection.origin || !matchesCurrentProfile(selectedServer())) throw e
+                owner.useOrigin(origin)
+                request(checkNotNull(owner.connection))
+            }
+        }
         // Progress and teardown can outlive a profile switch. Use only the session's own connection.
         val preferred = base.takeIf { token == owner.credential && it in owner.origins }
         val origins = listOfNotNull(preferred) + owner.origins.filterNot { it == preferred }

@@ -42,5 +42,6 @@ mod host_listener;
 mod host_webdav;
 
 pub use host::{HostCapabilities, LanStatus, ServerConfig, ServerHandle, ServerStatus, start};
+pub use http::private_lan_addresses;
 
 pub use storage::{DocumentVideo, ReadRegion, StorageItem, StorageProvider};

@@ -99,7 +99,7 @@ jobs:
           for d in android-tv android-mobile; do
             printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=nerdflix\nkeyPassword=%s\n' "$RUNNER_TEMP/release.keystore" "$PW" "$PW" > $d/keystore.properties
           done
-      - name: Prepare Rust client JNI libraries
+      - name: Prepare Rust server and client JNI libraries
         shell: pwsh
         run: |
           $ndkVersion = '29.0.14206865'
@@ -107,8 +107,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           rustup target add aarch64-linux-android x86_64-linux-android armv7-linux-androideabi
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ./library-core/jni/prepare.ps1 -Ndk "$env:ANDROID_HOME/ndk/$ndkVersion"
           foreach ($abi in 'arm64-v8a', 'armeabi-v7a', 'x86_64') {
+            ./server-android/prepare.ps1 -Abi $abi -Release
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if (!(Test-Path "server-android/build/jni/$abi/libnerdflix_server_android.so")) {
+              throw "Missing release server JNI library for $abi"
+            }
             if (!(Test-Path "library-core/jni/build/android/$abi/libnerdflix_library_jni.so")) {
               throw "Missing release client JNI library for $abi"
             }
@@ -119,6 +123,15 @@ jobs:
           mkdir out
           cp android-tv/app/build/outputs/apk/release/app-release.apk out/nerdflix-tv.apk
           cp android-mobile/app/build/outputs/apk/release/app-release.apk out/nerdflix-phone.apk
+          for apk in out/*.apk; do
+            entries=$(unzip -Z1 "$apk")
+            grep -Fxq 'assets/host-web/index.html' <<< "$entries"
+            for abi in arm64-v8a armeabi-v7a x86_64; do
+              for lib in nerdflix_server_android nerdflix_library_jni; do
+                grep -Fxq "lib/$abi/lib$lib.so" <<< "$entries" || { echo "Missing $lib for $abi in $apk"; exit 1; }
+              done
+            done
+          done
       - uses: actions/upload-artifact@v4
         with: { name: android, path: out/*.apk }
   release:

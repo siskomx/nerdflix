@@ -1,9 +1,9 @@
 # Phone/tablet client
 
-A thin Android app: asks for the server address once, then shows the web UI in a WebView (fullscreen video, back button, external links open in the browser). Pair or sign in inside the page, the same as in a browser. Change the address by clearing the app's data.
+A thin Android app: asks for the server address once, then shows the web UI in a WebView (fullscreen video, back button, external links open in the browser). Pair or sign in inside the page, the same as in a browser. Open **Servers & libraries** to switch libraries or access server settings in a host build.
 
 ## Build
-Needs JDK 17 and the Android SDK (platform 36), same as `android-tv`:
+First [prepare the Android host libraries](../docs/release.md#android-host-builds). Needs JDK 17 and the Android SDK (platform 36), same as `android-tv`:
 
 ```bash
 cd android-mobile

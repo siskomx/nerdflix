@@ -495,6 +495,10 @@ fn build_player(
                         show_server_settings(&launcher);
                         return false;
                     }
+                    "nerdflix-libraries" if host_settings => {
+                        show_setup_view(&launcher, "nerdflix-all-libraries");
+                        return false;
+                    }
                     _ => {}
                 }
             }
@@ -528,6 +532,9 @@ if (window === window.top) {
     window.NerdflixHostSettings = Object.freeze({
         open() { if (navigator.userActivation.isActive) location.href = "nerdflix-host-settings://open"; }
     });
+    window.NerdflixLibraries = Object.freeze({
+        open() { if (navigator.userActivation.isActive) location.href = "nerdflix-libraries://open"; }
+    });
 }
 "#;
 
@@ -542,9 +549,16 @@ fn has_host_settings(app: &AppHandle) -> bool {
 }
 
 fn show_server_settings(app: &AppHandle) {
+    show_setup_view(app, "nerdflix-server-settings");
+}
+
+fn show_setup_view(app: &AppHandle, event: &str) {
     activate(app, "setup");
     if let Some(window) = app.get_webview_window("setup") {
-        let _ = window.eval("window.dispatchEvent(new Event('nerdflix-server-settings'))");
+        let _ = window.eval(format!(
+            "window.dispatchEvent(new Event({}))",
+            serde_json::json!(event)
+        ));
     }
 }
 
@@ -716,12 +730,18 @@ fn main() {
                     &quit,
                 ],
             )?;
+            if has_host_settings(app.handle()) {
+                let all =
+                    MenuItem::with_id(app, "all-libraries", "All libraries", true, None::<&str>)?;
+                menu.insert(&all, 2)?;
+            }
             let mut tray = TrayIconBuilder::new()
                 .menu(&menu)
                 .tooltip("Nerdflix Desktop Preview")
                 .on_menu_event(|app, item| match item.id().as_ref() {
                     "show" => show_main(app),
                     "setup" => show_server_settings(app),
+                    "all-libraries" => show_setup_view(app, "nerdflix-all-libraries"),
                     "upload" => show_local(app, "upload", "Add to library"),
                     "sharing" => show_local(app, "sharing", "Share a tuner or folder"),
                     "disc" => disc::choose(app),

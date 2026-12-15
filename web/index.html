@@ -17,9 +17,9 @@
 <body>
 <header>
   <a class="logo" href="#/" aria-label="Nerdflix" title="Nerdflix"><img src="logo.svg" alt="" width="34" height="34"><span class="wm">NERD<b>FLIX</b></span></a>
-  <nav>
-    <a href="#/">Home</a><a href="#/movies">Video</a><a href="#/music">Music</a><a class="sec" href="#/playlists">Playlists</a><a class="sec navp" href="#/books">Books</a><a class="sec" href="#/photos">Photos &amp; more</a><a class="sec" href="#/libraries">All libraries</a><a class="sec" href="#/downloads">Downloads</a><a class="sec navp" href="#/youtube">YouTube</a><a href="#/tv">TV</a><a class="sec" href="#/recordings">Recordings</a>
-    <a class="sec" href="#/settings">Settings</a>
+  <nav aria-label="Primary navigation">
+    <a href="#/">Home</a><a href="#/movies">Video</a><a href="#/music">Music</a><a href="#/tv">TV</a><a class="sec" href="#/playlists">Playlists</a><a class="sec" href="#/books">Books</a><a class="sec" href="#/photos">Photos &amp; more</a><a class="sec nav-wide" href="#/libraries">All libraries</a><a class="sec" href="#/downloads">Downloads</a><a class="sec" href="#/youtube">YouTube</a><a class="sec" href="#/recordings">Recordings</a>
+    <a class="sec nav-wide" href="#/settings">Settings</a>
     <a class="more" href="#/more">More</a>
   </nav>
   <input id="search" type="search" placeholder="Search" aria-label="Search">
@@ -28,7 +28,6 @@
 <div id="player"></div>
 <div id="login" hidden></div>
 <div id="toasts" aria-live="polite"></div>
-<script>if (window.HmpAndroid && HmpAndroid.openBrowser) document.querySelector("nav").insertBefore(Object.assign(document.createElement("a"), { className: "sec navp", href: "#/browser", textContent: "Browser" }), document.querySelector("nav a.more"));</script>
 <script src="vendor/hls.min.js"></script>
 <script src="vendor/mpegts.js"></script>
 <script type="module" src="app.js"></script>

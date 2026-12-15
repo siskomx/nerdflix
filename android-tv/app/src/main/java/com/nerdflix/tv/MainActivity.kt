@@ -311,8 +311,22 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
     }
     fun enterCombined(mesh: Boolean = false) {
         val a = activity ?: return
-        val initial = Api.selectedServer() ?: return
-        val current = initial.session() ?: return
+        fun unavailable(message: String) {
+            android.app.AlertDialog.Builder(a)
+                .setTitle("All libraries")
+                .setMessage(message)
+                .setPositiveButton("OK", null)
+                .show()
+        }
+        val initial = Api.selectedServer()
+        val current = initial?.session()
+        if (initial == null || current == null || current.credential.isBlank()) {
+            unavailable(
+                if (Api.savedLibrariesAvailable()) "Open a paired library first, then choose All libraries."
+                else "This TV couldn’t load its saved libraries. Reopen Nerdflix and try again.",
+            )
+            return
+        }
         val mode = if (mesh || initial.local || HostEntry.mode == HostEntry.MESH) LibraryMode.MESH else LibraryMode.CLIENT
         fun stillSelected() = Api.selectedServer()?.session()?.let {
             it.owner == current.owner && it.origin == current.origin && it.matchesCredential(current.credential)
@@ -322,12 +336,16 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
             val servers = Api.servers()
             val candidates = selectLibrarySources(mode, servers, listOf(initial.id) + servers.map { it.id }) {
                 it.profiles.any { profile -> profile.credential.isNotBlank() }
-            } ?: return
+            }
+            if (candidates == null) {
+                unavailable("Start hosting on this TV to combine its library with paired servers.")
+                return
+            }
             val choices = candidates.mapNotNull { id ->
                 servers.firstOrNull { it.id == id && !it.local && (mode == LibraryMode.MESH || it.id != initial.id) }
             }
             if (mode == LibraryMode.CLIENT && choices.isEmpty()) {
-                android.widget.Toast.makeText(a, "Pair another library to use the combined view.", android.widget.Toast.LENGTH_LONG).show()
+                unavailable("Pair another server to browse its library alongside this one.")
                 return
             }
             val picked = mutableMapOf<String, String>()
@@ -365,10 +383,12 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
                         val pickedIds = records.map { it.id }.filter(picked::containsKey)
                         val requested = if (mode == LibraryMode.CLIENT) listOf(initial.id) + pickedIds else pickedIds
                         val selected = selectLibrarySources(mode, records, requested) { it.id in profiles }
-                            ?.mapNotNull(profiles::get) ?: return@setPositiveButton
-                        if (mode == LibraryMode.MESH || selected.size > 1) {
+                            ?.mapNotNull(profiles::get)
+                        if (!selected.isNullOrEmpty() && (mode == LibraryMode.MESH || selected.size > 1)) {
                             if (mode == LibraryMode.MESH) HostEntry.mode = HostEntry.MESH
                             combined = CombinedSelection(selected, primaryGrant)
+                        } else {
+                            unavailable("The selected libraries are unavailable. Check their connections and try again.")
                         }
                     }.show()
                 dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).isEnabled = mode == LibraryMode.MESH || picked.isNotEmpty()
@@ -384,8 +404,7 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
                     val profile = initial.profiles.first { it.id == current.owner.profileId }
                     combinedPin = CombinedEntryPin(profile.label, current, ::chooseLibraries)
                 }
-                CombinedAccess.Unavailable -> android.app.AlertDialog.Builder(a)
-                    .setMessage("All libraries requires a verified adult profile.").setPositiveButton("OK", null).show()
+                CombinedAccess.Unavailable -> unavailable("Connect to the current server and open a verified adult profile to use All libraries.")
             }
         }
     }
@@ -685,7 +704,7 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
                         if (extra.type == "book") read = ReaderSelection("book", id.toString(), mediaOwner)
                         else pod = PodcastSelection(id, extra.id, mediaOwner)
                     }
-                }, onSignedOut = signOut)
+                }, onLibraries = ::chooseServer, onDevice = openDevice, onSignedOut = signOut)
             } } }
             }
         }

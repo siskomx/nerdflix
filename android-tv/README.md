@@ -21,6 +21,8 @@ The server must be reachable from the TV: set `BIND=0.0.0.0` for LAN use, or use
 
 ## Release APK
 
+First [prepare the Android host libraries](../docs/release.md#android-host-builds).
+
 `./gradlew assembleRelease --offline` (JDK 17) builds `app/build/outputs/apk/release/app-release.apk`, signed with `release.keystore` using `keystore.properties` (both git-ignored; back them up, since a new keystore means uninstalling before updating). Without `keystore.properties` the APK is unsigned. Copy it to `dist/home-media-tv.apk` and sideload: `adb connect <tv-ip>:5555` then `adb install -r dist/home-media-tv.apk`, or put it on a USB stick and open it with a file manager on the TV.
 
 ## Updating without adb

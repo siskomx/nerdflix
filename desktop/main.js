@@ -18,6 +18,7 @@ const cfgFile = () => join(app.getPath("userData"), "server.json");
 const loadCfg = () => { try { return JSON.parse(readFileSync(cfgFile(), "utf8")); } catch { return {}; } };
 const loadUrl = () => process.env.HMP_SERVER || loadCfg().url || "";
 const { pickEndpoint, remember, advertised } = require("./ladder");
+const { registerLibraryLinks } = require("./library-links");
 let win, tray, upWin, shareWin, quitting = false;
 
 // Tries the saved address, then the others the server told us about (LAN, public name); the one that answers becomes the saved primary.
@@ -34,8 +35,7 @@ function createWindow() {
     width: 1280, height: 800, backgroundColor: "#14161a", autoHideMenuBar: true,
     webPreferences: { preload: join(__dirname, "preload.js"), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
-  // Links to other sites open in the real browser, never inside the app window.
-  win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) shell.openExternal(url); return { action: "deny" }; });
+  registerLibraryLinks(win, BrowserWindow, url => shell.openExternal(url).catch(() => {}));
   // Closing hides to the tray so playback continues; Quit in the tray menu really exits.
   win.on("close", (e) => { if (!quitting) { e.preventDefault(); win.hide(); } });
   // Server unreachable: show a "retrying" page and try again, instead of a blank window.

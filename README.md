@@ -2,7 +2,7 @@
 
 Nerdflix is a self-hosted media library for the web, Windows, Android phones and Android TV. Browse movies, shows, music, photos, books and Live TV from one server, or combine libraries from several paired servers.
 
-**[v0.2.1](https://github.com/siskomx/nerdflix/releases/tag/v0.2.1) is the current release.** Since v0.2.0, Rust is the default server for Docker Compose and the published AMD64 and ARM64 images. The Windows download uses Electron. The separate Tauri desktop and Android host builds remain previews.
+**[v0.2.1](https://github.com/siskomx/nerdflix/releases/tag/v0.2.1) is the current release.** Since v0.2.0, Rust is the default server for Docker Compose and the published AMD64 and ARM64 images. Windows offers an Electron client and a separate Hybrid installer with hosting. The v0.2.1 Android release APKs are client-only.
 
 ## Choose a setup
 
@@ -40,9 +40,13 @@ npm test
 
 1. In **Servers**, select **Host this device** to run a local library or **Mesh** to keep access to other paired servers too.
 2. Choose **Save mode**, then **Start hosting** and pick a media folder.
-3. For TV or phone access, open **LAN sharing and pairing**, enter this PC’s private IPv4 address, enable sharing and approve the pairing code. Keep the desktop app running.
+3. For TV or phone access, open **LAN sharing and pairing**, choose or enter this PC’s private IPv4 address, enable sharing and approve the pairing code. Keep the desktop app running.
 
 The embedded server supports direct play. For FFmpeg transcoding, run the standalone server below.
+
+**Android TV and phone hosting from source** — [Build the release APKs](docs/release.md#android-host-builds). Select **Host this device** during setup or **Server settings** from the libraries menu. On a phone, open **Servers & libraries** first.
+
+Choose **Start hosting**, then **Open local library** or **Mesh** to include paired libraries. LAN sharing requires a separate opt-in. Keep Nerdflix in the foreground while hosting. Choose **Client only** to stop.
 
 #### Standalone Rust server
 

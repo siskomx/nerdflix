@@ -24,6 +24,7 @@ async function fixture(name) {
       const routes = {
         "/api/me": { kind: "device", profile: 1, profileKids: false, locked: false, profileName: name },
         "/api/health": { ok: true },
+        "/api/profiles": [], "/api/devices": [], "/api/library/issues": [],
         "/api/home": { stats: { items: 1 }, continueWatching: item.progress.resumable ? [item] : [], movies: [item], recentlyAdded: [item] },
         "/api/watchlist": item.watchlist ? [item] : [], "/api/collections": [],
         "/api/search": { items: [item] }, "/api/media/7": item,
@@ -83,12 +84,14 @@ try {
     browser = await chromium.launch({ channel: "chrome", headless: true });
     page = await browser.newPage({ serviceWorkers: "block" });
     page.setDefaultTimeout(8000);
-    await page.goto(a.origin + "/#/libraries");
-    await page.getByLabel("Library address").fill(b.origin);
+    await page.goto(a.origin + "/#/settings/servers");
+    await page.getByLabel("Server address").fill(b.origin);
     const pending = page.waitForEvent("popup");
     await page.getByText("Add server", { exact: true }).click();
     const peer = await pending;
     await peer.getByText("Allow", { exact: true }).click({ timeout: 6000 });
+    await page.getByText("Connected. Keep the library tab open.", { exact: true }).waitFor();
+    await page.getByRole("main").getByRole("link", { name: "All libraries", exact: true }).click();
   }
   const engine = executable ? "native-rust" : "wasm";
   await page.locator('[data-library-engine="' + engine + '"]').waitFor({ state: "attached" });

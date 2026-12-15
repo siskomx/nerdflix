@@ -19,11 +19,15 @@ const tunerForm = document.querySelector("#tuner");
 const invoke = window.__TAURI__.core.invoke;
 const modeForm = document.querySelector("#host-mode");
 const modeSelect = document.querySelector("#mode");
+const modeSave = modeForm.querySelector("button");
 const modeDescription = document.querySelector("#mode-description");
 const remoteSettings = document.querySelector("#remote-settings");
 const hostStatus = document.querySelector("#host-settings-status");
 const lanSettings = document.querySelector("#lan-settings");
 const lanForm = document.querySelector("#lan-enable");
+const lanAddress = document.querySelector("#lan-address");
+const lanInterfaces = document.querySelector("#lan-interfaces");
+const lanHint = document.querySelector("#lan-hint");
 const lanActive = document.querySelector("#lan-active");
 const approveForm = document.querySelector("#approve-device");
 const deviceList = document.querySelector("#host-devices");
@@ -36,23 +40,46 @@ const descriptions = {
 let retry;
 let host = null;
 let hostBusy = false;
+let suggestedAddress = "";
+
+function renderLanAddresses(addresses) {
+  const preferred = addresses[0] || "";
+  if (!lanAddress.value || lanAddress.value === suggestedAddress) lanAddress.value = preferred;
+  suggestedAddress = preferred;
+  lanInterfaces.replaceChildren(...addresses.map(address => new Option(address, address)));
+  lanHint.textContent = addresses.length > 1
+    ? "The preferred interface is filled in. Choose a different address from the list if needed."
+    : preferred ? "" : "Enter the private IPv4 address of the interface to share on.";
+}
+
+function renderModeSelection() {
+  const changed = modeSelect.value !== host.mode;
+  modeSave.disabled = !changed || hostBusy;
+  const description = descriptions[modeSelect.value];
+  modeDescription.textContent = changed ? `${description} Save mode to apply this selection.` : description;
+}
 
 function renderHost(state) {
   host = state;
   if (!state) return;
+  document.body.dataset.mode = state.mode;
+  document.querySelector("#mode-panel").hidden = false;
   modeForm.hidden = false;
   document.querySelector("#settings-title").textContent = "Servers";
   document.querySelector("#remote-settings-title").hidden = false;
-  remoteSettings.classList.add("server-panel");
   modeSelect.value = state.mode;
-  modeDescription.textContent = descriptions[state.mode];
+  renderModeSelection();
+  document.querySelector("#current-mode").textContent = `Saved mode · ${modeSelect.selectedOptions[0].textContent}`;
   remoteSettings.hidden = state.mode === "server";
   localLibrary.hidden = state.mode === "client";
+  document.querySelector("#host-running").textContent =
+    state.running ? `Local server running · LAN sharing ${state.lan ? "on" : "off"}` : "Local server stopped";
   openLocal.textContent = state.running ? "Open local library" : "Start hosting";
   stopLocal.hidden = !state.running;
   lanSettings.hidden = !state.running;
   lanForm.hidden = !!state.lan;
   lanActive.hidden = !state.lan;
+  if (state.running && !state.lan) renderLanAddresses(state.lan_addresses ?? []);
   document.querySelector("#pair-address").textContent = state.lan ? `http://${state.lan.address}/#/pair` : "";
   if (state.devices) {
     deviceList.replaceChildren();
@@ -90,10 +117,14 @@ async function serverSetting(action, success) {
     return false;
   } finally {
     hostBusy = false;
+    if (host) renderModeSelection();
   }
 }
 
-modeSelect.addEventListener("change", () => { modeDescription.textContent = descriptions[modeSelect.value]; });
+modeSelect.addEventListener("change", () => {
+  hostStatus.textContent = "";
+  renderModeSelection();
+});
 modeForm.addEventListener("submit", async event => {
   event.preventDefault();
   clearTimeout(retry);
@@ -101,9 +132,12 @@ modeForm.addEventListener("submit", async event => {
 });
 lanForm.addEventListener("submit", event => {
   event.preventDefault();
-  const address = document.querySelector("#lan-address").value.trim();
+  const address = lanAddress.value.trim();
   const port = document.querySelector("#lan-port").valueAsNumber;
   void serverSetting({ kind: "enable_lan", address, port }, "LAN sharing is on.");
+});
+lanSettings.addEventListener("toggle", () => {
+  if (lanSettings.open) void serverSetting({ kind: "status" });
 });
 document.querySelector("#lan-disable").addEventListener("click", () =>
   void serverSetting({ kind: "disable_lan" }, "LAN sharing is off."));
@@ -294,4 +328,8 @@ window.addEventListener("nerdflix-server-settings", () => {
   clearTimeout(retry);
   document.querySelector("#servers-tab").click();
   void serverSetting({ kind: "status" });
+});
+window.addEventListener("nerdflix-all-libraries", () => {
+  clearTimeout(retry);
+  document.querySelector("#all-libraries").click();
 });

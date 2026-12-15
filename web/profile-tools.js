@@ -49,7 +49,7 @@ export async function browserPanel(session) {
   const list = h("div");
   const name = h("input", { "aria-label": "Bookmark title", maxLength: 200, placeholder: "Title" });
   const addr = h("input", { "aria-label": "Address or search", maxLength: 2000, placeholder: "Address or search" });
-  const panel = h("section", { class: "panel" }, h("h1", null, "Browser"), list);
+  const panel = h("section", { class: "panel" }, h("h1", null, "Browser bookmarks"), list);
   let busy = false;
   function address(value) {
     const url = new URL(value);

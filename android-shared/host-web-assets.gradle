@@ -45,11 +45,26 @@ abstract class StageHostWeb extends DefaultTask {
 }
 
 def androidComponents = extensions.getByName('androidComponents')
-def hostVariants = androidComponents.selector().withBuildType('hostDebug')
-androidComponents.onVariants(hostVariants, { variant ->
-    def stageHostWeb = tasks.register('stageHostWeb', StageHostWeb) {
-        webDirectory.set(layout.projectDirectory.dir('../../web'))
-        outputDirectory.set(layout.buildDirectory.dir('generated/hostWeb'))
-    }
+def stageHostWeb = tasks.register('stageHostWeb', StageHostWeb) {
+    webDirectory.set(layout.projectDirectory.dir('../../web'))
+    outputDirectory.set(layout.buildDirectory.dir('generated/hostWeb'))
+}
+androidComponents.onVariants(androidComponents.selector().all(), { variant ->
+    if (!(variant.buildType in ['hostDebug', 'release'])) return
     variant.sources.assets.addGeneratedSourceDirectory(stageHostWeb, { task -> task.outputDirectory } as Function1)
+    def server = project.file('../../server-android/build/jni')
+    def client = project.file('../../library-core/jni/build/android')
+    def supported = ['arm64-v8a', 'x86_64', 'armeabi-v7a']
+    def staged = supported.findAll { new File(server, "$it/libnerdflix_server_android.so").isFile() }
+    def included = variant.buildType == 'release' ? supported : staged
+    variant.packaging.jniLibs.excludes.addAll(((supported + ['x86']) - included).collect { "**/$it/*.so".toString() })
+    def mergeTask = "merge${variant.name.capitalize()}JniLibFolders".toString()
+    tasks.matching { it.name == mergeTask }.configureEach {
+        doFirst {
+            if (!included || !included.every { abi ->
+                new File(server, "$abi/libnerdflix_server_android.so").isFile() &&
+                new File(client, "$abi/libnerdflix_library_jni.so").isFile()
+            }) throw new GradleException('Prepare matching server and client JNI with server-android/prepare.ps1 for each required ABI.')
+        }
+    }
 } as Action)

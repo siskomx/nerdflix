@@ -54,3 +54,54 @@ select { min-height: 36px; margin-right: 6px; font: inherit; }
 #helper-tools li { margin-bottom: 6px; }
 #helper-tools button { margin-left: 8px; min-height: 30px; }
 #helper-tools p:empty { display: none; }
+
+html:has(.server-setup) { background: #0d0d0d; color: #f4f4f4; }
+.server-setup { margin: 0; }
+.server-setup main { max-width: 560px; margin: 0 auto; padding: clamp(20px, 4vw, 40px) 20px; }
+.server-setup[data-mode="mesh"] main { max-width: 900px; }
+.server-setup main:has(#combined:not([hidden])) { max-width: 1100px; }
+.server-setup .brand { margin: 0 0 16px; color: #f25d66; font-weight: 750; }
+.server-setup #library-navigation { margin-bottom: 20px; }
+.server-setup #connection-settings { max-width: 560px; margin: 0 auto; }
+.server-setup[data-mode="mesh"] #connection-settings { max-width: 900px; }
+.server-setup #server-panels { display: grid; align-items: start; gap: 14px; }
+@media (min-width: 720px) {
+  .server-setup[data-mode="mesh"] #server-panels { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.server-setup h1 { margin: 0 0 16px; font-size: 30px; }
+.server-setup .server-panel { min-width: 0; margin: 0; padding: 20px; background: #181818; border-color: #333; }
+.server-setup #mode-panel { margin-bottom: 14px; }
+.server-setup #host-mode { margin: 0; }
+.server-setup label { font-weight: 600; }
+.server-setup .server-panel details { border-color: #393939; }
+.server-setup :is(input, select, button) {
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 40px;
+  margin: 0;
+  border: 1px solid #555;
+  border-radius: 6px;
+  padding: 8px 12px;
+  color: inherit;
+  background: #262626;
+}
+.server-setup button { cursor: pointer; }
+.server-setup button:disabled { opacity: .6; cursor: default; }
+.server-setup :is(#library-navigation button[aria-pressed="false"], #stop-local) {
+  background: #262626;
+  border-color: #555;
+  color: inherit;
+}
+.server-setup :is(button[type="submit"], #open-local, #library-navigation button[aria-pressed="true"]) {
+  background: #b82b36;
+  border-color: #b82b36;
+  color: white;
+}
+.server-setup :focus-visible { outline: 2px solid #f25d66; outline-offset: 2px; }
+.server-setup .server-panel p { color: #b5b5b5; line-height: 1.5; }
+.server-setup :is(.hint, #host-running) { margin: 0 0 16px; }
+.server-setup #lan-hint { grid-column: 1 / -1; margin: 0; font-size: .9rem; }
+.server-setup #local-servers { display: flex; flex-wrap: wrap; list-style: none; gap: 8px; padding: 0; }
+.server-setup #remembered { display: block; max-width: 100%; margin-top: 6px; }
+.server-setup #remote-settings > :last-child { margin-bottom: 0; }
+.server-setup :is(#mode-description, #current-mode, [role="status"]):empty { display: none; }

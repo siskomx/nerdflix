@@ -160,18 +160,42 @@ export function rail(title, items, { seeAll, render } = {}) {
     h("div", { class: "row" }, items.map((i) => (render ? render(i) : card(i)))));
 }
 
-/** Dropdown anchored under a trigger button. `options`: [{label, value, checked}] ; multi => checkboxes. */
+// Keep one menu open at a time and clamp it to the viewport.
+let closeDropdown;
 export function dropdown(trigger, options, { multi, onpick }) {
-  const menu = h("div", { class: "menu", hidden: true }, options.map((o) =>
-    h("button", { class: "mi" + (o.checked ? " on" : ""), type: "button", onclick: (e) => { e.stopPropagation(); if (!multi) close(); onpick(o.value, !o.checked); } },
-      multi ? h("span", { class: "cb" + (o.checked ? " on" : "") }, o.checked ? icon("check", 12) : null) : null, o.label)));
+  trigger.type = "button";
+  trigger.setAttribute("aria-expanded", "false");
+  const menu = h("div", { class: "menu", hidden: true }, options.map(o =>
+    h("button", { class: "mi" + (o.checked ? " on" : ""), type: "button", onclick: e => {
+      e.stopPropagation();
+      close();
+      onpick(o.value, !o.checked);
+    } }, multi ? h("span", { class: "cb" + (o.checked ? " on" : "") }, o.checked ? icon("check", 12) : null) : null, o.label)));
   const wrap = h("div", { class: "dd" }, trigger, menu);
-  const close = () => { menu.hidden = true; document.removeEventListener("click", away); };
-  const away = (e) => { if (!wrap.contains(e.target)) close(); };
-  trigger.addEventListener("click", (e) => {
+  const close = () => {
+    menu.hidden = true;
+    trigger.setAttribute("aria-expanded", "false");
+    document.removeEventListener("click", away);
+    if (closeDropdown === close) closeDropdown = null;
+  };
+  const away = e => { if (!wrap.contains(e.target)) close(); };
+  wrap.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || menu.hidden) return;
+    close();
+    trigger.focus();
+  });
+  trigger.addEventListener("click", e => {
     e.stopPropagation();
-    if (menu.hidden) { document.querySelectorAll(".menu").forEach((m) => (m.hidden = true)); menu.hidden = false; document.addEventListener("click", away); }
-    else close();
+    if (!menu.hidden) { close(); return; }
+    closeDropdown?.();
+    closeDropdown = close;
+    menu.hidden = false;
+    trigger.setAttribute("aria-expanded", "true");
+    menu.style.left = "0";
+    const rect = menu.getBoundingClientRect();
+    const viewport = document.documentElement.clientWidth;
+    menu.style.left = Math.max(8 - rect.left, Math.min(0, viewport - 8 - rect.right)) + "px";
+    document.addEventListener("click", away);
   });
   return wrap;
 }

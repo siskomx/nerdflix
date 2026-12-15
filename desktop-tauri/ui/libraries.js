@@ -35,7 +35,7 @@ async function update() {
         sources.some((source, index) => source.id !== selected[index]))))) {
     close();
   }
-  if (!active) navigation.hidden = !choices.length;
+  navigation.hidden = false;
 }
 update().catch(() => {});
 window.addEventListener("nerdflix-libraries-changed", () => { void update().catch(() => {}); });
@@ -60,7 +60,6 @@ browse.onclick = async () => {
     opening = false;
   }
   const { mode, choices, selected } = options;
-  if (!choices.length) return;
   const origin = localOrigin(choices);
   function sourceFor(library) {
     const session = crypto.randomUUID();
@@ -75,8 +74,11 @@ browse.onclick = async () => {
   const tip = document.createElement("p");
   tip.className = "nf-tip";
   tip.setAttribute("role", "status");
-  if (mode !== "server") {
-    tip.textContent = "Select the signed-in libraries you want to browse together.";
+  if (!choices.length || mode !== "server") {
+    tip.textContent = !choices.length
+      ? (mode === "client" ? "Connect to a server and sign in from Servers to add a library."
+        : "Start hosting or add a paired server from Servers to browse its library.")
+      : "Select the signed-in libraries you want to browse together.";
     controls.append(tip);
   }
   const buttons = new Map();

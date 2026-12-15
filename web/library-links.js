@@ -1,5 +1,5 @@
 import { bus, getToken, getProfile } from "./api.js";
-import { h, btn } from "./ui.js";
+import { h, btn, toast } from "./ui.js";
 import { combinedView } from "./combined.js";
 import librarySession from "./combined-source.js";
 import { browserBatch } from "./library-engine.js";
@@ -9,7 +9,7 @@ import { browserBatch } from "./library-engine.js";
 const links = new Map();
 const linkChanges = new EventTarget();
 let incoming, incomingCleanup, active, cancelLink, nextSource = 0;
-let localSource;
+let localSource, nextApprovalTab = 0;
 let viewState = {};
 function disconnectAll() {
   cancelLink?.();
@@ -74,6 +74,7 @@ function connectTab(tab, origin, port) {
       for (const done of callbacks.values()) done({ error: "Disconnected" });
       port.postMessage({ disconnect: true });
       port.close();
+      tab.close();
       links.delete(origin);
       const list = active?.sources;
       if (list?.includes(link)) list.splice(list.indexOf(link), 1);
@@ -103,12 +104,29 @@ export async function libraryLinkAllowed(session, me, pin = undefined) {
   return session.isCurrent() && currentPin?.set === false;
 }
 
+function nativeLibrariesButton(session) {
+  if (typeof window.NerdflixLibraries?.open !== "function") return null;
+  return btn("Open All libraries", "primary", async () => {
+    if (!session.isCurrent()) return;
+    try { await window.NerdflixLibraries.open(); }
+    catch (error) { toast(error.message || "Could not open All libraries"); }
+  });
+}
+
+function isLibraryWebView() {
+  return !!(window.NerdflixLibraries || window.NerdflixDevice?.postMessage || window.HmpAndroid || window.__TAURI__);
+}
+
 export async function allLibraries(session, setLeave) {
   const me = await session.api("/api/me");
   if (!await libraryLinkAllowed(session, me)) {
     return h("p", { class: "note" }, "All libraries requires an unlocked adult profile.");
   }
   if (!session.isCurrent()) return h("div");
+  const native = nativeLibrariesButton(session);
+  if (native) return h("section", { class: "panel" }, h("h1", null, "All libraries"),
+    h("p", { class: "note" }, "Browse the libraries from servers connected in the Nerdflix app."),
+    h("div", { class: "actions" }, native, h("a", { class: "btn", href: "#/settings/servers" }, "Servers")));
   const root = h("section");
   let view;
   const onFocus = () => view.refreshReturned();
@@ -126,7 +144,7 @@ export async function allLibraries(session, setLeave) {
     origin: location.origin, call: localRequest(),
   };
   const sources = [localSource, ...links.values()];
-  const controls = h("div", { class: "nf-controls" }, h("a", { class: "btn", href: "#/settings/servers" }, "Servers"));
+  const controls = h("div", { class: "nf-controls" }, h("a", { class: "btn", href: "#/settings/servers" }, isLibraryWebView() ? "Servers" : "Link a server"));
   view = combinedView(root, sources, controls, { batch: browserBatch, engine: "wasm", state: viewState });
   window.addEventListener("focus", onFocus);
   window.addEventListener("nerdflix:progress-saved", onProgress);
@@ -135,14 +153,22 @@ export async function allLibraries(session, setLeave) {
 }
 
 export function manageLinkedServers(session, setLeave) {
-  const address = h("input", { type: "text", placeholder: "http://nerdflix.local:8080", "aria-label": "Server address", required: true });
+  const native = nativeLibrariesButton(session);
+  if (native) return h("section", { class: "panel" }, h("h2", { class: "sec" }, "All libraries"),
+    h("p", { class: "note" }, "Choose which connected servers to browse in the Nerdflix app."), native);
+  if (isLibraryWebView()) return h("section", { class: "panel" }, h("h2", { class: "sec" }, "Linked servers"),
+    h("p", { class: "note" }, "Open this server in your browser to link it with other Nerdflix servers."),
+    h("a", { class: "btn", href: "#/libraries" }, "Browse this library"));
+  const address = h("input", { type: "text", placeholder: "http://nerdflix.local:8080", "aria-label": "Server address", autocomplete: "off", autocapitalize: "off", spellcheck: false, required: true });
   const tip = h("p", { class: "note", role: "status" });
   const form = h("form", { class: "actions" }, address, h("button", { class: "btn", type: "submit" }, "Add server"));
   const list = h("div", { class: "eps" });
-  let pending;
+  let pending, approvalTimer;
   let stopped = false;
   function cancelPending() {
+    clearInterval(approvalTimer);
     pending?.channel?.close();
+    pending?.tab.close();
     pending = null;
   }
   function refresh() {
@@ -159,8 +185,9 @@ export function manageLinkedServers(session, setLeave) {
     pending.channel = channel.port1;
     channel.port1.onmessage = ({ data }) => {
       if (channel.port1 !== pending?.channel || !session.isCurrent()) return;
+      if (data !== "approved") { cancelPending(); tip.textContent = "Connection declined."; return; }
+      clearInterval(approvalTimer);
       pending = null;
-      if (data !== "approved") { tip.textContent = "Connection declined."; channel.port1.close(); return; }
       connectTab(tab, origin, channel.port1);
       address.value = "";
       tip.textContent = "Connected. Keep the library tab open.";
@@ -190,14 +217,19 @@ export function manageLinkedServers(session, setLeave) {
     }
     if (url.origin === location.origin || links.has(url.origin)) { tip.textContent = "Already connected."; return; }
     if (links.size >= 7) { tip.textContent = "Disconnect a server before adding another."; return; }
-    const tab = window.open(url.origin + "/#/link-library", "_blank");
+    if (pending) { tip.textContent = "Finish the request in the open tab, or close it to try again."; return; }
+    const tab = window.open(url.origin + "/#/link-library", "nerdflix-library-link-" + ++nextApprovalTab);
     if (!tab) { tip.textContent = "Allow pop-ups to connect another server."; return; }
-    pending?.channel?.close();
     pending = { origin: url.origin, tab };
-    tip.textContent = "Sign in and approve in the new tab. Both servers need the updated web app.";
+    approvalTimer = setInterval(() => {
+      if (!tab.closed) return;
+      cancelPending();
+      tip.textContent = "The approval tab closed. Add the server again to retry.";
+    }, 1000);
+    tip.textContent = "Sign in and approve in the new tab.";
   };
-  return h("div", null, h("h3", null, "Linked servers"),
-    h("p", { class: "note" }, "Add a trusted server for All libraries. Approve the request in the new tab and keep that tab open."),
+  return h("section", { class: "panel" }, h("h2", { class: "sec" }, "Linked servers"),
+    h("p", { class: "note" }, "Add a trusted server to browse in All libraries. Approve the request in the new tab and keep that tab open."),
     form, tip, list, h("a", { class: "btn primary", href: "#/libraries" }, "All libraries"));
 }
 

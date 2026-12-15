@@ -1,26 +1,51 @@
-.nf-all{color:#f4f5f8;--accent:#ed5464;min-width:0;padding:10px 0 32px;text-align:left}
-.nf-all .nf-top,.nf-all .nf-tabs,.nf-all .nf-sources,.nf-all .nf-source,.nf-all .nf-controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:14px}
-.nf-all .nf-top h1{margin:0 auto 0 0;font-size:clamp(22px,3vw,32px)}
-.nf-all input,.nf-all select,.nf-all button{color:inherit;background:#232832;border:1px solid #404754;border-radius:8px;padding:8px 12px;min-height:38px;font:inherit;font-size:14px;max-width:100%;min-width:0}
+.nf-all{
+  --nf-bg:var(--panel,#171a21);--nf-control:var(--panel2,#232832);--nf-border:var(--bd,#404754);
+  --nf-accent:var(--acc,#ed5464);--nf-muted:var(--mut,#b4bfce);
+  color:var(--fg,#f4f5f8);min-width:0;padding:10px 0 32px;text-align:left
+}
+.nf-all .nf-top,.nf-all .nf-tabs,.nf-all .nf-sources,.nf-all .nf-source,.nf-all .nf-controls,.nf-all .nf-tools{
+  display:flex;gap:8px;align-items:center;flex-wrap:wrap
+}
+.nf-all .nf-top{margin-bottom:14px}
+.nf-all .nf-top h1{margin:0 auto 0 0;font-size:clamp(24px,3vw,32px)}
+.nf-all .nf-tools{justify-content:space-between;padding-bottom:12px;border-bottom:1px solid var(--nf-border)}
+.nf-all .nf-sources{margin:12px 0 16px}
+.nf-all input,.nf-all select,.nf-all button{
+  color:inherit;background:var(--nf-control);border:1px solid var(--nf-border);border-radius:var(--r,8px);
+  padding:8px 12px;min-height:40px;font:inherit;font-size:14px;max-width:100%;min-width:0
+}
 .nf-all input{width:min(300px,100%)}
 .nf-all button{cursor:pointer}
-.nf-all button:hover,.nf-all button:focus-visible{border-color:#eee}
-.nf-all button[aria-pressed=true]{background:#96273a;border-color:var(--accent)}
-.nf-all .nf-source{background:#20232b;border-radius:8px;margin:0;padding:8px 12px;font-size:13px;overflow-wrap:anywhere;color:#ccd3df}
-.nf-all .nf-source button{padding:2px 6px;font-size:12px;min-height:26px}
+.nf-all button:hover,.nf-all button:focus-visible{border-color:var(--nf-accent)}
+.nf-all button[aria-pressed=true]{border-color:var(--nf-accent)}
+.nf-all .nf-tabs button[aria-pressed=true]{background:var(--nf-bg);box-shadow:inset 0 -2px var(--nf-accent)}
+.nf-all .nf-source{
+  background:var(--nf-bg);border:1px solid var(--nf-border);border-radius:var(--r,8px);
+  padding:5px 10px;font-size:13px;overflow-wrap:anywhere;color:var(--nf-muted)
+}
+.nf-all .nf-source[data-status=error]{border-color:var(--nf-accent)}
+.nf-all .nf-source button{padding:2px 7px;font-size:12px;min-height:32px}
 .nf-all .nf-notice:empty{display:none}
 .nf-all h2{font-size:19px;margin:24px 0 12px}
 .nf-all .nf-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(148px,100%),1fr));gap:16px}
-.nf-all .nf-rail{display:flex;overflow:auto;scroll-snap-type:x proximity;padding:2px 1px 12px}
-.nf-all .nf-title{min-width:0;display:flex;flex-direction:column;gap:6px;flex:0 0 clamp(140px,17vw,180px);scroll-snap-align:start}
+.nf-all .nf-rail{display:flex;overflow:auto;scroll-snap-type:x proximity;padding:3px 2px 12px}
+.nf-all .nf-title{min-width:0;display:flex;flex-direction:column;gap:6px;flex:0 0 clamp(122px,16vw,170px);scroll-snap-align:start}
 .nf-all .nf-open{border:0;background:none;display:grid;padding:0;gap:5px;text-align:left;width:100%;grid-template-columns:100%;margin-bottom:auto}
-.nf-all .nf-open:hover strong,.nf-all .nf-open:focus-visible strong{color:#ff9da8}
-.nf-all .nf-poster{position:relative;display:grid;place-items:center;background:linear-gradient(145deg,#39465c,#181c26);aspect-ratio:2/3;width:100%;box-sizing:border-box;padding:12px;border-radius:9px;overflow:hidden;text-align:center;overflow-wrap:anywhere;font-weight:700;font-size:17px}
+.nf-all .nf-open:hover strong,.nf-all .nf-open:focus-visible strong{color:var(--nf-accent)}
+.nf-all .nf-poster{
+  position:relative;display:grid;place-items:center;background:var(--nf-control);border:1px solid var(--nf-border);
+  aspect-ratio:2/3;width:100%;box-sizing:border-box;padding:10px;border-radius:var(--r,8px);
+  overflow:hidden;text-align:center;overflow-wrap:anywhere;font-weight:700;font-size:16px
+}
 .nf-all .nf-poster img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 .nf-all .nf-title strong,.nf-all .nf-origin,.nf-all small{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
-.nf-all small,.nf-all .nf-origin,.nf-all .nf-tip{font-size:13px;color:#b4bfce}
-.nf-all .nf-origin{line-height:30px}
-.nf-all .nf-title select,.nf-all .nf-title button:not(.nf-open){padding:4px 7px;font-size:13px;min-height:30px}
+.nf-all small,.nf-all .nf-origin,.nf-all .nf-tip{font-size:13px;color:var(--nf-muted)}
+.nf-all .nf-origin{line-height:24px}
+.nf-all .nf-title select,.nf-all .nf-title button:not(.nf-open){padding:4px 8px;font-size:13px;min-height:36px}
 .nf-all .nf-title [hidden]{display:none}
-.nf-all .nf-controls{margin-top:10px}
+.nf-all .nf-empty{background:var(--nf-bg);color:var(--nf-muted);border:1px solid var(--nf-border);border-radius:var(--r,8px);padding:16px}
+@media(max-width:700px){
+  .nf-all .nf-tabs button,.nf-all .nf-top button,.nf-all .nf-top input{min-height:44px}
+  .nf-all .nf-title select,.nf-all .nf-title button:not(.nf-open){min-height:44px}
+}
 @media(max-width:500px){.nf-all .nf-top h1{width:100%}.nf-all .nf-top input{flex:1}.nf-all .nf-grid{gap:10px;grid-template-columns:repeat(2,minmax(0,1fr))}}

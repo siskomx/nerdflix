@@ -121,7 +121,7 @@ class MainActivity : ComponentActivity() {
         onBackPressedDispatcher.addCallback(this, backCallback)
         if (android.os.Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1) // so the "Playing" notification shows
         val legacy = prefs.getString("url", null)
-        if (HostEntry.available(this)) {
+        if (HostEntry.available(this) || supportsLibraryBridge()) {
             val sources = ServerRegistry(this)
             registry = sources
             if (legacy != null) sources.migrate(legacy, emptyList(), null,
@@ -194,25 +194,28 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun hostButton() = Button(this).apply {
-        text = if (web == null) "Servers" else "Libraries"
+        text = if (web == null) "Host this device" else "Servers & libraries"
+        isAllCaps = false
         setOnClickListener {
             if (web == null) {
                 HostEntry.open(this@MainActivity, HostEntry.REQUEST)
                 return@setOnClickListener
             }
             val sources = registry?.available().orEmpty()
-            val actions = listOf("All libraries", "Add server", "Servers")
+            val actions = buildList {
+                add("All libraries" to { chooseCombinedLibraries() })
+                add("Add server" to { askAddress() })
+                if (HostEntry.available(this@MainActivity)) {
+                    add("Server settings" to { HostEntry.open(this@MainActivity, HostEntry.REQUEST) })
+                }
+            }
             val menu = AlertDialog.Builder(this@MainActivity).setTitle("Libraries")
-                .setItems((actions + sources.map { it.label }).toTypedArray()) { _, index ->
-                    when (index) {
-                        0 -> chooseCombinedLibraries()
-                        1 -> askAddress()
-                        2 -> HostEntry.open(this@MainActivity, HostEntry.REQUEST)
-                        else -> {
-                            val choice = sources[index - actions.size]
-                            if (choice.local) HostEntry.open(this@MainActivity, HostEntry.REQUEST)
-                            else registry?.choose(choice.id)?.let { openWeb(it.origin) }
-                        }
+                .setItems((actions.map { it.first } + sources.map { it.label }).toTypedArray()) { _, index ->
+                    if (index < actions.size) actions[index].second()
+                    else {
+                        val choice = sources[index - actions.size]
+                        if (choice.local) HostEntry.open(this@MainActivity, HostEntry.REQUEST)
+                        else registry?.choose(choice.id)?.let { openWeb(it.origin) }
                     }
                 }
             if (sources.any { !it.local }) menu.setNeutralButton("Manage saved servers") { _, _ -> manageServer() }
@@ -294,7 +297,11 @@ class MainActivity : ComponentActivity() {
                 }
             }.toMap()
             val requested = servers.sortedBy { it.origin != origin }.map { it.id }
-            val candidateIds = selectLibrarySources(mode, servers, requested) { it.id in profiles } ?: return@launch
+            val candidateIds = selectLibrarySources(mode, servers, requested) { it.id in profiles }
+            if (candidateIds == null) {
+                Toast.makeText(this@MainActivity, "Could not load the selected libraries. Check server settings and try again.", Toast.LENGTH_LONG).show()
+                return@launch
+            }
             val sources = candidateIds.mapNotNull(profiles::get)
             if (mode == LibraryMode.CLIENT && sources.size < 2) {
                 Toast.makeText(this@MainActivity, "Open and pair a device on at least two libraries before using All libraries.", Toast.LENGTH_LONG).show()
@@ -479,7 +486,9 @@ class MainActivity : ComponentActivity() {
     private fun askAddress(error: String? = null) {
         val box = EditText(this).apply {
             hint = "nerdflix.local:8080 or your tailnet name"; setTextColor(Color.WHITE); setHintTextColor(Color.GRAY)
-            inputType = InputType.TYPE_TEXT_VARIATION_URI; setSingleLine(); setText(prefs.getString("url", ""))
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            setSingleLine()
+            if (error != null) setText(registry?.selected()?.takeUnless { it.local }?.origin ?: prefs.getString("url", ""))
         }
         val msg = TextView(this).apply { setTextColor(Color.LTGRAY); text = error ?: "Enter the address of your Nerdflix server." }
         val go = Button(this).apply {
@@ -518,11 +527,21 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        val form = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(64, 64, 64, 64); setBackgroundColor(Color.BLACK)
+        val fields = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            val pad = (24 * resources.displayMetrics.density).toInt()
+            setPadding(pad, pad, pad, pad)
             addView(TextView(context).apply { text = "Nerdflix"; textSize = 28f; setTextColor(Color.WHITE) })
+            go.backgroundTintList = android.content.res.ColorStateList.valueOf(Color.rgb(190, 34, 48))
+            go.setTextColor(Color.WHITE)
             addView(msg); addView(box); addView(go); addView(search)
             if (HostEntry.available(this@MainActivity) && web == null) addView(hostButton())
+        }
+        val form = android.widget.ScrollView(this).apply {
+            isFillViewport = true
+            setBackgroundColor(Color.rgb(13, 13, 13))
+            addView(fields)
         }
         val root = rootView
         if (registry != null && root != null) {
@@ -580,9 +599,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun supportsLibraryBridge() = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) &&
+        WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+
     private fun installLibraryBridge(view: WebView, origin: String) {
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) ||
-            !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+        if (!supportsLibraryBridge()) return
         val origins = setOf(origin)
         var reset: ScriptHandler? = null
         WebViewCompat.addWebMessageListener(view, "NerdflixLibrary", origins) { source, message, sender, mainFrame, _ ->
@@ -607,6 +628,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 "device" -> if (source === web) startActivity(Intent(this, DeviceLibraryActivity::class.java))
+                "all-libraries" -> if (source === web && registry != null) chooseCombinedLibraries()
                 "host-settings" -> if (source === web && HostEntry.available(this)) HostEntry.open(this, HostEntry.REQUEST)
                 "browser" -> if (source === web) openBrowser()
                 "session-cleared" -> if (source === web && reset != null) {
@@ -631,6 +653,11 @@ class MainActivity : ComponentActivity() {
                 }
             """.trimIndent(), origins)
         }
+        if (registry != null) WebViewCompat.addDocumentStartJavaScript(view, """
+            if (window === window.top) {
+              window.NerdflixLibraries = Object.freeze({ open: () => NerdflixLibrary.postMessage("all-libraries") });
+            }
+        """.trimIndent(), origins)
         if (HostEntry.available(this)) WebViewCompat.addDocumentStartJavaScript(view, """
             if (window === window.top) {
               window.NerdflixHostSettings = Object.freeze({ open: () => NerdflixLibrary.postMessage("host-settings") });

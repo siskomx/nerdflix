@@ -30,17 +30,19 @@ android {
         versionCode = 8
         versionName = "0.2.1"
     }
-    // The isolated host variant uses the common manifest, web and JNI assets.
+    // Production and isolated development builds share the embedded server.
     buildTypes.create("hostDebug") {
         initWith(buildTypes.getByName("debug"))
         applicationIdSuffix = ".host"
         versionNameSuffix = "-host"
         matchingFallbacks += "debug"
     }
-    sourceSets["hostDebug"].apply {
-        manifest.srcFile("../../android-shared/src/host/AndroidManifest.xml")
-        java.srcDir("../../android-shared/src/host/java")
-        jniLibs.srcDir("../../server-android/build/jni")
+    for (variant in listOf("release", "hostDebug")) {
+        sourceSets[variant].apply {
+            manifest.srcFile("../../android-shared/src/host/AndroidManifest.xml")
+            java.srcDir("../../android-shared/src/host/java")
+            jniLibs.srcDir("../../server-android/build/jni")
+        }
     }
 
     // Same signing setup as android-tv: keystore.properties (git-ignored); without it the release build is unsigned.
@@ -52,33 +54,13 @@ android {
     kotlinOptions { jvmTarget = "17" }
 }
 
-
-androidComponents {
-    onVariants(selector().withBuildType("hostDebug")) { variant ->
-        val serverJni = project.file("../../server-android/build/jni")
-        val libraryJni = project.file("../../library-core/jni/build/android")
-        val abis = listOf("arm64-v8a", "x86_64", "armeabi-v7a", "x86")
-        val staged = abis.take(2).filter { abi ->
-            serverJni.resolve("$abi/libnerdflix_server_android.so").isFile
-        }
-        variant.packaging.jniLibs.excludes.addAll((abis - staged.toSet()).map { abi -> "**/$abi/*.so" })
-        tasks.matching { it.name == "mergeHostDebugJniLibFolders" }.configureEach {
-            doFirst {
-                check(staged.isNotEmpty()) {
-                    "Run server-android/prepare.ps1 before assembling the host APK."
-                }
-                check(staged.all { libraryJni.resolve("$it/libnerdflix_library_jni.so").isFile }) {
-                    "Run server-android/prepare.ps1 for each staged ABI to build the matching library JNI."
-                }
-            }
-        }
-    }
-}
-
 dependencies {
     add("hostDebugImplementation", "com.google.zxing:core:3.5.3")
+    add("releaseImplementation", "com.google.zxing:core:3.5.3")
     add("hostDebugImplementation", "androidx.media3:media3-transformer:1.8.0")
+    add("releaseImplementation", "androidx.media3:media3-transformer:1.8.0")
     add("hostDebugImplementation", "androidx.media3:media3-effect:1.8.0")
+    add("releaseImplementation", "androidx.media3:media3-effect:1.8.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")

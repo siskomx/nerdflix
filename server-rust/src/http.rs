@@ -77,7 +77,15 @@ impl AppState {
 }
 
 fn lan_ip() -> Ipv4Addr {
-    let mut best = (0, Ipv4Addr::LOCALHOST);
+    private_lan_addresses()
+        .into_iter()
+        .next()
+        .unwrap_or(Ipv4Addr::LOCALHOST)
+}
+
+/// Use the same interface order for the host picker and LAN advertisements.
+pub fn private_lan_addresses() -> Vec<Ipv4Addr> {
+    let mut addresses = Vec::new();
     for interface in if_addrs::get_if_addrs().unwrap_or_default() {
         let name = interface.name.to_ascii_lowercase();
         if [
@@ -101,17 +109,16 @@ fn lan_ip() -> Ipv4Addr {
         let IpAddr::V4(address) = interface.ip() else {
             continue;
         };
-        let score = match address.octets() {
-            [192, 168, ..] => 3,
-            [10, ..] => 2,
-            [172, 16..=31, ..] => 1,
-            _ => 0,
-        };
-        if score > best.0 {
-            best = (score, address);
+        if address.is_private() && !addresses.contains(&address) {
+            addresses.push(address);
         }
     }
-    best.1
+    addresses.sort_by_key(|addr| match addr.octets()[0] {
+        192 => 0,
+        10 => 1,
+        _ => 2,
+    });
+    addresses
 }
 
 pub async fn with_db<T: Send + 'static>(

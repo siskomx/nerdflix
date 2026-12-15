@@ -10,7 +10,7 @@ pub fn categories(group: &str) -> impl Iterator<Item = &str> {
     group
         .split(';')
         .map(str::trim)
-        .filter(|name| !name.is_empty())
+        .filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case("undefined"))
 }
 
 pub fn category_matches(group: &str, category: &str) -> bool {
@@ -261,12 +261,12 @@ mod tests {
     #[test]
     fn categories_are_trimmed_deduplicated_and_matched_as_tokens() {
         let list = json!([
-            {"id": 1, "group": "News; Sports; News ;"},
+            {"id": 1, "group": "News; Sports; News ; Undefined"},
             {"id": 2, "group": "International;Sports"},
             {"id": 3, "group": "Sports talk"},
         ]);
         assert_eq!(
-            request(json!({"op":"categories","channels":list,"facets":["Movies"]})),
+            request(json!({"op":"categories","channels":list,"facets":["Movies","undefined"]})),
             json!(["Sports", "International", "News", "Sports talk", "Movies"])
         );
         assert_eq!(

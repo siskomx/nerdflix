@@ -113,7 +113,11 @@ export function combinedView(root, sources, controls, { batch, engine, state = {
   input.oninput = () => { clearTimeout(timer); timer = setTimeout(search, 350); };
   input.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); search(); } };
   top.append(el("h1", "", "All libraries"), input, button("Refresh", () => loadSources(sources)));
-  root.replaceChildren(top, tabs, controls, status, notice, content);
+  tabs.setAttribute("role", "group");
+  tabs.setAttribute("aria-label", "Library views");
+  const tools = el("div", "nf-tools");
+  tools.append(tabs, controls);
+  root.replaceChildren(top, tools, status, notice, content);
 
   function snapshot(current) {
     const cards = new Map();
@@ -270,7 +274,10 @@ export function combinedView(root, sources, controls, { batch, engine, state = {
       const label = el("span", "", source.label + " · " + (entry?.error || entry?.profile || (entry?.data ? "Online" : "Loading…")));
       label.title = source.origin;
       chip.append(label);
-      if (entry?.error) chip.append(button("Retry", () => loadSources([source])));
+      if (entry?.error) {
+        chip.dataset.status = "error";
+        chip.append(button("Retry", () => loadSources([source])));
+      }
       if (source.remove) chip.append(button("Disconnect", () => {
         source.remove();
         reconcile();
@@ -306,7 +313,7 @@ export function combinedView(root, sources, controls, { batch, engine, state = {
     }
     if (!next.childElementCount) {
       const waiting = sources.some(s => !entries.get(s.id)?.done);
-      next.append(el("p", "", result.error ? "Library results could not be processed." :
+      next.append(el("p", "nf-empty", result.error ? "Library results could not be processed." :
         waiting ? "Loading libraries…" : request.sources.length ? "No titles here yet." :
           sources.length ? "No libraries available. Check the sources above." : "Choose a library to begin."));
     }

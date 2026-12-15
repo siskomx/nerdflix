@@ -271,13 +271,19 @@ fun <T> Load(key: Any, f: suspend () -> T, content: @Composable (T) -> Unit) {
 
 internal fun loadFailureMessage(error: Throwable): String = when (error) {
     is java.net.SocketTimeoutException -> "The server is taking too long to respond."
-    is java.io.IOException -> "Couldn't reach the server. Check that the TV and server are connected."
+    is java.io.IOException -> if (error.message?.startsWith("HTTP ") == true) "The server couldn't load this page."
+        else "Couldn't reach the server. Check that the TV and server are connected."
     else -> "The server couldn't load this page."
 }
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-internal fun Problem(message: String, onRetry: () -> Unit) {
+internal fun Problem(
+    message: String,
+    onLibraries: (() -> Unit)? = null,
+    onDevice: (() -> Unit)? = null,
+    onRetry: () -> Unit,
+) {
     val retryFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) { withFrameNanos { }; retryFocus.requestFocus() }
     Column(
@@ -288,7 +294,9 @@ internal fun Problem(message: String, onRetry: () -> Unit) {
         Text(message, fontSize = 18.sp, color = TvInk)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Button(onClick = onRetry, modifier = Modifier.focusRequester(retryFocus)) { Text("Retry") }
+            onLibraries?.let { action -> Button(onClick = action) { Text("Choose libraries") } }
             Api.onChangeServer?.let { action -> Button(onClick = action) { Text("Change server address") } }
+            onDevice?.let { action -> Button(onClick = action) { Text("On this device") } }
         }
     }
 }

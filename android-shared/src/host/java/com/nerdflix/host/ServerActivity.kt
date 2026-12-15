@@ -212,7 +212,7 @@ class ServerActivity : ComponentActivity() {
                 val prefs = getSharedPreferences("host_display", MODE_PRIVATE)
                 val name = EditText(this).apply { setText(prefs.getString("name", "nerdflix-tv")); hint = "Friendly DNS-SD name" }
                 val port = EditText(this).apply { hint = "Port (0 chooses an available port)"; setText("0"); inputType = InputType.TYPE_CLASS_NUMBER }
-                val message = TextView(this).apply { text = "HTTP is for trusted LAN use. Pair each device explicitly." }
+                val message = TextView(this).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }.apply { text = "HTTP is for trusted LAN use. Pair each device explicitly." }
                 val inputs = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(message); addView(name); addView(port) }
                 AlertDialog.Builder(this).setTitle("Enable LAN sharing").setView(inputs).setNegativeButton("Cancel", null)
                     .setPositiveButton("Enable") { _, _ ->
@@ -357,7 +357,7 @@ class ServerActivity : ComponentActivity() {
         HostEntry.track(this)
         pendingDocument = savedInstanceState?.getString("pendingDocument")
         title = "Servers"
-        val titleView = TextView(this).apply { text = "Servers"; textSize = 28f }
+        val titleView = TextView(this).apply { text = "Servers & libraries"; textSize = 28f; setTextColor(Color.WHITE) }
         val message = TextView(this)
         libraryMessage = TextView(this).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
         val library = Button(this).apply {
@@ -426,12 +426,13 @@ class ServerActivity : ComponentActivity() {
             }
         }
         val open = openLibrary("Open local library", HostEntry.LOCAL)
-        val mesh = openLibrary("Mesh", HostEntry.MESH).apply {
+        val mesh = openLibrary("Mesh · browse paired libraries", HostEntry.MESH).apply {
             contentDescription = "Mesh: browse this device and selected paired libraries"
         }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(48, 32, 48, 32)
+            val inset = (24 * resources.displayMetrics.density).toInt()
+            setPadding(inset, inset, inset, inset)
             addView(titleView)
             addView(message)
             addView(libraryMessage)
@@ -443,7 +444,22 @@ class ServerActivity : ComponentActivity() {
                 textSize = 20f
                 setPadding(0, (16 * resources.displayMetrics.density).toInt(), 0, 0)
             })
-            for (view in views) addView(view)
+            for (view in views) {
+                if (view is Button && view !is CheckBox) {
+                    view.isAllCaps = false
+                    view.minHeight = (48 * resources.displayMetrics.density).toInt()
+                    view.setTextColor(android.content.res.ColorStateList(
+                        arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf(android.R.attr.state_focused), intArrayOf()),
+                        intArrayOf(Color.LTGRAY, Color.BLACK, Color.WHITE)
+                    ))
+                    view.backgroundTintList = android.content.res.ColorStateList(
+                        arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf(android.R.attr.state_focused), intArrayOf()),
+                        intArrayOf(Color.rgb(43, 43, 43), Color.WHITE,
+                            if (view === start || view === open) Color.rgb(190, 34, 48) else Color.rgb(56, 56, 60))
+                    )
+                }
+                addView(view)
+            }
             content.addView(this)
         }
         section("Host this device", start, stop, open, mesh)
@@ -453,6 +469,7 @@ class ServerActivity : ComponentActivity() {
         section("Diagnostics", encoder, encoderMessage)
         setContentView(ScrollView(this).apply {
             fitsSystemWindows = true
+            setBackgroundColor(Color.rgb(13, 13, 13))
             addView(content)
         })
         lifecycleScope.launch {
@@ -466,7 +483,8 @@ class ServerActivity : ComponentActivity() {
                 val sharing = status.lan?.let { "LAN sharing enabled at $it" } ?: "LAN sharing off"
                 message.text = listOfNotNull(mode + " · " + status.phase, sharing,
                     "Free: ${noBackupFilesDir.usableSpace / (1024 * 1024)} MiB",
-                    status.error, "Hosting runs while Nerdflix is visible.").joinToString("\n")
+                    status.error, if (status.address == null) "Start hosting to add media. LAN sharing is optional."
+                    else "Keep Nerdflix visible while hosting. Use Mesh to include paired servers.").joinToString("\n")
                 start.isEnabled = status.phase in setOf("Stopped", "Failed")
                 stop.text = if (status.address != null || status.phase == "Starting")
                     "Stop hosting and switch to Client only" else "Client only"

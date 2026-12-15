@@ -18,8 +18,8 @@
         "create": false,
         "title": "Connect to Nerdflix",
         "url": "index.html",
-        "width": 470,
-        "height": 290,
+        "width": 560,
+        "height": 420,
         "resizable": false
       }
     ]

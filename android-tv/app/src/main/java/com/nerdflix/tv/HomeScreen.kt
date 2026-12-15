@@ -39,7 +39,14 @@ private val rowStates = mutableMapOf<String, LazyListState>() // each rail's own
 /** Rails of posters; the D-pad moves between cards, OK plays. */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-internal fun HomeScreen(onPlay: (Item) -> Unit, onShow: (String) -> Unit, onExtra: (ContinueExtra, Api.PlaybackOwner) -> Unit, onSignedOut: () -> Unit = {}) {
+internal fun HomeScreen(
+    onPlay: (Item) -> Unit,
+    onShow: (String) -> Unit,
+    onExtra: (ContinueExtra, Api.PlaybackOwner) -> Unit,
+    onLibraries: () -> Unit,
+    onDevice: () -> Unit,
+    onSignedOut: () -> Unit,
+) {
     val owner = remember { Api.mediaOwner("home", "") }
     val stateKey = owner.connection?.owner?.let { "home/${it.serverId}/${it.profileId}" } ?: "home"
     var home by remember { mutableStateOf<Home?>(null) }
@@ -69,15 +76,16 @@ internal fun HomeScreen(onPlay: (Item) -> Unit, onShow: (String) -> Unit, onExtr
     }
 
     LaunchedEffect(reload) {
+        error = ""
         try { home = Api.home(owner) }
         catch (e: CancellationException) { throw e }
-        catch (e: Api.Unauthorized) { onSignedOut() }
+        catch (_: Api.Unauthorized) { onSignedOut() }
         catch (e: Exception) { error = loadFailureMessage(e) }
     }
     val h = home
     if (h == null && error.isEmpty()) { Skeleton(); return }
     if (h == null) {
-        Problem(error) { error = ""; reload++ }
+        Problem(error, onLibraries, onDevice) { error = ""; reload++ }
         return
     }
     LazyColumn(Modifier.fillMaxSize(), homeStates.getOrPut(stateKey) { LazyListState() }, contentPadding = PaddingValues(horizontal = 48.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
@@ -86,6 +94,12 @@ internal fun HomeScreen(onPlay: (Item) -> Unit, onShow: (String) -> Unit, onExtr
             Coverflow(lead.map { m -> CoverItem("h${m.id}", m.label, listOfNotNull(m.year?.toString(), m.rating?.takeIf { it > 0 }?.let { "★ %.1f".format(it) }, m.duration?.takeIf { it > 0 }?.let { "${(it / 60).toInt()} min" }).joinToString(" · "), Api.image(m), onPlay = { onPlay(m) }) }, stateKey, coverHeight = 130.dp) // short, so the first rail shows without scrolling
         }
         if (notice.isNotEmpty()) item { Text(notice) }
+        if (error.isNotEmpty()) item {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(error, color = TvMuted)
+                Button(onClick = { reload++ }) { Text("Retry") }
+            }
+        }
         if (h.rows.isEmpty()) item { Text("Nothing here yet. Scan your library in the web app.") }
         items(h.rows, key = { it.key }) { row ->
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

@@ -39,6 +39,7 @@ pub struct Settings {
     mode: HostMode,
     running: bool,
     lan: Option<nerdflix_server::LanStatus>,
+    lan_addresses: Vec<Ipv4Addr>,
     devices: Option<Vec<Device>>,
 }
 
@@ -151,10 +152,16 @@ pub async fn settings(app: &AppHandle, action: SettingsAction) -> Result<Setting
         }
     }
     let current = state.host.as_ref().map(|host| host.status());
+    let running = current.as_ref().is_some_and(|status| status.running);
     Ok(Settings {
         mode: state.mode,
-        running: current.as_ref().is_some_and(|status| status.running),
+        running,
         lan: current.and_then(|status| status.lan),
+        lan_addresses: if running {
+            nerdflix_server::private_lan_addresses()
+        } else {
+            Vec::new()
+        },
         devices,
     })
 }
@@ -567,8 +574,14 @@ async fn open_host(
         .data_directory(data.join("webview"))
         .initialization_script(initialize)
         .on_navigation(move |url| {
-            if url.scheme() == "nerdflix-host-settings" && url.host_str() == Some("open") {
-                crate::show_server_settings(&settings);
+            if url.host_str() == Some("open") {
+                match url.scheme() {
+                    "nerdflix-host-settings" => crate::show_server_settings(&settings),
+                    "nerdflix-libraries" => {
+                        crate::show_setup_view(&settings, "nerdflix-all-libraries");
+                    }
+                    _ => {}
+                }
             }
             url.origin() == allowed
         })

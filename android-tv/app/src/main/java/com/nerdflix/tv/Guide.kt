@@ -12,6 +12,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
@@ -74,6 +75,7 @@ fun TvTab(favs: List<String>, favsReady: Boolean, onFav: (String) -> Unit, onPla
     var groups by remember { mutableStateOf(emptyList<String>()) } // channel groups for the rail, reported by the guide once loaded
     var pick by remember { mutableStateOf("") } // which PickerDialog is open
     var revision by rememberSaveable { mutableIntStateOf(0) }
+    val timeFocus = remember { FocusRequester() }
     val at = if (shift == 0) null else (System.currentTimeMillis() + shift * 3_600_000L).let { it - it % 1_800_000L }
     val times = listOf(0 to "Now", 3 to "+3 h", 6 to "+6 h", 12 to "+12 h", 24 to "Tomorrow")
     fun leaveRecordings() { if (kind == "Recordings") kind = "All" }
@@ -81,23 +83,26 @@ fun TvTab(favs: List<String>, favsReady: Boolean, onFav: (String) -> Unit, onPla
         // Category rail: what to show is one press away.
         LazyColumn(Modifier.width(206.dp).fillMaxHeight().padding(start = 48.dp, top = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             items((guideTabs + groups + "Recordings").distinct(), key = { it }) { k ->
-                Pill(k, kind == k, Modifier.fillMaxWidth()) { kind = k }
+                Pill(k, kind == k, Modifier.fillMaxWidth().focusProperties { right = timeFocus }) { kind = k }
             }
         }
         Column(Modifier.weight(1f).fillMaxHeight()) {
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(start = 24.dp, end = 48.dp, top = 4.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Button(onClick = { pick = "time" }) { Text("Time: " + times.first { it.first == shift }.second, fontSize = 14.sp, maxLines = 1) }
+                Button(onClick = { pick = "time" }, modifier = Modifier.focusRequester(timeFocus)) {
+                    Text("Time: " + times.first { it.first == shift }.second, fontSize = 14.sp, maxLines = 1)
+                }
                 if (countries.isNotEmpty()) Button(onClick = { pick = "country" }) { Text("Country: " + country.ifEmpty { "All" }, fontSize = 14.sp, maxLines = 1) }
                 Pill("My languages", language == "mine") { language = if (language.isEmpty()) "mine" else ""; leaveRecordings() }
                 TvTextField(q, { q = it; leaveRecordings() }, Modifier.width(220.dp).background(Color(0xFF222222)).padding(10.dp),
                     textStyle = TextStyle(color = Color.White, fontSize = 16.sp), cursorBrush = SolidColor(Color.White), singleLine = true,
                     decorationBox = { inner -> if (q.isEmpty()) Text("Search…", color = DIM, fontSize = 16.sp); inner() })
-                Pill("Retry guide") { revision++ }
             }
             Box(Modifier.weight(1f)) {
                 if (kind == "Recordings") RecordingsList(owner) else GuideBody(owner, shift, at, q.trim().lowercase(), kind,
                     favs, favsReady, language, country, revision,
-                    { countries = it.countries.ifEmpty { countries } }, { groups = it }, onFav, onPlay)
+                    { countries = it.countries.ifEmpty { countries } }, { groups = it },
+                    onReload = { timeFocus.requestFocus(); revision++ },
+                    onBrowseAll = { timeFocus.requestFocus(); kind = "All"; q = "" }, onFav = onFav, onPlay = onPlay)
             }
         }
     }
@@ -122,6 +127,8 @@ private fun GuideBody(
     revision: Int,
     updateFacets: (LiveGuide) -> Unit,
     onGroups: (List<String>) -> Unit,
+    onReload: () -> Unit,
+    onBrowseAll: () -> Unit,
     onFav: (String) -> Unit,
     onPlay: (Item) -> Unit,
 ) {
@@ -166,7 +173,27 @@ private fun GuideBody(
         val scope = rememberCoroutineScope()
         var pages by remember(live) { mutableStateOf(LivePages().append(live)) }
         var loadingMore by remember(live) { mutableStateOf(false) }
+        var note by remember { mutableStateOf("") }
+        val next = pages.nextOffset?.takeUnless { offline || recentOnly }
+        fun loadMore() {
+            if (next == null || loadingMore) return
+            loadingMore = true
+            scope.launch {
+                try {
+                    pages = pages.append(Api.liveLineup(guideTime, owner = owner, language = language,
+                        country = country, offset = next, group = group))
+                    note = ""
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    note = loadFailureMessage(e)
+                } finally {
+                    loadingMore = false
+                }
+            }
+        }
         val channels = remember(pages, otherRecent) { (pages.channels + otherRecent).distinctBy { it.id } }
+        val moreLabel = if (loadingMore) "Loading…" else "More channels (${channels.size} shown)"
         val now = at ?: System.currentTimeMillis()
         val rows = remember(lib, channels) {
             (lib.map { c ->
@@ -182,7 +209,6 @@ private fun GuideBody(
             LiveSelection.categories(pages.channels.map(LiveChannel::choice), live.groups)
         }
         LaunchedEffect(groups) { onGroups(groups) }
-        if (rows.isEmpty()) { Text("No channels yet. Add a live source or build a channel in the web app.", Modifier.padding(48.dp), color = TvMuted); return@Load }
         val favKeys = favs.toList()
         val shown = remember(rows, kind, q, favKeys, recent) {
             val matches = rows.filter { r ->
@@ -192,8 +218,30 @@ private fun GuideBody(
             LiveSelection.view(matches.values.map { it.choice }, kind, favKeys, recent)
                 .visible.mapNotNull(matches::get)
         }
+        if (shown.isEmpty()) {
+            Column(Modifier.fillMaxWidth().padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (offline) {
+                    Text("Server offline · public streams only", color = TvMuted)
+                    Pill("Retry guide", onClick = onReload)
+                }
+                Text(
+                    when {
+                        q.isNotBlank() -> "No channels match your search."
+                        recentOnly -> "Recently watched live channels will appear here."
+                        rows.isEmpty() && kind == "All" && language.isEmpty() && country.isEmpty() ->
+                            "Add a live source or build a channel in the web app."
+                        else -> "No channels match this view."
+                    },
+                    color = TvMuted,
+                )
+                if (note.isNotEmpty()) Text(note, color = TvMuted)
+                if (next != null) Button(onClick = ::loadMore) { Text(moreLabel) }
+                if (kind != "All" || q.isNotBlank()) Pill("Browse all channels", onClick = onBrowseAll)
+            }
+            return@Load
+        }
         var focusedRow by remember { mutableStateOf(returnRow) }
-        val sel = shown.firstOrNull { it.key == focusedRow } ?: shown.firstOrNull() ?: rows.first()
+        val sel = shown.firstOrNull { it.key == focusedRow } ?: shown.first()
         val listState = rememberLazyListState()
         val returnFocus = remember { FocusRequester() }
         LaunchedEffect(returnRow, shown) {
@@ -210,7 +258,6 @@ private fun GuideBody(
             returnRow = null
         }
         val cur = sel.progs.firstOrNull { it.start <= now && now < it.end }
-        var note by remember { mutableStateOf("") }
         var heldOk by remember { mutableStateOf(false) }
         var panel by remember { mutableStateOf<Triple<Row, Prog, Int>?>(null) } // programme sheet opened with OK
         fun record(r: Row, p: Prog) {
@@ -244,9 +291,9 @@ private fun GuideBody(
             var pvSid by remember { mutableStateOf<String?>(null) }
             DisposableEffect(Unit) { onDispose { pv.release(); pvSid?.let { s -> Thread { runCatching { kotlinx.coroutines.runBlocking { Api.stopSession(owner, s) } } }.start() } } }
             // Live preview follows the channel you rest on (after a pause, so a quick sweep does not churn tuners); muted.
-            LaunchedEffect(sel.key, shown.isEmpty()) {
+            LaunchedEffect(sel.key, offline) {
                 val ch = sel.chId
-                if (shown.isEmpty() || !sel.key.startsWith("v") || ch == null || at != null || offline) { pv.stop(); pvOn = false; pvSid?.let { s -> pvSid = null; runCatching { Api.stopSession(owner, s) } }; return@LaunchedEffect }
+                if (!sel.key.startsWith("v") || ch == null || at != null || offline) { pv.stop(); pvOn = false; pvSid?.let { s -> pvSid = null; runCatching { Api.stopSession(owner, s) } }; return@LaunchedEffect }
                 delay(1500)
                 runCatching {
                     val p = Api.livePlayback(ch, pvSid, owner = owner.forMedia("live", ch.toString()), preview = true)
@@ -271,7 +318,7 @@ private fun GuideBody(
             }
             }
             LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(horizontal = 24.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (shown.isEmpty()) item { Text("No channel matches.", color = TvMuted) }
+                if (offline) item { Pill("Retry guide", onClick = onReload) }
                 items(shown, key = { it.key }) { r ->
                     val ps = r.progs.filter { it.end > now }.take(2)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -302,23 +349,8 @@ private fun GuideBody(
                         }
                     }
                 }
-                val next = pages.nextOffset
-                if (!offline && !recentOnly && next != null) item {
-                    Button(onClick = {
-                        if (!loadingMore) {
-                            loadingMore = true
-                            scope.launch {
-                                try {
-                                    pages = pages.append(Api.liveLineup(guideTime, owner = owner, language = language,
-                                        country = country, offset = next, group = group))
-                                    note = ""
-                                } catch (e: CancellationException) { throw e }
-                                catch (e: Exception) { note = loadFailureMessage(e) }
-                                finally { loadingMore = false }
-                            }
-                        }
-                    }) { Text(if (loadingMore) "Loading…" else "More channels (${channels.size} shown)", fontSize = 15.sp) }
-                }
+                if (recentOnly) item { Pill("Browse all channels", onClick = onBrowseAll) }
+                if (next != null) item { Button(onClick = ::loadMore) { Text(moreLabel, fontSize = 15.sp) } }
             }
         }
     }
