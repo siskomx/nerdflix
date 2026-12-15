@@ -68,6 +68,13 @@ window.addEventListener("focus", () => {
 servers.onclick = () => {
   show("settings", servers);
 };
+const browser = document.querySelector("#open-browser");
+browser.onclick = async () => {
+  notice.textContent = "";
+  try {
+    await invoke("local_library", { action: "browser" });
+  } catch (error) { notice.textContent = String(error); }
+};
 myServer.onclick = () => show("server", myServer);
 document.querySelector("#connect-library").onclick = () => {
   show("settings", servers);

@@ -219,6 +219,7 @@ async fn manage_saved_library(
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum LocalLibraryAction {
+    Browser,
     Status,
     Open,
     Stop,
@@ -257,11 +258,16 @@ async fn local_library(
     {
         return Err("Open the local connection window.".into());
     }
+    if matches!(action, LocalLibraryAction::Browser) {
+        browser::open(window.app_handle(), "https://duckduckgo.com/");
+        return Ok(true);
+    }
     #[cfg(all(windows, feature = "hybrid-host"))]
     {
         let app = window.app_handle();
         if app.try_state::<local_host::LocalHost>().is_some() {
             match action {
+                LocalLibraryAction::Browser => unreachable!(),
                 LocalLibraryAction::Status => {
                     return Ok(app.get_webview_window("local-player").is_some());
                 }

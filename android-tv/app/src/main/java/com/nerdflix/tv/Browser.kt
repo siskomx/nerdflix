@@ -32,6 +32,10 @@ import com.nerdflix.host.saveBrowserShield
 import com.nerdflix.host.configureExternalBrowser
 import com.nerdflix.host.protectedPlayback
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.tv.material3.MaterialTheme
 import androidx.compose.foundation.border
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.key.*
@@ -61,7 +65,8 @@ private const val START = "https://www.google.com"
 /** A video address seen in the page's own network traffic (like BrowseHere's "Detected Videos"), with the page it came from (many hosts refuse it without that Referer). */
 private data class SeenVideo(val url: String, val page: String)
 private val MEDIA = Regex("""\.(m3u8|mpd|mp4|webm|mkv)(\?|#|$)""", RegexOption.IGNORE_CASE)
-private var lastUrl = START // kept for the app session so leaving the tab and coming back does not lose the page
+// Owned by the current server/profile, retained through playback but never persisted.
+internal class BrowserPage { var url = START }
 
 
 /** "youtube.com" -> https://youtube.com; anything with a space or no dot is a search. */
@@ -148,12 +153,14 @@ private val VIDEO_RESTORE_JS = """
 @Composable
 internal fun BrowserTab(
     browserOwner: Api.PlaybackOwner,
+    page: BrowserPage,
     bookmarks: TvBookmarks,
     onPlayUrl: (url: String, referer: String, title: String) -> Unit,
     onFullscreen: (Boolean) -> Unit,
 ) {
     var web by remember { mutableStateOf<WebView?>(null) }
-    var addr by remember { mutableStateOf(lastUrl) }
+    var addr by remember { mutableStateOf(page.url) }
+    var tools by remember { mutableStateOf(false) }
     var canBack by remember { mutableStateOf(false) }
     var canFwd by remember { mutableStateOf(false) }
     var cursor by remember { mutableStateOf(true) } // D-pad drives a pointer (Menu switches to walking links); pushing up past the page top hands focus to the toolbar
@@ -202,6 +209,7 @@ internal fun BrowserTab(
     }
     LaunchedEffect(Unit) { withContext(Dispatchers.IO) { AdHosts.load(ctx.filesDir) }; Ads.doh = runCatching { Api.dns() }.getOrDefault("").let { if (Regex("[0-9a-f]{6}").matches(it)) "https://dns.nextdns.io/$it" else it } }
     BackHandler(enabled = canBack && !cursor) { web?.goBack() }
+    BackHandler(enabled = tools && !fs) { tools = false }
     BackHandler(enabled = panel || vidPanel) { closePanel() }
     LaunchedEffect(web) { while (true) { delay(2000); web?.evaluateJavascript(VIDEO_COUNT_JS) { videos = it?.trim('"')?.toIntOrNull() ?: 0 } } }
     BackHandler(enabled = pageFs) { web?.evaluateJavascript(VIDEO_RESTORE_JS, null); pageFs = false; ifr = false }
@@ -222,31 +230,51 @@ internal fun BrowserTab(
     LaunchedEffect(showCtl) { while (showCtl) { web?.evaluateJavascript("(function(){var active=window.__hmpFullscreen,v=active&&active.video;return v&&v.play?[v.currentTime,Number.isFinite(v.duration)?v.duration:0,v.paused?1:0,v.playbackRate].join():''})()") { r -> r?.trim('"')?.split(',')?.mapNotNull { it.toDoubleOrNull() }?.takeIf { it.size == 4 }?.let { st = it } }; delay(500) } }
     fun zoom(f: Float) { zoomPct = if (f == 0f) 100 else (zoomPct * f).toInt().coerceIn(30, 300); applyZoom(web) }
     Column(Modifier.fillMaxSize()) {
-        if (!fs) Row(Modifier.padding(horizontal = 48.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { web?.goBack() }, enabled = canBack) { Text("◀") }
-            Button(onClick = { web?.goForward() }, enabled = canFwd) { Text("▶") }
-            Button(onClick = { web?.reload() }) { Text("⟳") }
-            TvTextField(addr, { addr = it }, Modifier.weight(1f).background(Color(0xFF222222)).padding(12.dp), singleLine = true,
-                textStyle = TextStyle(color = Color.White, fontSize = 16.sp), cursorBrush = SolidColor(Color.White),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
-                keyboardActions = KeyboardActions(onGo = { browserAddress(toUrl(addr))?.let { web?.loadUrl(it) } }))
-            Button(onClick = { cursor = !cursor; if (cursor) web?.requestFocus() }) { Text(if (cursor) "◎ ●" else "◎") }
-            if (found.isNotEmpty()) Button(onClick = { vidPanel = !vidPanel; panel = false }) { Text("▶ ${found.size}") }
-            Button(onClick = { panel = !panel; vidPanel = false }) { Text(if (panel) "★ ●" else "★") }
-            Button(onClick = {
-                ads = !ads
-                (ctx as? android.app.Activity)?.let { saveBrowserShield(it, web?.url, ads) }
-                web?.reload()
-            }) { Text(if (ads) "Hide ads ✓" else "Hide ads") }
-            Button(onClick = {
-                scripts = !scripts
-                (ctx as? android.app.Activity)?.let { saveBrowserScripts(it, web?.url, scripts) }
-                web?.settings?.javaScriptEnabled = scripts
-                web?.reload()
-            }) { Text(if (scripts) "No JS" else "No JS ✓") }
-            Button(onClick = { zoom(1f / 1.15f) }) { Text("－") }
-            Button(onClick = { zoom(1.15f) }) { Text("＋") }
-            Button(onClick = { goFull() }) { Text(if (videos > 0) "⛶ ●" else "⛶") }
+        if (!fs) {
+            val scheme = MaterialTheme.colorScheme
+            fun navigate() {
+                val value = addr.trim()
+                if (value.isNotEmpty()) browserAddress(toUrl(value))?.let { web?.loadUrl(it); web?.requestFocus() }
+            }
+            Row(Modifier.fillMaxWidth().padding(horizontal = TvDesign.gutter, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                BrowserControl("←", "Back", canBack) { web?.goBack() }
+                BrowserControl("→", "Forward", canFwd) { web?.goForward() }
+                BrowserControl("⟳", "Reload") { web?.reload() }
+                TvTextField(addr, { addr = it.take(2000) }, Modifier.weight(1f)
+                    .semantics { contentDescription = "Address or search" }
+                    .background(scheme.surfaceVariant, RoundedCornerShape(TvDesign.radius)).padding(11.dp),
+                    singleLine = true, textStyle = TextStyle(color = scheme.onSurface, fontSize = 15.sp),
+                    cursorBrush = SolidColor(scheme.primary),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
+                    keyboardActions = KeyboardActions(onGo = { navigate() }))
+                BrowserControl("Go", "Open address or search", addr.isNotBlank(), ::navigate)
+                if (found.isNotEmpty()) Pill("Videos  " + found.size, vidPanel) { vidPanel = !vidPanel; panel = false }
+                Pill("Bookmarks", panel) { panel = !panel; vidPanel = false }
+                Pill("Tools", tools) { tools = !tools }
+                BrowserControl("⛶", if (videos > 0) "Full screen video" else "Full screen") { goFull() }
+            }
+            if (tools) Row(Modifier.fillMaxWidth().padding(start = TvDesign.gutter, end = TvDesign.gutter, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Pill(if (cursor) "Pointer on" else "Pointer off", cursor) {
+                    cursor = !cursor
+                    if (cursor) { tools = false; web?.requestFocus() }
+                }
+                Pill(if (ads) "Shield on" else "Shield off", ads) {
+                    ads = !ads
+                    (ctx as? android.app.Activity)?.let { saveBrowserShield(it, web?.url, ads) }
+                    web?.reload()
+                }
+                Pill(if (scripts) "JavaScript on" else "JavaScript off", scripts) {
+                    scripts = !scripts
+                    (ctx as? android.app.Activity)?.let { saveBrowserScripts(it, web?.url, scripts) }
+                    web?.settings?.javaScriptEnabled = scripts
+                    web?.reload()
+                }
+                BrowserControl("−", "Zoom out") { zoom(1f / 1.15f) }
+                Pill(zoomPct.toString() + "%") { zoom(0f) }
+                BrowserControl("+", "Zoom in") { zoom(1.15f) }
+            }
         }
         Box(Modifier.fillMaxSize().onSizeChanged { box = it }.onPreviewKeyEvent { e ->
             val k = e.key
@@ -312,7 +340,7 @@ internal fun BrowserTab(
                     request.isForMainFrame && browserAddress(request.url.toString(), view.url, ads, request.isRedirect) == null
                 override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): WebResourceResponse? {
                     val u = r.url.toString()
-                    if (MEDIA.containsMatchIn(u) && found.none { it.url == u }) found.add(SeenVideo(u, r.requestHeaders["Referer"] ?: lastUrl)) // the player iframe's own address is what the stream host expects as Referer
+                    if (MEDIA.containsMatchIn(u) && found.none { it.url == u }) found.add(SeenVideo(u, r.requestHeaders["Referer"] ?: page.url)) // the player iframe's own address is what the stream host expects as Referer
                     val blk = ads && (browserResourceBlocked(u, r.isForMainFrame) || Ads.dnsBlocked(r.url.host))
                     return if (blk) WebResourceResponse("text/plain", "utf-8", java.io.ByteArrayInputStream(ByteArray(0))) else null
                 }
@@ -322,11 +350,11 @@ internal fun BrowserTab(
                     v.settings.javaScriptEnabled = scripts
                 }
                 override fun onPageFinished(v: WebView, url: String?) { if (zoomPct != 100) applyZoom(v); if (ads && scripts) hideAdBoxes(v) }
-                override fun doUpdateVisitedHistory(v: WebView, url: String, isReload: Boolean) { if (url != lastUrl) found.clear()
-                    lastUrl = url; addr = url; canBack = v.canGoBack(); canFwd = v.canGoForward()
+                override fun doUpdateVisitedHistory(v: WebView, url: String, isReload: Boolean) { if (url != page.url) found.clear()
+                    page.url = url; addr = url; canBack = v.canGoBack(); canFwd = v.canGoForward()
                     ads = (ctx as? android.app.Activity)?.let { browserShield(it, url) } ?: true }
             }
-            loadUrl(lastUrl); web = this
+            loadUrl(page.url); web = this
         } }, modifier = Modifier.fillMaxSize(), onRelease = { it.destroy() })
         custom?.let { v -> AndroidView(factory = { (v.parent as? ViewGroup)?.removeView(v); v }, modifier = Modifier.fillMaxSize()) }
         if (panel && !fs) Column(Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(340.dp).background(Color(0xEE111111)).padding(12.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -402,5 +430,13 @@ fun WebPlayer(url: String, referer: String, title: String) {
         AndroidView(factory = { c -> androidx.media3.ui.PlayerView(c).apply { this.player = player; useController = true; controllerShowTimeoutMs = 5000; isFocusable = true; post { requestFocus() } } }, modifier = Modifier.fillMaxSize())
         Text(title, Modifier.align(Alignment.TopStart).padding(48.dp, 24.dp), fontSize = 20.sp, maxLines = 1)
         if (err.isNotEmpty()) Text(err, Modifier.align(Alignment.Center).padding(48.dp))
+    }
+}
+
+@Composable
+private fun BrowserControl(label: String, description: String, enabled: Boolean = true, onClick: () -> Unit) {
+    Button(onClick = onClick, enabled = enabled, contentPadding = PaddingValues(0.dp),
+        modifier = Modifier.size(42.dp, 38.dp).semantics { contentDescription = description }) {
+        Text(label, fontSize = 17.sp)
     }
 }

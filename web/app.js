@@ -24,6 +24,7 @@ const canManage = (me) => me?.kind === "admin" || me?.kind === "manager"; // lib
 
 const view = document.getElementById("view");
 const searchBox = document.getElementById("search");
+document.querySelector(".phone-browser").append(icon("globe", 22));
 for (const link of document.querySelectorAll("#browse-shell nav [data-icon]")) link.prepend(icon(link.dataset.icon));
 
 // The shared dimensions are TV-scale. Convert artwork corners to CSS pixels.
@@ -625,7 +626,7 @@ const views = {
     const links = [["movies", "Movies"], ["shows", "Series"], ["music", "Music"], ["watchlist", "Watchlist"],
       ["playlists", "Playlists"], ["books", "Books"], ["photos", "Photos & more"], ["downloads", "Downloads"],
       ["youtube", "YouTube"], ["recordings", "Recordings"], ["history", "History"], ["device", "On this device"],
-      ["browser", "Browser bookmarks"], ["settings", "Settings"], ["settings/servers", "Servers & devices"]];
+      ["browser", "Browser"], ["settings", "Settings"], ["settings/servers", "Servers & devices"]];
     return h("section", { class: "library-shortcuts" }, h("h2", null, "More"),
       h("div", { class: "morelist" }, links.map(([route, label]) => h("a", { href: "#/" + route }, label))));
   },
@@ -1473,7 +1474,7 @@ const views = {
       admin && !embedded && await optional(sharingAppsPanel)) : null,
     tab("Advanced",
       h("section", { class: "panel" }, secHead("Shortcuts"), h("div", { class: "actions" },
-        h("a", { class: "btn", href: "#/browser" }, "Browser bookmarks"), h("a", { class: "btn", href: "#/device" }, "On this device"))),
+        h("a", { class: "btn", href: "#/browser" }, "Browser"), h("a", { class: "btn", href: "#/device" }, "On this device"))),
       h("section", { class: "panel" }, secHead("This app"),
         btn("Reload app (clear cache)", "", async () => { try { for (const r of await navigator.serviceWorker?.getRegistrations() ?? []) await r.unregister(); for (const k of await caches?.keys() ?? []) if (k.startsWith("hmp-shell-")) await caches.delete(k); } catch { /* ignore */ } location.reload(); })),
       h("section", { class: "panel" }, secHead("Casting"),
@@ -2387,10 +2388,13 @@ async function profileSwitcher(me, accountSession = null) {
     route();
   };
   const cur = list.find((p) => String(p.id) === (getProfile() ?? "1")) || list[0] || { id: 0, name: me.profileName || me.name || "Profile" };
+  for (const entry of document.querySelectorAll("#browse-shell .browser-entry")) {
+    entry.hidden = me.profileKids !== false || me.locked !== false;
+  }
   document.getElementById("native-server").hidden = !window.__TAURI__ ||
     typeof window.NerdflixHostSettings?.open !== "function" || !await libraryLinkAllowed(session, me);
   const menu = h("div", { class: "pmenu", hidden: true },
-    h("div", { class: "plinks" }, h("a", { href: "#/libraries" }, "My Library"), h("a", { href: "#/watchlist" }, "Watchlist"), h("a", { href: "#/history" }, "History"), h("a", { href: "#/more" }, "More"), h("a", { href: "#/browser" }, "Browser bookmarks"), h("a", { href: "#/device" }, "On this device"), me.profileKids === false && me.locked === false ? h("a", { href: "#/settings/pair-device" }, "Pair a device") : null, h("a", { href: "#/settings" }, "Settings"), list.length > 1 ? h("a", { href: "#/profiles" }, "Who's watching?") : null),
+    h("div", { class: "plinks" }, h("a", { href: "#/libraries" }, "My Library"), h("a", { href: "#/watchlist" }, "Watchlist"), h("a", { href: "#/history" }, "History"), h("a", { href: "#/more" }, "More"), h("a", { href: "#/browser" }, "Browser"), h("a", { href: "#/device" }, "On this device"), me.profileKids === false && me.locked === false ? h("a", { href: "#/settings/pair-device" }, "Pair a device") : null, h("a", { href: "#/settings" }, "Settings"), list.length > 1 ? h("a", { href: "#/profiles" }, "Who's watching?") : null),
     list.length > 1 ? h("div", { class: "prow" }, list.map((p) => h("button", { class: "pitem" + (p === cur ? " on" : ""), onclick: () => choose(p) }, avatar(p), h("span", null, p.name)))) : null);
   const setMenu = open => {
     menu.hidden = !open;

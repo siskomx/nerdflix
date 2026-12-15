@@ -43,13 +43,13 @@ class BrowserForm : Form
 {
     readonly WebView2 web = new WebView2 { Dock = DockStyle.Fill };
     readonly TextBox url = new TextBox { Dock = DockStyle.Fill, BorderStyle = BorderStyle.FixedSingle, Font = new Font("Segoe UI", 10.5f) };
-    readonly Button back = Btn("◀"), fwd = Btn("▶"), reload = Btn("⟳"), ads = Btn("No ads ✓");
+    readonly Button back = Btn("←"), fwd = Btn("→"), reload = Btn("⟳"), ads = Btn("Shield on");
     bool adsOn = true;
     readonly string hostsFile;
     readonly string start;
-    static readonly Color Bar = Color.FromArgb(28, 31, 38), Btn1 = Color.FromArgb(43, 48, 58), Fg = Color.FromArgb(232, 234, 237);
+    static readonly Color Bar = Color.FromArgb(8, 11, 16), Btn1 = Color.FromArgb(27, 32, 41), Fg = Color.FromArgb(250, 251, 253);
 
-    static Button Btn(string t) => new Button { Text = t, Dock = DockStyle.Left, Width = 40, FlatStyle = FlatStyle.Flat, BackColor = Btn1, ForeColor = Fg, Font = new Font("Segoe UI", 10f), Margin = new Padding(0), TabStop = false };
+    static Button Btn(string t) => new Button { Text = t, Dock = DockStyle.Left, Width = 40, FlatStyle = FlatStyle.Flat, BackColor = Btn1, ForeColor = Fg, Font = new Font("Segoe UI", 10f), Margin = new Padding(0), TabStop = true };
 
     public BrowserForm(string hostsFile, string startUrl)
     {
@@ -57,9 +57,12 @@ class BrowserForm : Form
         start = startUrl;
         Text = "Nerdflix Browser"; Size = new Size(1280, 800); BackColor = Bar;
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+        back.AccessibleName = "Back"; fwd.AccessibleName = "Forward"; reload.AccessibleName = "Reload";
+        url.AccessibleName = "Address or search";
+        foreach (var control in new[] { back, fwd, reload, ads }) control.FlatAppearance.BorderSize = 0;
         ads.Dock = DockStyle.Right; ads.Width = 90; ads.BackColor = Color.FromArgb(31, 111, 67);
-        url.BackColor = Color.FromArgb(20, 22, 26); url.ForeColor = Fg;
-        var bar = new Panel { Dock = DockStyle.Top, Height = 44, Padding = new Padding(8, 6, 8, 6), BackColor = Bar };
+        url.BackColor = Color.FromArgb(16, 21, 28); url.ForeColor = Fg;
+        var bar = new Panel { Dock = DockStyle.Top, Height = 50, Padding = new Padding(8, 8, 8, 8), BackColor = Bar };
         var mid = new Panel { Dock = DockStyle.Fill, Padding = new Padding(6, 3, 6, 0) };
         mid.Controls.Add(url);
         bar.Controls.Add(mid); bar.Controls.Add(ads); bar.Controls.Add(reload); bar.Controls.Add(fwd); bar.Controls.Add(back);
@@ -76,7 +79,7 @@ class BrowserForm : Form
         };
     }
 
-    void Sync() { ads.Text = adsOn ? "No ads ✓" : "No ads"; ads.BackColor = adsOn ? Color.FromArgb(31, 111, 67) : Btn1; }
+    void Sync() { ads.Text = adsOn ? "Shield on" : "Shield off"; ads.BackColor = adsOn ? Color.FromArgb(31, 111, 67) : Btn1; }
 
     async System.Threading.Tasks.Task Init()
     {

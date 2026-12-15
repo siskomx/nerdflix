@@ -227,3 +227,33 @@ body { --r: var(--design-radius, 10px); }
 
 .library-shortcuts { margin-top: 28px; }
 .library-shortcuts h2 { margin-bottom: 12px; }
+
+#browse-shell .phone-browser, #browse-shell .browser-entry[hidden] { display: none; }
+.browser-page { max-width: 980px; margin: 0 auto; }
+.browser-page h2 { margin-block: 28px 14px; }
+.browser-card, .browser-mark { background: var(--panel); border-radius: 15px; padding: clamp(14px, 2vw, 26px); }
+.browser-card { margin-top: 22px; background: linear-gradient(125deg, var(--panel2), var(--panel)); }
+.browser-query, .browser-actions, .browser-mark, .browser-site { display: flex; align-items: center; gap: 12px; }
+.browser-page input {
+  flex: 1; min-width: 0; width: 100%; min-height: 46px; font-size: 16px; font-family: inherit;
+  padding: 0 14px; color: var(--fg); background: var(--bg); border-radius: 12px; border: 1px solid var(--bd);
+}
+.browser-page input::placeholder { color: var(--mut); opacity: 1; }
+.browser-page .primary { background: var(--fg); color: var(--bg); border-radius: 11px; font-weight: 650; }
+.browser-page .btn:not(.primary) { border-radius: 11px; }
+.browser-page .btn { min-height: 44px; }
+.browser-actions { margin-top: 12px; flex-wrap: wrap; }
+.browser-marks { display: grid; gap: 10px; }
+.browser-site { flex: 1; color: var(--fg); font: inherit; text-align: left; background: none; border: 0; min-width: 0; padding: 6px; cursor: pointer; }
+.browser-site svg { flex-shrink: 0; color: var(--mut); }
+.browser-site span, .browser-site small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.browser-site small { display: block; color: var(--mut); margin-top: 5px; }
+@media (max-width: 700px) {
+  body:not([data-route="title"]):not([data-route="search"]) #browse-shell .phone-browser:not([hidden]) {
+    display: grid; place-items: center; width: 44px; height: 44px; margin-left: auto; border-radius: 50%;
+    color: white; background: #080b1099;
+  }
+  .browser-query, .browser-mark { flex-wrap: wrap; }
+  .browser-page input, .browser-site { flex-basis: 100%; }
+  .browser-page .btn { flex: 1; padding-inline: 8px; }
+}

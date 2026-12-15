@@ -767,7 +767,10 @@ class MainActivity : ComponentActivity() {
                         if (loaded == url) return false
                         if (r.url.scheme !in setOf("http", "https")) return true
                     } else if (r.url.scheme == "hmp-browser") {
-                        runOnUiThread { openBrowser() }
+                        if (r.isForMainFrame && r.hasGesture() && v === web && r.url.isHierarchical && r.url.host == "open") {
+                            val target = r.url.getQueryParameter("url")
+                            if (target == null) openBrowser() else browserAddress(target)?.let { openBrowser(it) }
+                        }
                         return true
                     } else if (r.url.host in (listOf(url) + alts()).map { Uri.parse(it).host }) return false
                     try { startActivity(Intent(Intent.ACTION_VIEW, r.url)) } catch (_: Exception) { /* no app handles this scheme */ }
@@ -867,6 +870,8 @@ class MainActivity : ComponentActivity() {
         if (browser != null) return
         val root = rootView ?: return
         lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) { AdHosts.load(filesDir) }
+        fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+        val addr = EditText(this)
         val bw = WebView(this).apply {
             configureExternalBrowser(this, this@MainActivity)
             settings.javaScriptEnabled = true; settings.domStorageEnabled = true; settings.mediaPlaybackRequiresUserGesture = false
@@ -885,6 +890,7 @@ class MainActivity : ComponentActivity() {
                         android.webkit.WebResourceResponse("text/plain", "utf-8", java.io.ByteArrayInputStream(ByteArray(0)))
                     else null
                 override fun onPageFinished(view: WebView, url: String?) {
+                    if (!addr.hasFocus() && !url.isNullOrBlank()) addr.setText(url)
                     if (shield && browserScripts(this@MainActivity, url)) hideAdBoxes(view)
                 }
             }
@@ -899,11 +905,17 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        val addr = EditText(this).apply {
+        addr.apply {
             setText(initial.orEmpty())
+            setSelectAllOnFocus(true)
+            textSize = 15f
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(Color.rgb(27, 32, 41)); cornerRadius = dp(12).toFloat()
+            }
+            setPadding(dp(12), 0, dp(12), 0)
             hint = "Search or enter address"; setTextColor(Color.WHITE); setHintTextColor(Color.GRAY); setSingleLine()
             inputType = InputType.TYPE_TEXT_VARIATION_URI; imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_GO
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
             setOnEditorActionListener { _, _, _ ->
                 val t = text.toString().trim()
                 if (t.isNotEmpty()) {
@@ -934,13 +946,46 @@ class MainActivity : ComponentActivity() {
                     }.setNegativeButton("Cancel", null).show()
             }
         }
+        fun control(label: String, description: String, action: () -> Unit) = Button(this).apply {
+            text = label
+            contentDescription = description
+            setOnClickListener { action() }
+            textSize = 21f
+        }
+        fun Button.polish() {
+            isAllCaps = false
+            minWidth = 0
+            minimumWidth = 0
+            setPadding(dp(6), 0, dp(6), 0)
+            setTextColor(Color.WHITE)
+            setBackgroundResource(android.R.drawable.list_selector_background)
+        }
         val bar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            addView(addr); addView(shield); addView(close)
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.rgb(8, 11, 16))
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            addView(addr)
+            close.polish()
+            addView(close, dp(62), dp(48))
+        }
+        val controls = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(Color.rgb(16, 21, 28))
+            val buttons = listOf(
+                control("←", "Back") { if (bw.canGoBack()) bw.goBack() else closeBrowser() },
+                control("→", "Forward") { if (bw.canGoForward()) bw.goForward() },
+                control("⟳", "Reload") { bw.reload() }, shield
+            )
+            buttons.forEach {
+                it.polish()
+                addView(it, LinearLayout.LayoutParams(0, dp(48), if (it === shield) 2.3f else 1f))
+            }
         }
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.BLACK); fitsSystemWindows = true // keep the bar below the status bar
             addView(bar); addView(bw, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            addView(controls)
         }
         root.addView(col, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         browser = col; browserWeb = bw

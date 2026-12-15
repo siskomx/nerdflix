@@ -30,6 +30,7 @@ async function refresh(command, value) {
     back.disabled = !state.back;
     forward.disabled = !state.forward;
     shield.setAttribute("aria-pressed", String(state.shield));
+    shield.textContent = state.shield ? "Shield on" : "Shield off";
     shield.title = state.shield ? "Tracking protection on" : "Tracking protection off";
   } catch (error) {
     if (command === "status") return;

@@ -66,11 +66,11 @@ import coil.compose.AsyncImage
 
 private val TvNavShape = RoundedCornerShape(8.dp)
 private val destinations = linkedMapOf(
-    "Home" to "Home", "Movies" to "Movies", "Shows" to "Series", "TV" to "Live TV", "Library" to "My Library",
+    "Home" to "Home", "Movies" to "Movies", "Shows" to "Series", "TV" to "Live TV", "Library" to "My Library", "Browser" to "Browser",
 )
 private val librarySections = listOf(
     listOf("Music", "Albums", "Radio", "Music videos", "Home videos", "Podcasts", "Playlists"),
-    listOf("Web", "Collections", "YouTube", "Browser"),
+    listOf("Web", "Collections", "YouTube"),
     listOf("Reading", "Games"),
 )
 internal fun subTabs(tab: String) = librarySections.firstOrNull { tab in it }
@@ -124,7 +124,7 @@ internal fun TopBar(
             val selected = route == tab || (route == "Library" && submenu != null)
             var focus = if (selected) Modifier.focusRequester(topSelection) else Modifier
             if (selected && submenu != null) focus = focus.focusProperties { down = subSelection }
-            NavTab(label, selected, previewTop && route != "Library", focus) { onTab(route) }
+            NavTab(label, selected, previewTop && route != "Library" && route != "Browser", focus) { onTab(route) }
         }
         Spacer(Modifier.weight(1f))
         if (nowPlaying != null) {

@@ -564,6 +564,7 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
         }
     }
     val featureOwner = remember(rev, paired) { Api.mediaOwner("features", "") }
+    val browserPage = remember(featureOwner) { BrowserPage() }
     val presentation = remember(featureOwner) { TvPresentation(ctx, featureOwner) }
     var viewer by remember(featureOwner) { mutableStateOf<Me?>(null) }
     val childProfile = viewer?.profileKids == true
@@ -747,7 +748,7 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
                 "Watchlist" -> WatchlistTab(playSingle)
                 "History" -> HistoryTab(playSingle)
                 "YouTube" -> YouTubeTab { u, t -> yt = u to t }
-                "Browser" -> BrowserTab(featureOwner, bookmarks, { u, r, t -> webv = Triple(u, r, t) }, { browserFs = it })
+                "Browser" -> BrowserTab(featureOwner, browserPage, bookmarks, { u, r, t -> webv = Triple(u, r, t) }, { browserFs = it })
                 else -> HomeScreen(onMovie = { movie = it }, coverflow = presentation.coverflow, onPlay = playSingle, onShow = { show = it }, onExtra = { extra, owner ->
                     extra.destination?.let { id ->
                         val mediaOwner = owner.forMedia(extra.type, id.toString())

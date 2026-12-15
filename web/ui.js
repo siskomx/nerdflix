@@ -17,6 +17,7 @@ export function h(tag, props, ...kids) {
 }
 
 const ICONS = {
+  globe: "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM2 12h20M12 2c-5 5-5 15 0 20 5-5 5-15 0-20Z",
   play: "M8 5v14l11-7z", pause: "M6 5h4v14H6zM14 5h4v14h-4z", back10: "M12 5V1L7 6l5 5V7a6 6 0 11-6 6H4a8 8 0 108-8z",
   fwd10: "M12 5V1l5 5-5 5V7a6 6 0 106 6h2a8 8 0 11-8-8z", vol: "M3 9v6h4l5 5V4L7 9zM16.5 12A4.5 4.5 0 0014 8v8a4.5 4.5 0 002.5-4z",
   mute: "M3 9v6h4l5 5V4L7 9zM19 9l-2-2-2 2-2-2-2 2 2 2-2 2 2 2 2-2 2 2 2-2-2-2z", full: "M5 5h5v2H7v3H5zM14 5h5v5h-2V7h-3zM5 14h2v3h3v2H5zM17 14h2v5h-5v-2h3z",
