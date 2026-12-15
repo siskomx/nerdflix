@@ -390,7 +390,9 @@ try {
         const { disk, ...stats } = home.stats;
         // Free space can change between requests on the same filesystem.
         assert.ok(Number.isFinite(disk.free) && disk.free >= 0 && disk.free <= disk.total);
-        return { ...home, stats: { ...stats, diskTotal: disk.total } };
+        // TV-only additions (`presentation`, `spotlightId`) postdate the TypeScript reference.
+        return JSON.parse(JSON.stringify({ ...home, stats: { ...stats, diskTotal: disk.total } },
+          (k, x) => (k === "presentation" || k === "spotlightId" ? undefined : x)));
       }));
       assert.deepEqual(homes[1], homes[0], prefix + " Home body");
       assert.deepEqual(homes[1], result ?? homes[1], "versioned Home matches default Home");
