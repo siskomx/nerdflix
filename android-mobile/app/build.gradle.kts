@@ -35,8 +35,8 @@ android {
         applicationId = "com.nerdflix.mobile"
         minSdk = 26
         targetSdk = 36
-        versionCode = 10
-        versionName = "0.2.3"
+        versionCode = 11
+        versionName = "0.2.4"
     }
     // Production and isolated development builds share the embedded server.
     buildTypes.create("hostDebug") {
