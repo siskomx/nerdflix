@@ -1407,6 +1407,7 @@ const views = {
       soft("/api/library/issues"), soft("/api/profiles"), soft("/api/host"), soft("/api/pin"),
     ]);
     const embedded = !!host?.capabilities;
+    const can = (name) => !host?.capabilities || !!host.capabilities[name]; // a hosted device offers each panel its hardware can back
     const adult = me.profileKids === false && me.locked === false;
     const admin = adult && me.kind === "admin" && !!profiles;
     const mgr = admin || adult && me.kind === "manager";
@@ -1447,33 +1448,33 @@ const views = {
     }, h("h2", { class: "sec", id: "pair-heading" }, "Pair a device"),
       h("p", { class: "note" }, "Choose “Pair this device” on your new device. Approve its code here to give it access to this server."),
       embedded ? hostSettingsButton(session) || h("p", { class: "note" }, "Approve the code in Server settings on the hosting app.") : [pairForm, pairStatus]);
-    const remotePanels = admin && !embedded ? await optional(remoteSettings) : null;
+    const remotePanels = admin && can("exposure") ? await optional(remoteSettings) : null;
     const panes = [
     tab("Account & profiles",
-      admin && !embedded && profilesPanel(profiles), admin && !embedded && pin && pinPanel(pin.set),
+      admin && can("admin") && profilesPanel(profiles), admin && can("admin") && pin && pinPanel(pin.set),
       h("section", { class: "panel" }, secHead("This browser"), btn("Sign out this browser", "", () => { setToken(null); location.reload(); }))),
     tab("Appearance & playback", adult && navigationPanel(session), adult && displayPanel(session), adult && await optional(() => languagesPanel(session)),
-      adult && !embedded && prefs && languagePanel(prefs), levelingPanel(admin && !embedded), equalizerPanel(),
-      admin && !embedded ? await optional(async () => scrobblePanel(await session.api("/api/scrobble"))) : null),
+      adult && can("admin") && prefs && languagePanel(prefs), levelingPanel(admin && can("admin")), equalizerPanel(),
+      admin && can("admin") ? await optional(async () => scrobblePanel(await session.api("/api/scrobble"))) : null),
     tab("My libraries",
       s && h("section", { class: "panel" }, secHead("Library"),
         h("p", { class: "note" }, `${s.items} items · ${s.movies} movies · ${s.shows} shows · ${s.music} tracks · ${fmtBytes(s.bytes)} · ${Math.round(s.durationSec / 3600)} h`),
         h("p", { class: "note" }, `Source: ${s.source}` + (s.disk ? ` · ${fmtBytes(s.disk.free)} free of ${fmtBytes(s.disk.total)}` : "")),
-        mgr && !embedded && h("div", { class: "actions" }, run("Scan library", "/api/scan"), run("Refresh metadata", "/api/metadata/refresh"), run("Detect intros", "/api/library/detect-markers")), out),
+        mgr && h("div", { class: "actions" }, !embedded && run("Scan library", "/api/scan"), can("admin") && run("Refresh metadata", "/api/metadata/refresh"), !embedded && run("Detect intros", "/api/library/detect-markers")), out),
       mgr && !embedded ? await optional(() => librariesPanel(arg === "add-library")) : null,
-      mgr && !embedded ? await optional(uploadPanel) : null,
-      admin && !embedded ? await optional(() => webSourcesPanel(session)) : null,
-      issues && issuesPanel(issues), mgr && !embedded ? duplicatesPanel() : null),
+      mgr && can("writableMedia") ? await optional(uploadPanel) : null,
+      admin && can("platformHelpers") ? await optional(() => webSourcesPanel(session)) : null,
+      issues && issuesPanel(issues), mgr && can("admin") ? duplicatesPanel() : null),
     tab("Servers & devices", pairPanel, serverSettings(allowed, host, session, setLeave),
-      adult && !embedded && devices && h("section", { class: "panel" }, secHead("Devices"),
+      adult && can("admin") && devices && h("section", { class: "panel" }, secHead("Devices"),
         devices.length ? h("div", { class: "eps" }, devices.map((d) => h("div", { class: "ep" }, h("span", { class: "et" }, d.name + (d.admin === 1 ? " (admin)" : d.admin === 2 ? " (manager)" : ""), d.id === me.id ? h("span", { class: "chip", style: { marginLeft: "8px" } }, "This device") : null), h("span", { class: "ed" }, d.last_seen ? "seen " + new Date(d.last_seen).toLocaleDateString() : ""),
           admin ? btn("Rename", "pill", async () => { const n = prompt("Rename device", d.name); if (!n?.trim()) return; try { await session.action("/api/devices/" + d.id, { method: "PUT", body: { name: n } }); route(); } catch (e) { toast(e.message); } }) : null,
           admin ? devProfile(d, profiles) : null, admin && me.root ? h("select", { "aria-label": "Role of " + d.name, onchange: async (e) => { const r = e.target.value; if (r !== "admin" || confirm(`Give “${d.name}” full admin rights? It can manage the server like you.`)) { await api("/api/devices/" + d.id, { method: "PUT", body: { role: r } }); } route(); } }, [["device", "Device"], ["manager", "Manager"], ["admin", "Admin"]].map(([v, t]) => h("option", { value: v, selected: (d.admin === 1 ? "admin" : d.admin === 2 ? "manager" : "device") === v }, t))) : d.admin ? h("span", { class: "ed" }, d.admin === 2 ? "manager" : "admin") : null, admin ? btn("Revoke", "", async () => { await api("/api/devices/" + d.id, { method: "DELETE" }); route(); }) : null))) : h("p", { class: "note" }, "No paired devices.")), remotePanels),
     mgr && (!embedded || host.capabilities.dvr) ? tab("Live TV",
       !embedded && await optional(channelsPanel),
       await optional(() => liveSourcesPanel(admin && !embedded)),
-      admin && !embedded && await optional(() => vpnPanel(session)),
-      admin && !embedded && await optional(sharingAppsPanel)) : null,
+      admin && can("platformHelpers") && await optional(() => vpnPanel(session)),
+      admin && can("exposure") && await optional(sharingAppsPanel)) : null,
     tab("Advanced",
       h("section", { class: "panel" }, secHead("Shortcuts"), h("div", { class: "actions" },
         h("a", { class: "btn", href: "#/browser" }, "Browser"), h("a", { class: "btn", href: "#/device" }, "On this device"))),
@@ -1481,10 +1482,10 @@ const views = {
         btn("Reload app (clear cache)", "", async () => { try { for (const r of await navigator.serviceWorker?.getRegistrations() ?? []) await r.unregister(); for (const k of await caches?.keys() ?? []) if (k.startsWith("hmp-shell-")) await caches.delete(k); } catch { /* ignore */ } location.reload(); })),
       h("section", { class: "panel" }, secHead("Casting"),
         h("p", { class: "note" }, "Cast uses Chrome's cast button on the player. The server must be reachable from the TV: set BIND=0.0.0.0 (and PUBLIC_URL when running in Docker). Casts are limited to H.264/AAC at up to 1080p.")),
-      !embedded && tmdbNote(),
-      admin && !embedded && await optional(async () => keysPanel(await session.api("/api/keys"))),
-      admin && !embedded && await optional(async () => dnsPanel(await session.api("/api/dns"))),
-      admin && !embedded && backupPanel())].filter(Boolean);
+      tmdbNote(),
+      admin && can("admin") && await optional(async () => keysPanel(await session.api("/api/keys"))),
+      admin && can("exposure") && await optional(async () => dnsPanel(await session.api("/api/dns"))),
+      admin && can("admin") && backupPanel())].filter(Boolean);
     const names = panes.map(pane => pane.dataset.tab);
     const slug = name => name.toLowerCase().replaceAll(" & ", " ").replaceAll(" ", "-");
     const legacy = {

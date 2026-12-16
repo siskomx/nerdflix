@@ -22,6 +22,10 @@ pub struct HostCapabilities {
     pub writable_media: bool,
     pub dvr: bool,
     pub platform_helpers: bool,
+    /// Profiles, settings, metadata, backup and the other administration that needs no special hardware.
+    pub admin: bool,
+    /// Public access: tunnels, DNS names, Tailscale, Pangolin and agent relays.
+    pub exposure: bool,
 }
 
 impl HostCapabilities {
@@ -32,6 +36,8 @@ impl HostCapabilities {
             writable_media: true,
             dvr: true,
             platform_helpers: true,
+            admin: true,
+            exposure: true,
         }
     }
 
@@ -42,6 +48,8 @@ impl HostCapabilities {
             writable_media: false,
             dvr: false,
             platform_helpers: false,
+            admin: true,
+            exposure: false,
         }
     }
 

@@ -116,3 +116,8 @@ Suggested order:
 2. Capability split (above).
 3. Move server registry and combined-library logic behind `library-core` actions; keep the UIs thin.
 4. Move the TV's `Api.kt` request and model code into `rust-client` over JNI, one screen at a time (Home first), keeping the UI in Compose.
+
+## Status
+
+- Electron retired: the Windows release ships one installer (`Nerdflix.Setup.<version>.exe`, built from `desktop-tauri`).
+- Capability split done: `HostCapabilities` now has `admin` and `exposure` next to `direct_play`, `transcode`, `writable_media`, `dvr`, `platform_helpers`. Route families map to one flag each in `http.rs`; Settings panels in `web/app.js` use the same flags. Device hosts (Hybrid, TV, phone) keep `admin` (profiles, keys, backup, metadata) and lose `exposure` (tunnels, DNS, sharing apps). The Windows full-server profile only needs `HostCapabilities::standalone()` once ffmpeg is installed.

@@ -789,3 +789,36 @@ async fn a_sharing_app_is_approved_by_code_and_receives_an_agent_key() {
     let ok = request(&router, "GET", "/api/agent/poll", Some(key), None).await;
     assert!(ok.status() == StatusCode::NO_CONTENT || ok.status() == StatusCode::OK);
 }
+
+#[tokio::test]
+async fn a_device_host_offers_administration_but_not_tunnels_or_helpers() {
+    let work = TempDir::new().unwrap();
+    let mut state = app_state(&work);
+    std::sync::Arc::get_mut(&mut state).unwrap().capabilities =
+        crate::HostCapabilities::local_only();
+    let router = http::router(
+        state,
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../web"),
+    );
+    let status = |path: &'static str| {
+        let router = router.clone();
+        async move {
+            request(&router, "GET", path, Some("test-admin"), None)
+                .await
+                .status()
+        }
+    };
+    for open in ["/api/keys", "/api/profiles", "/api/settings"] {
+        assert_ne!(status(open).await, StatusCode::FORBIDDEN, "{open}");
+    }
+    for closed in ["/api/pangolin", "/api/remotes", "/api/dns"] {
+        assert_eq!(status(closed).await, StatusCode::FORBIDDEN, "{closed}");
+    }
+    let host = json_body(
+        request(&router, "GET", "/api/host", Some("test-admin"), None).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(host["capabilities"]["admin"], true);
+    assert_eq!(host["capabilities"]["exposure"], false);
+}

@@ -549,7 +549,7 @@ async fn authorize(
             "the host administrator credential is local only",
         ));
     }
-    if state.capabilities.embedded() && req.uri().path().starts_with("/agent-relay/") {
+    if !state.capabilities.exposure && req.uri().path().starts_with("/agent-relay/") {
         return Err(ApiError::forbidden("this host has no agent relay"));
     }
     if req
@@ -583,42 +583,28 @@ async fn authorize(
             "this action is available on the hosting device only",
         ));
     }
-    if state.capabilities.embedded()
-        && matched.is_some_and(|path| {
-            let family = path.split('/').nth(1).unwrap_or("");
-            matches!(
-                family,
-                "direct"
-                    | "pangolin"
-                    | "upload"
-                    | "remotes"
-                    | "rip"
-                    | "agent"
-                    | "agents"
-                    | "tunnel"
-                    | "domain"
-                    | "dns"
-                    | "tailscale"
-                    | "backup"
-                    | "keys"
-                    | "app"
-                    | "update"
-                    | "metadata"
-                    | "tmdb"
-                    | "webhooks"
-                    | "scrobble"
-                    | "youtube"
-                    | "podcasts"
-                    | "librivox"
-                    | "download"
-                    | "trickplay"
-                    | "subtitles"
-            ) || (method != Method::GET
-                && (matches!(family, "library" | "libraries" | "settings")
-                    || (family == "recordings" && !state.capabilities.dvr)
+    if matched.is_some_and(|path| {
+        let family = path.split('/').nth(1).unwrap_or("");
+        let caps = state.capabilities;
+        let by_capability = match family {
+            "direct" | "pangolin" | "tunnel" | "domain" | "dns" | "tailscale" | "agent"
+            | "agents" => !caps.exposure,
+            "upload" | "rip" => !caps.writable_media,
+            "remotes" | "app" | "update" | "youtube" => !caps.platform_helpers,
+            "trickplay" | "subtitles" | "download" => !caps.transcode,
+            "backup" | "keys" | "metadata" | "tmdb" | "webhooks" | "scrobble" | "podcasts"
+            | "librivox" => !caps.admin,
+            "settings" => method != Method::GET && !caps.admin,
+            _ => false,
+        };
+        // A library that lives on another device's storage is managed from that device.
+        let embedded_only = caps.embedded()
+            && ((method != Method::GET
+                && (matches!(family, "library" | "libraries")
+                    || (family == "recordings" && !caps.dvr)
                     || (family == "live"
                         && path != "/live/channels/{id}/playback"
-                        && (!state.capabilities.dvr
+                        && (!caps.dvr
                             || !matches!(
                                 path,
                                 "/live/sources"
@@ -633,9 +619,9 @@ async fn authorize(
                     && path != "/media/{id}/watched"
                     && path != "/media/{id}/markers"
                     && method != Method::GET)
-                || matches!(path, "/media/{id}/trickplay")
-        })
-    {
+                || matches!(path, "/media/{id}/trickplay"));
+        by_capability || embedded_only
+    }) {
         return Err(ApiError::forbidden(
             "this host does not support that operation",
         ));
