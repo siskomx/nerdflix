@@ -103,8 +103,8 @@ Duplicated and worth moving into the Rust core:
 | Logic | Copies today |
 |---|---|
 | Saved servers and address fallback | `ServerRegistry.kt` (11 KB) and `server_registry.rs` (6 KB) and the Electron `ladder.js` |
-| Combined libraries (grouping, selection, requests) | `CombinedLibrary.kt` (18 KB), `CombinedRequests.kt`, `combined.rs` (12 KB), `combined.js` (23 KB, copied in `web/` and `desktop-tauri/ui/`) |
-| Device library (local files, catalogue) | `DeviceLibraryActivity.kt` (19 KB), `device-library.js` (18 KB, copied twice), `device.rs` |
+| Combined libraries (grouping, selection, requests) | `CombinedLibrary.kt` (18 KB), `CombinedRequests.kt`, `combined.rs` (12 KB), `web/combined.js` (23 KB; the Hybrid copies it at build time, so it is one source) |
+| Device library (local files, catalogue) | `DeviceLibraryActivity.kt` (19 KB), `web/device-library.js` (18 KB; the Hybrid copies it at build time), `device.rs` |
 | API client and models for the TV | `Api.kt` (53 KB): requests, JSON models, presentation rules |
 | Pairing and approval, endpoint ladder | Kotlin and JS and Rust each |
 | The whole Electron app | `agent.js`, `uploader.js`, `ripper.js`, `videorip.js`, `discover.js`, `ladder.js` each duplicate a Rust module that the Hybrid already uses; deleting Electron removes them |

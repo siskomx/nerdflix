@@ -398,7 +398,7 @@ async fn bookmarks(app: &AppHandle, input: &str) -> Result<serde_json::Value, St
         return true;
     }})()"#,
         json!(origin),
-        include_str!("../../desktop/profile-bookmarks.js")
+        include_str!("../shared/profile-bookmarks.js")
     );
     if evaluate(&player, script).await? != true {
         return Err("Library changed".into());

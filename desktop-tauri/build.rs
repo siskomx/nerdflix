@@ -1,6 +1,6 @@
 fn main() {
     for asset in ["browser.html", "browser.css", "browser.js"] {
-        let source = format!("../desktop/{asset}");
+        let source = format!("shared/{asset}");
         println!("cargo:rerun-if-changed={source}");
         std::fs::copy(source, format!("ui/{asset}")).expect("bundle browser toolbar");
     }
