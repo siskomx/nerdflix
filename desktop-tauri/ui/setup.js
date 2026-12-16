@@ -219,6 +219,26 @@ async function loadRemembered() {
   libraryActions.hidden = !remembered.value;
 }
 
+// Offer other Nerdflix libraries on the network once per launch. Pairing still needs approval on that library.
+let nearbyOffered = false;
+async function offerNearby() {
+  if (nearbyOffered) return;
+  nearbyOffered = true;
+  const declined = JSON.parse(localStorage.getItem("nearby-declined") ?? "[]");
+  const known = new Set([...remembered.options].map(option => option.dataset.origin).filter(Boolean));
+  const found = (await invoke("find_servers").catch(() => [])).map(origin => origin.replace(/\/$/, ""));
+  const origin = found.find(item => !known.has(item) && !declined.includes(item));
+  if (!origin) return;
+  document.querySelector("#nearby-origin").textContent = origin;
+  const banner = document.querySelector("#nearby");
+  banner.hidden = false;
+  document.querySelector("#nearby-connect").onclick = () => { banner.hidden = true; address.value = origin; void connect(origin); };
+  document.querySelector("#nearby-skip").onclick = () => {
+    banner.hidden = true;
+    localStorage.setItem("nearby-declined", JSON.stringify([...declined, origin]));
+  };
+}
+
 remembered.addEventListener("change", () => {
   libraryActions.hidden = !remembered.value;
   if (!remembered.value) return;
@@ -371,6 +391,7 @@ form.addEventListener("submit", (event) => {
 
 void serverSetting({ kind: "status" }).then(async () => {
   await loadRemembered();
+  void offerNearby();
   if (!host || host.mode === "client") await connect(null);
 });
 document.querySelector("#all-libraries").addEventListener("click", () => clearTimeout(retry));

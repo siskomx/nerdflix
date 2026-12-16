@@ -708,7 +708,33 @@ class MainActivity : ComponentActivity() {
     }
 
     @SuppressLint("SetJavaScriptEnabled")
+    private var nearbyOffered = false
+
+    /** Once per launch, offer other Nerdflix libraries on the network. Pairing still needs approval on that library. */
+    private fun offerNearbyLibraries(current: String) {
+        if (nearbyOffered) return
+        nearbyOffered = true
+        lifecycleScope.launch {
+            val declined = prefs.getStringSet("nearby_declined", emptySet()).orEmpty()
+            val known = (registry?.list().orEmpty().map { it.origin } + current).map { it.trimEnd('/') }.toSet()
+            val origin = runCatching { advertisedServers(this@MainActivity) }.getOrDefault(emptyList())
+                .map { it.trimEnd('/') }.firstOrNull { it !in known && it !in declined } ?: return@launch
+            if (isFinishing || isDestroyed) return@launch
+            android.app.AlertDialog.Builder(this@MainActivity).setTitle("Another Nerdflix library nearby")
+                .setMessage("$origin is on your network. Connect to it to browse its media here.")
+                .setNegativeButton("Not now") { _, _ -> prefs.edit().putStringSet("nearby_declined", declined + origin).apply() }
+                .setPositiveButton("Connect") { _, _ ->
+                    val address = if (registry != null) checkedOrigin(origin)?.let { registry?.ensureRemote(it)?.origin } else origin
+                    if (address != null) {
+                        if (registry == null) prefs.edit().putString("url", address).apply()
+                        openWeb(address)
+                    }
+                }.show()
+        }
+    }
+
     private fun openWeb(url: String, requestedTitle: CombinedPage? = null) {
+        offerNearbyLibraries(url)
         if (displayedOrigin != url || requestedTitle != null) phoneCast.reset()
         rememberingLibrary?.cancel()
         combiningLibraries?.cancel()
