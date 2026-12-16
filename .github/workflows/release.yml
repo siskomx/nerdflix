@@ -21,7 +21,7 @@ jobs:
         run: |
           node scripts/privacy.mjs --tree HEAD
           node scripts/privacy.test.mjs
-          test "$GITHUB_REF_NAME" = "v$(node -p "require('./desktop/package.json').version")"
+          test "$GITHUB_REF_NAME" = "v$(sed -n 's/^version = "\(.*\)"/\1/p' server-rust/Cargo.toml | head -1)"
       - run: rustup update stable && rustup default stable
       - run: cargo test --locked --manifest-path ../server-rust/Cargo.toml
       - run: npx tsc --noEmit
@@ -54,22 +54,9 @@ jobs:
   desktop:
     needs: test
     runs-on: windows-latest
-    defaults: { run: { working-directory: desktop } }
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22, cache: npm, cache-dependency-path: desktop/package-lock.json }
-      - run: npm ci
-      - name: Stage the Rust device library helper
-        shell: pwsh
-        run: |
-          cargo build --locked --release --manifest-path ../desktop-native/Cargo.toml --bin nerdflix-agent
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          New-Item -ItemType Directory -Force -Path native-runtime | Out-Null
-          Copy-Item ../desktop-native/target/release/nerdflix-agent.exe native-runtime/
-      - run: npm run installer
-        env: { CSC_IDENTITY_AUTO_DISCOVERY: "false" } # ponytail: unsigned installer (SmartScreen warns); add a code-signing cert when one exists
-      - name: Package the Windows app with the embedded Rust server
+      - name: Package the Windows app (Rust server and client in one installer)
         working-directory: desktop-tauri
         shell: pwsh
         run: |
@@ -80,10 +67,11 @@ jobs:
           npx --yes --package @tauri-apps/cli@2.13.1 tauri build --bundles nsis --config tauri.hybrid.conf.json --features hybrid-host -- --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $files = @(Get-ChildItem -LiteralPath target/release/bundle/nsis -Filter '*-setup.exe' -File)
-          if ($files.Count -ne 1) { throw "Expected one Windows host installer" }
-          Copy-Item -LiteralPath $files[0].FullName -Destination "../desktop/release/Nerdflix.Hybrid.Setup.$version.exe"
+          if ($files.Count -ne 1) { throw "Expected one Windows installer" }
+          New-Item -ItemType Directory -Force -Path ../release | Out-Null
+          Copy-Item -LiteralPath $files[0].FullName -Destination "../release/Nerdflix.Setup.$version.exe"
       - uses: actions/upload-artifact@v4
-        with: { name: desktop, path: "desktop/release/*.exe" }
+        with: { name: desktop, path: "release/*.exe" }
   android:
     needs: test
     runs-on: ubuntu-latest

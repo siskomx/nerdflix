@@ -662,7 +662,7 @@ async fn open_host(
         .map(PathBuf::from)
         .or_else(|| app.path().resource_dir().ok().map(|dir| dir.join("web")))
         .filter(|dir| dir.join("index.html").is_file() && dir.join("app.js").is_file())
-        .ok_or("Nerdflix web files are missing. Reinstall Nerdflix Desktop Hybrid.")?;
+        .ok_or("Nerdflix web files are missing. Reinstall Nerdflix.")?;
     let LocalLibrary {
         host,
         origin,

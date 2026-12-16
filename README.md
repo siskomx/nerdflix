@@ -36,7 +36,7 @@ npm test
 
 ### Windows without Docker
 
-**Windows app with hosting** — use the separate **Nerdflix Desktop Hybrid** installer. The original `Nerdflix.Setup.0.2.3.exe` is the Electron client and has no hosting controls. The two apps keep separate settings.
+**Windows app** — install `Nerdflix.Setup.<version>.exe`. It is one app that can connect to a server, host your own, or do both. Earlier releases shipped a separate Electron client; uninstall it first. Its settings are not carried over, so sign in once.
 
 For builds from this branch, open **Servers** and choose how to use Nerdflix.
 
@@ -44,7 +44,7 @@ For builds from this branch, open **Servers** and choose how to use Nerdflix.
 - **Share media from this PC** opens the folder picker or starts your saved library. To share with a TV or phone, choose **Enable home network sharing** on a trusted network and approve the device code. Keep the app running.
 - **Combine libraries** opens **All libraries** so you can browse your paired servers together.
 
-In the v0.2.3 Hybrid installer, choose **Host this device** or **Mesh**, then **Save mode** and **Start hosting**.
+In the Windows installer, choose **Host this device** or **Mesh**, then **Save mode** and **Start hosting**.
 
 The embedded server supports direct play. For FFmpeg transcoding, run the standalone server below.
 
@@ -183,10 +183,9 @@ Admin API, Linux host with an optical drive. Set `RIP_DIR` (a writable folder, a
 
 ## Desktop app
 
-`desktop/` is a thin Electron window around the web client: tray icon (closing the window keeps playback going), single instance, and OS media keys (play/pause, next, previous) through the page's Media Session handlers.
+`desktop-tauri/` is the Windows app (Tauri and WebView2, with the Rust server built in). It has a tray icon (closing the window keeps playback going), single instance, an update check, a built-in browser with an ad filter, tuner and folder sharing, and disc import.
 
-```bash
-cd desktop && npm install && npm start     # first run asks for the server address
-npm run dist                               # unpacked build in desktop/dist
+```powershell
+cd desktop-tauri
+npx --yes --package @tauri-apps/cli@2.13.1 tauri build --bundles nsis --config tauri.hybrid.conf.json --features hybrid-host -- --locked
 ```
-Set `HMP_SERVER=http://host:8080` to skip the address page.
