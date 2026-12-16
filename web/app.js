@@ -2044,6 +2044,12 @@ async function sharingAppsPanel() {
       }),
       btn("Remove", "", async () => { if (confirm(`Remove “${a.name}” and the channels from their tuner?`)) { await api("/api/agents/" + a.id, { method: "DELETE" }); route(); } })))) : h("p", { class: "note" }, "No sharing apps yet."),
     h("div", { class: "actions" }, name, create),
+    window.NerdflixShare ? h("div", { class: "actions" }, btn("Share this PC's folders", "primary", async () => {
+      try {
+        const a = await api("/api/agents", { method: "POST", body: { name: "This PC" } });
+        window.NerdflixShare.give(a.token);
+      } catch (e) { toast(e.message); }
+    })) : "",
     h("p", { class: "note" }, "Or approve a PC that is asking to share: type the six digits it shows."),
     h("div", { class: "actions" }, approveCode, btn("Approve", "primary", async () => {
       try { const r = await api("/api/agents/pair/approve", { method: "POST", body: { code: approveCode.value.replace(/\D/g, "") } }); toast(`${r.name} approved`); route(); } catch (e) { toast(e.message); }

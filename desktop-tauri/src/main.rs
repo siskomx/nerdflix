@@ -485,11 +485,13 @@ fn build_player(
     let origin = url.origin();
     let launcher = app.clone();
     let browser_owner = label.to_owned();
+    let share_origin = server.to_owned();
     let host_settings = has_host_settings(app);
     let initialize = format!(
-        "{}{}{}",
+        "{}{}{}{}",
         browser::DEVICE_LAUNCHER,
         browser::BROWSER_LAUNCHER,
+        SHARE_LAUNCHER,
         if host_settings {
             HOST_SETTINGS_LAUNCHER
         } else {
@@ -517,6 +519,17 @@ fn build_player(
                             url.query_pairs().find(|(name, _)| name == "url")
                         {
                             browser::open_for(&launcher, &browser_owner, &address);
+                        }
+                        return false;
+                    }
+                    "nerdflix-share" => {
+                        if let Some((_, key)) = url.query_pairs().find(|(name, _)| name == "key") {
+                            let app = launcher.clone();
+                            let origin = share_origin.clone();
+                            let key = key.into_owned();
+                            tauri::async_runtime::spawn(async move {
+                                sharing::receive_key(&app, &origin, key).await;
+                            });
                         }
                         return false;
                     }
@@ -556,6 +569,14 @@ fn activate(app: &AppHandle, label: &str) {
     }
 }
 
+const SHARE_LAUNCHER: &str = r#"
+if (window === window.top) {
+    window.NerdflixShare = Object.freeze({
+        give(key) { if (navigator.userActivation.isActive) location.href = "nerdflix-share://open?key=" + encodeURIComponent(key); }
+    });
+}
+"#;
+
 const HOST_SETTINGS_LAUNCHER: &str = r#"
 if (window === window.top) {
     window.NerdflixHostSettings = Object.freeze({
@@ -591,7 +612,7 @@ fn show_setup_view(app: &AppHandle, event: &str) {
     }
 }
 
-fn show_local(app: &AppHandle, label: &'static str, title: &'static str) {
+pub(crate) fn show_local(app: &AppHandle, label: &'static str, title: &'static str) {
     if app.get_webview_window(label).is_some() {
         activate(app, label);
         return;
@@ -689,6 +710,7 @@ fn main() {
             sharing::share_stop,
             sharing::share_ask,
             sharing::share_wait,
+            sharing::share_take_key,
             sharing::share_find_tuners,
             sharing::share_pick,
             sharing::share_remove

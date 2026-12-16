@@ -148,6 +148,19 @@ ask.addEventListener("click", async () => {
   }
 });
 
+// A server admin pressed "Share this PC's folders" on the server's settings page: the key arrives here.
+async function takeOffered() {
+  try {
+    const offered = await invoke("share_take_key");
+    if (offered && !running) {
+      key.value = offered;
+      status.textContent = "The server gave this PC a sharing key. Add a folder, then press Start sharing.";
+    }
+  } catch {}
+}
+window.addEventListener("nerdflix-share-key", () => void takeOffered());
+void takeOffered();
+
 stop.addEventListener("click", () => void update("share_stop"));
 
 async function refresh() {

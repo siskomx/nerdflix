@@ -23,6 +23,7 @@ struct Runtime {
     saved: bool,
     notice: String,
     ask: Option<(String, String, String)>, // server, code, poll secret of a pending approval request
+    offered: Option<String>, // key an admin session on the connected server just issued to this PC
 }
 
 struct Worker {
@@ -307,6 +308,33 @@ pub async fn share_start(
     runtime.saved = resume;
     runtime.worker = Some(spawn_worker(connection.client.clone(), config, settings));
     Ok(runtime.view())
+}
+
+/// An admin signed in to the connected server issued a sharing key for this PC: hand it to the sharing window.
+pub async fn receive_key(app: &AppHandle, origin: &str, key: String) {
+    let connection = app.state::<Connection>();
+    let connected = connection.saved().await.into_iter().next();
+    if connected.as_deref().map(|s| s.trim_end_matches('/')) != Some(origin.trim_end_matches('/'))
+        || !credential_origin(origin)
+        || key.trim().is_empty()
+    {
+        return;
+    }
+    app.state::<State>().0.lock().await.offered = Some(key);
+    crate::show_local(app, "sharing", "Share a tuner or folder");
+    if let Some(window) = app.get_webview_window("sharing") {
+        let _ = window.eval("window.dispatchEvent(new Event('nerdflix-share-key'))");
+    }
+}
+
+/// The key from [`receive_key`], once.
+#[tauri::command]
+pub async fn share_take_key(
+    window: WebviewWindow,
+    state: AppState<'_, State>,
+) -> Result<Option<String>, String> {
+    local(&window)?;
+    Ok(state.0.lock().await.offered.take())
 }
 
 /// Ask the connected server to let this PC share: the server admin types the code shown here to approve.
