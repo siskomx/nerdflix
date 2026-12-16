@@ -104,6 +104,8 @@ private class CombinedSelection(val sources: List<CombinedSource>, primaryGrant:
 }
 private class CombinedEntryPin(val label: String, val session: SourceConnection, val onVerified: (CombinedPinGrant) -> Unit)
 
+private var nearbyOffered = false
+
 @Composable
 private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: (TvLook) -> Unit, selectionHandled: () -> Unit) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
@@ -461,6 +463,23 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
     fun connectLibrary() {
         resetProfileView(keepPlayback = true)
         adding = true
+    }
+
+    // Offer other Nerdflix libraries on the home network once per launch; pairing still needs approval on that library.
+    LaunchedEffect(paired) {
+        if (!paired || nearbyOffered) return@LaunchedEffect
+        nearbyOffered = true
+        val prefs = ctx.getSharedPreferences("hmp", 0)
+        val declined = prefs.getStringSet("nearby_declined", emptySet()).orEmpty()
+        val known = Api.servers().map { it.origin.trimEnd('/') }.toSet()
+        val fresh = runCatching { com.nerdflix.discovery.advertisedServers(ctx) }.getOrDefault(emptyList())
+            .map { it.trimEnd('/') }.filter { it !in known && it !in declined }
+        val origin = fresh.firstOrNull() ?: return@LaunchedEffect
+        val host = activity ?: return@LaunchedEffect
+        android.app.AlertDialog.Builder(host).setTitle("Another Nerdflix library nearby")
+            .setMessage("$origin is on your network. Connect to it to browse its media here.")
+            .setNegativeButton("Not now") { _, _ -> prefs.edit().putStringSet("nearby_declined", declined + origin).apply() }
+            .setPositiveButton("Connect") { _, _ -> connectLibrary() }.show()
     }
 
     fun switchLibrary(id: String) {
