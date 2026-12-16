@@ -1,8 +1,8 @@
 mod helpers;
 
 pub use helpers::{
-    Helper, HelperStatus, can_install_helpers, discover_servers, dispatch as run_helper_command,
-    helper_status, install_helper, optical,
+    Helper, HelperStatus, can_install_helpers, discover_servers, discover_servers_on,
+    dispatch as run_helper_command, helper_status, install_helper, optical,
 };
 
 pub mod device;

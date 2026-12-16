@@ -304,6 +304,11 @@ fn discovery_client() -> Result<Client> {
 }
 
 pub async fn discover_servers() -> Result<Vec<String>> {
+    discover_servers_on(&[]).await
+}
+
+/// `known_ports` are ports of libraries already saved on this device; they are probed on tailnet peers too.
+pub async fn discover_servers_on(known_ports: &[u16]) -> Result<Vec<String>> {
     let client = discovery_client()?;
     let origins = tokio::task::spawn_blocking(nerdflix_client::mdns::browse)
         .await
@@ -313,7 +318,7 @@ pub async fn discover_servers() -> Result<Vec<String>> {
     let peers = tokio::task::spawn_blocking(tailnet_peers)
         .await
         .unwrap_or_default();
-    found.extend(discover(&client, peer_origins(&peers)).await);
+    found.extend(discover(&client, peer_origins(&peers, &probe_ports(known_ports))).await);
     if found.is_empty() {
         let ips = if_addrs::get_if_addrs()?.into_iter().filter_map(|address| {
             if let std::net::IpAddr::V4(ip) = address.ip() {
@@ -329,12 +334,30 @@ pub async fn discover_servers() -> Result<Vec<String>> {
     Ok(found)
 }
 
-const TAILNET_PORTS: [u16; 2] = [8080, 8090];
+/// Ports to probe on tailnet peers: NERDFLIX_DISCOVERY_PORTS (comma separated) if set, the ports of
+/// libraries already saved here, and the stock ports.
+fn probe_ports(known: &[u16]) -> Vec<u16> {
+    let mut ports: Vec<u16> = env::var("NERDFLIX_DISCOVERY_PORTS")
+        .ok()
+        .map(|list| {
+            list.split(',')
+                .filter_map(|p| p.trim().parse().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    ports.extend(known);
+    ports.extend([8080, 8090]);
+    ports.retain(|port| *port != 0);
+    ports.sort_unstable();
+    ports.dedup();
+    ports.truncate(8);
+    ports
+}
 
-fn peer_origins(peers: &[Ipv4Addr]) -> Vec<String> {
+fn peer_origins(peers: &[Ipv4Addr], ports: &[u16]) -> Vec<String> {
     peers
         .iter()
-        .flat_map(|ip| TAILNET_PORTS.map(|port| format!("http://{ip}:{port}")))
+        .flat_map(|ip| ports.iter().map(move |port| format!("http://{ip}:{port}")))
         .collect()
 }
 
@@ -409,7 +432,7 @@ mod tests {
         );
         assert!(super::parse_peers(b"not json").is_empty());
         assert_eq!(
-            super::peer_origins(&[Ipv4Addr::new(192, 0, 2, 2)]),
+            super::peer_origins(&[Ipv4Addr::new(192, 0, 2, 2)], &[8080, 8090]),
             ["http://192.0.2.2:8080", "http://192.0.2.2:8090"]
         );
     }

@@ -332,11 +332,22 @@ async fn allows_remote_libraries(app: &AppHandle) -> bool {
 }
 
 #[tauri::command]
-async fn find_servers(window: WebviewWindow) -> Result<Vec<String>, String> {
+async fn find_servers(
+    window: WebviewWindow,
+    connection: State<'_, Connection>,
+) -> Result<Vec<String>, String> {
     if window.label() != "setup" {
         return Err("Open the local connection window.".into());
     }
-    nerdflix_agent::discover_servers()
+    let saved_ports: Vec<u16> = match connection.registry().await {
+        Ok(registry) => registry
+            .libraries()
+            .iter()
+            .filter_map(|library| Url::parse(&library.origin).ok()?.port_or_known_default())
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    nerdflix_agent::discover_servers_on(&saved_ports)
         .await
         .map_err(|error| error.to_string())
 }
