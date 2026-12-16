@@ -38,12 +38,46 @@ So on "My server" these Settings panels are missing:
 
 When the Hybrid is connected to a normal server such as the home server, all of these show as usual. The gap is only the Hybrid's own server.
 
-## Decision needed
+## Goal for every app
 
-A PC can run helpers (ffmpeg, rclone) that a TV cannot. Options for the Hybrid's own server:
+Each app (Windows, TV, phone) should be able to run in three modes and the user chooses:
 
-1. Keep `local_only` (small, safe, but a second-class server).
-2. Use a `standalone` profile on Windows once ffmpeg is installed (the Hybrid already has a helper installer), so every panel above appears. This makes the Hybrid a full server on the PC.
-3. Middle: enable metadata, profiles, PIN, devices and library actions, keep tunnels, backup and remote shares off.
+| Mode | What it does |
+|---|---|
+| Client only | Browse other servers. No local server. |
+| Host (full server) | The device runs its own complete server for its own media. |
+| Mesh / hybrid | Host and show other servers together under "All libraries". |
 
-Retiring the Electron installer waits on: the ad blocker, a media-key test, the in-place upgrade, and this decision.
+## Where each app stands
+
+| | Client only | Host | Mesh | Host is a full server? |
+|---|---|---|---|---|
+| Windows Hybrid | yes | yes | yes | **no**, reduced |
+| Windows Electron | yes | no | no | n/a |
+| Android TV | yes | yes (`ServerActivity`, "My server") | yes | **no**, reduced |
+| Android phone | yes | yes (same shared host code) | yes | **no**, reduced |
+| Web browser | yes | cannot host | combines servers | n/a |
+
+All three hosts start the same server with `ServerConfig::local(...)`, which means `HostCapabilities::local_only()`. So the reduced server settings above are the same on Windows, TV and phone. One change in `server-rust` fixes all three.
+
+## Proposed fix: replace the single "embedded" switch
+
+Today one flag (`embedded()` = no platform helpers) hides about 25 API families together. Most of them need no special hardware. Split it:
+
+| Capability | Covers | Windows | TV / phone |
+|---|---|---|---|
+| `admin` | profiles, PIN, devices, metadata and TMDB, library actions, settings writes, scrobble, webhooks, keys, backup, podcasts, YouTube, LibriVox, downloads, subtitle search | on | on |
+| `ffmpeg` | transcoding, trickplay, HLS, subtitle extraction, DVR | on after the helper install | off |
+| `helpers` | remote shares (rclone), web adapters, VPN proxy | optional | off |
+| `exposure` | Pangolin, tunnel, domain, DNS, Tailscale, direct access | opt-in | off |
+
+The web Settings page would then show a panel when its capability is on, instead of hiding everything for "embedded". On the TV and phone the panels that stay off would say why ("needs ffmpeg, available on the PC") instead of disappearing.
+
+## Order of work
+
+1. Split `HostCapabilities` in `server-rust/src/host.rs` and the gate in `http.rs`; turn `admin` on for all hosts. Update the web Settings checks to use the flags. Test on the Hybrid first.
+2. Windows: build the full profile (ffmpeg via the helper installer, optional helpers and exposure).
+3. Client gaps from the first table (ad blocker, media keys, in-place upgrade).
+4. Retire the Electron installer.
+
+TV and phone follow automatically from step 1 for everything that does not need ffmpeg or helpers.
