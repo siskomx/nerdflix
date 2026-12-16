@@ -308,18 +308,71 @@ pub async fn discover_servers() -> Result<Vec<String>> {
     let origins = tokio::task::spawn_blocking(nerdflix_client::mdns::browse)
         .await
         .unwrap_or_default();
-    let advertised = discover(&client, origins).await;
-    if !advertised.is_empty() {
-        return Ok(advertised);
+    let mut found = discover(&client, origins).await;
+    // mDNS does not cross Tailscale, so ask the local Tailscale for its peers and probe the usual ports.
+    let peers = tokio::task::spawn_blocking(tailnet_peers)
+        .await
+        .unwrap_or_default();
+    found.extend(discover(&client, peer_origins(&peers)).await);
+    if found.is_empty() {
+        let ips = if_addrs::get_if_addrs()?.into_iter().filter_map(|address| {
+            if let std::net::IpAddr::V4(ip) = address.ip() {
+                Some(ip)
+            } else {
+                None
+            }
+        });
+        found = discover(&client, addresses(private_prefixes(ips))).await;
     }
-    let ips = if_addrs::get_if_addrs()?.into_iter().filter_map(|address| {
-        if let std::net::IpAddr::V4(ip) = address.ip() {
-            Some(ip)
-        } else {
-            None
-        }
-    });
-    Ok(discover(&client, addresses(private_prefixes(ips))).await)
+    found.sort();
+    found.dedup();
+    Ok(found)
+}
+
+const TAILNET_PORTS: [u16; 2] = [8080, 8090];
+
+fn peer_origins(peers: &[Ipv4Addr]) -> Vec<String> {
+    peers
+        .iter()
+        .flat_map(|ip| TAILNET_PORTS.map(|port| format!("http://{ip}:{port}")))
+        .collect()
+}
+
+/// Online peers of this device's tailnet; empty when Tailscale is not installed or not running.
+fn tailnet_peers() -> Vec<Ipv4Addr> {
+    let mut command = std::process::Command::new(
+        ["C:\\Program Files\\Tailscale\\tailscale.exe", "tailscale"]
+            .into_iter()
+            .find(|path| *path == "tailscale" || std::path::Path::new(path).exists())
+            .unwrap_or("tailscale"),
+    );
+    command.args(["status", "--json"]);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+    command
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| parse_peers(&output.stdout))
+        .unwrap_or_default()
+}
+
+fn parse_peers(status: &[u8]) -> Vec<Ipv4Addr> {
+    let Ok(status) = serde_json::from_slice::<serde_json::Value>(status) else {
+        return Vec::new();
+    };
+    let mut peers: Vec<Ipv4Addr> = status["Peer"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, peer)| peer["Online"] == true)
+        .flat_map(|(_, peer)| peer["TailscaleIPs"].as_array().cloned().unwrap_or_default())
+        .filter_map(|ip| ip.as_str()?.parse().ok())
+        .collect();
+    peers.sort();
+    peers.dedup();
+    peers.truncate(32);
+    peers
 }
 
 async fn discover(client: &Client, origins: Vec<String>) -> Vec<String> {
@@ -327,7 +380,7 @@ async fn discover(client: &Client, origins: Vec<String>) -> Vec<String> {
         .map(|base| async move {
             let response = client
                 .get(format!("{base}/api/health"))
-                .timeout(Duration::from_millis(500))
+                .timeout(Duration::from_millis(1500))
                 .send()
                 .await
                 .ok()?;
@@ -347,6 +400,20 @@ async fn discover(client: &Client, origins: Vec<String>) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tailnet_peers_are_the_online_ipv4_addresses_only() {
+        let status = br#"{"Peer":{"a":{"Online":true,"TailscaleIPs":["192.0.2.2","2001:db8::2"]},"b":{"Online":false,"TailscaleIPs":["192.0.2.3"]}}}"#;
+        assert_eq!(
+            super::parse_peers(status),
+            vec![Ipv4Addr::new(192, 0, 2, 2)]
+        );
+        assert!(super::parse_peers(b"not json").is_empty());
+        assert_eq!(
+            super::peer_origins(&[Ipv4Addr::new(192, 0, 2, 2)]),
+            ["http://192.0.2.2:8080", "http://192.0.2.2:8090"]
+        );
+    }
+
     use super::*;
 
     #[test]
