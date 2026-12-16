@@ -2,7 +2,7 @@
 
 Nerdflix is a self-hosted media library for the web, Windows, Android phones and Android TV. Browse movies, shows, music, photos, books and Live TV from one server, or combine libraries from several paired servers.
 
-**[v0.2.4](https://github.com/siskomx/nerdflix/releases/tag/v0.2.4) is the current release.** Since v0.2.0, Rust is the default server for Docker Compose and the published AMD64 and ARM64 images. Windows offers an Electron client and a separate Hybrid installer with hosting. The v0.2.4 Android release APKs are client-only.
+**[v0.2.5](https://github.com/siskomx/nerdflix/releases/tag/v0.2.5) is the current release.** Since v0.2.0, Rust is the default server for Docker Compose and the published AMD64 and ARM64 images. Windows offers an Electron client and a separate Hybrid installer with hosting. The v0.2.5 Android release APKs are client-only.
 
 ## Choose a setup
 
@@ -16,7 +16,7 @@ For `nerdflix.local` and automatic discovery on TV, phone and desktop, see [LAN 
 
 For an existing installation, back up the data volume and database before upgrading. Stop the old server before opening its database with another build. Keep media read-only unless you intend to enable writes.
 
-To use the published image, set `HMP_IMAGE=ghcr.io/siskomx/nerdflix-server:0.2.4` in `.env`, run `docker compose pull server`, then `docker compose up -d --no-build`. The checkout mounts its own web assets, so use the matching tag. To build from source instead, run the following commands.
+To use the published image, set `HMP_IMAGE=ghcr.io/siskomx/nerdflix-server:0.2.5` in `.env`, run `docker compose pull server`, then `docker compose up -d --no-build`. The checkout mounts its own web assets, so use the matching tag. To build from source instead, run the following commands.
 
 ```bash
 cp .env.example .env     # edit MEDIA_DIR at least
