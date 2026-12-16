@@ -99,10 +99,11 @@ pub fn is_home_network(ip: Ipv4Addr) -> bool {
 pub fn host_addresses() -> Vec<Ipv4Addr> {
     let mut addresses = private_lan_addresses();
     for interface in if_addrs::get_if_addrs().unwrap_or_default() {
-        if let IpAddr::V4(address) = interface.ip() {
-            if is_tailnet(address) && !addresses.contains(&address) {
-                addresses.push(address);
-            }
+        if let IpAddr::V4(address) = interface.ip()
+            && is_tailnet(address)
+            && !addresses.contains(&address)
+        {
+            addresses.push(address);
         }
     }
     addresses
