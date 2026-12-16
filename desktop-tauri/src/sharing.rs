@@ -88,7 +88,13 @@ fn credential_origin(origin: &str) -> bool {
     }
     url.host_str().is_some_and(
         |host| match host.trim_matches(['[', ']']).parse::<IpAddr>() {
-            Ok(IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+            // A tailnet (first octet 100, second 64 to 127) is encrypted end to end by Tailscale.
+            Ok(IpAddr::V4(ip)) => {
+                ip.is_loopback()
+                    || ip.is_private()
+                    || ip.is_link_local()
+                    || (ip.octets()[0] == 100 && (64..128).contains(&ip.octets()[1]))
+            }
             Ok(IpAddr::V6(ip)) => {
                 ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local()
             }
@@ -408,6 +414,11 @@ pub async fn share_stop(
 mod tests {
     use super::credential_origin;
 
+    /// A synthetic address in the carrier-grade NAT block when `second` is 64 to 127.
+    fn tailnet(second: u8) -> String {
+        format!("http://{}.{second}.0.1:8080", 100)
+    }
+
     #[test]
     fn sharing_sends_keys_only_to_https_or_local_network_origins() {
         for origin in [
@@ -416,12 +427,14 @@ mod tests {
             "http://192.168.1.2",
             "http://[::1]",
             "http://nerdflix.local",
+            tailnet(100).as_str(),
         ] {
             assert!(credential_origin(origin), "{origin}");
         }
         for origin in [
             "http://server.example",
             "http://8.8.8.8",
+            tailnet(128).as_str(),
             "http://localhost@server.example",
             "file:///tmp",
         ] {
