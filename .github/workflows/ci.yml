@@ -107,7 +107,7 @@ jobs:
           $env:NERDFLIX_RUST_BIN = (Resolve-Path '../server-rust/target/debug/nerdflix-server.exe').Path
           $env:NERDFLIX_CI_WEBVIEW_POLICY = '${{ runner.environment }}'
           node smoke.mjs
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: nerdflix-desktop-preview-windows
           path: desktop-tauri/target/release/bundle/nsis/*-setup.exe
@@ -124,7 +124,7 @@ jobs:
           Copy-Item -LiteralPath $installer.FullName -Destination $staging
           $hash = (Get-FileHash -LiteralPath (Join-Path $staging $installer.Name) -Algorithm SHA256).Hash.ToLowerInvariant()
           Set-Content -LiteralPath (Join-Path $staging 'SHA256SUMS') -Encoding ascii -NoNewline -Value "$hash  $($installer.Name)`n"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: github.event_name == 'workflow_dispatch' && inputs.stage_candidates
         with:
           name: nerdflix-candidate-desktop-windows
@@ -199,7 +199,7 @@ jobs:
       - name: Stage the tested AMD64 image
         if: github.event_name == 'workflow_dispatch' && inputs.stage_candidates
         run: bash server/scripts/rust-stage-image.sh nerdflix-server-rust amd64 "$RUNNER_TEMP/nerdflix-rust-amd64"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: github.event_name == 'workflow_dispatch' && inputs.stage_candidates
         with:
           name: nerdflix-candidate-rust-amd64
@@ -263,7 +263,7 @@ jobs:
           NERDFLIX_TEST_IMAGE=nerdflix-server-rust:arm64 NERDFLIX_NODE_IMAGE=nerdflix-server-original node server/scripts/rust-rollback.mjs
       - name: Stage the tested ARM64 image
         run: bash server/scripts/rust-stage-image.sh nerdflix-server-rust:arm64 arm64 "$RUNNER_TEMP/nerdflix-rust-arm64"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: nerdflix-candidate-rust-arm64
           path: ${{ runner.temp }}/nerdflix-rust-arm64/
