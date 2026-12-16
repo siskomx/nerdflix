@@ -15,7 +15,7 @@ jobs:
           docker build -f server-rust/Dockerfile --build-arg APP_VERSION="$GITHUB_SHA" -t nerdflix-server-rust:"$GITHUB_SHA" .
           docker save nerdflix-server-rust:"$GITHUB_SHA" | gzip > "$RUNNER_TEMP/nerdflix-server-rust.tar.gz"
         shell: bash
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: nerdflix-server-rust-amd64
           path: ${{ runner.temp }}/nerdflix-server-rust.tar.gz
@@ -42,7 +42,7 @@ jobs:
             'set "NERDFLIX_HYBRID_WEB=%~dp0web"'
             'start "" "%~dp0nerdflix-desktop-preview.exe"'
           ) | Set-Content -LiteralPath "$dir/Start Nerdflix.cmd" -Encoding ascii
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: nerdflix-windows-hybrid
           path: ${{ runner.temp }}/nerdflix-hybrid
@@ -73,7 +73,7 @@ jobs:
             (cd "android-$client" && bash ./gradlew --no-daemon :app:assembleHostDebug)
             cp "android-$client/app/build/outputs/apk/hostDebug/app-hostDebug.apk" "$RUNNER_TEMP/hosts/nerdflix-$client-host-debug.apk"
           done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: nerdflix-android-host-debug
           path: ${{ runner.temp }}/hosts/*.apk
