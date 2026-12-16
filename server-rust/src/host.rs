@@ -201,7 +201,10 @@ impl ServerHandle {
     }
 
     pub async fn enable_lan(&mut self, ip: Ipv4Addr, port: u16, name: &str) -> Result<LanStatus> {
-        anyhow::ensure!(ip.is_private(), "Select a private IPv4 interface");
+        anyhow::ensure!(
+            http::is_home_network(ip),
+            "Select a private or Tailscale IPv4 interface"
+        );
         self.start_lan((ip, port).into(), |address| {
             nerdflix_client::mdns::advertise(address, name)
                 .ok()

@@ -822,3 +822,15 @@ async fn a_device_host_offers_administration_but_not_tunnels_or_helpers() {
     assert_eq!(host["capabilities"]["admin"], true);
     assert_eq!(host["capabilities"]["exposure"], false);
 }
+
+#[test]
+fn tailscale_addresses_count_as_home_network_but_public_ones_do_not() {
+    use std::net::Ipv4Addr;
+    assert!(crate::is_home_network(Ipv4Addr::new(10, 0, 0, 5)));
+    assert!(crate::is_home_network(Ipv4Addr::new(100, 100, 0, 1)));
+    assert!(crate::is_tailnet(Ipv4Addr::new(100, 64, 0, 1)));
+    assert!(crate::is_tailnet(Ipv4Addr::new(100, 127, 255, 254)));
+    assert!(!crate::is_tailnet(Ipv4Addr::new(100, 63, 0, 1)));
+    assert!(!crate::is_tailnet(Ipv4Addr::new(100, 128, 0, 1)));
+    assert!(!crate::is_home_network(Ipv4Addr::new(8, 8, 8, 8)));
+}

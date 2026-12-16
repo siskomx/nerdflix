@@ -115,11 +115,11 @@ pub async fn settings(app: &AppHandle, action: SettingsAction) -> Result<Setting
             match action {
                 SettingsAction::EnableLan { address, port } => {
                     let address = address
-                        .or_else(|| nerdflix_server::private_lan_addresses().into_iter().next())
-                        .ok_or("Choose a private network address in Advanced network settings.")?;
+                        .or_else(|| nerdflix_server::host_addresses().into_iter().next())
+                        .ok_or("Choose a network address in Advanced network settings.")?;
                     host.enable_lan(address, port, "nerdflix-windows")
                         .await
-                        .map_err(|_| "Could not listen on that private IPv4 interface and port.")?;
+                        .map_err(|_| "Could not listen on that private or Tailscale IPv4 interface and port.")?;
                 }
                 SettingsAction::DisableLan => disable_lan(host).await?,
                 SettingsAction::Approve { code } => {
@@ -203,7 +203,7 @@ pub async fn settings(app: &AppHandle, action: SettingsAction) -> Result<Setting
         title_count,
         lan: current.and_then(|status| status.lan),
         lan_addresses: if running {
-            nerdflix_server::private_lan_addresses()
+            nerdflix_server::host_addresses()
         } else {
             Vec::new()
         },

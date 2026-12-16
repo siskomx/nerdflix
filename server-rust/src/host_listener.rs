@@ -32,7 +32,7 @@ pub(crate) fn protect(
             }
             if lan {
                 let trusted = request.extensions().get::<ConnectInfo<SocketAddr>>().is_some_and(|peer| {
-                    matches!(peer.0.ip(), std::net::IpAddr::V4(ip) if ip.is_private() || (cfg!(test) && ip.is_loopback()))
+                    matches!(peer.0.ip(), std::net::IpAddr::V4(ip) if crate::http::is_home_network(ip) || (cfg!(test) && ip.is_loopback()))
                 });
                 if !trusted {
                     return StatusCode::FORBIDDEN.into_response();

@@ -84,6 +84,30 @@ fn lan_ip() -> Ipv4Addr {
         .unwrap_or(Ipv4Addr::LOCALHOST)
 }
 
+/// Tailscale hands out addresses from the carrier-grade NAT range: first octet 100, second 64 to 127.
+pub fn is_tailnet(ip: Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    a == 100 && (64..128).contains(&b)
+}
+
+/// Addresses a hosting app may share on: the home network or a tailnet. Both are authenticated paths.
+pub fn is_home_network(ip: Ipv4Addr) -> bool {
+    ip.is_private() || is_tailnet(ip)
+}
+
+/// Private LAN addresses first, then this PC's tailnet addresses, for the host picker.
+pub fn host_addresses() -> Vec<Ipv4Addr> {
+    let mut addresses = private_lan_addresses();
+    for interface in if_addrs::get_if_addrs().unwrap_or_default() {
+        if let IpAddr::V4(address) = interface.ip() {
+            if is_tailnet(address) && !addresses.contains(&address) {
+                addresses.push(address);
+            }
+        }
+    }
+    addresses
+}
+
 /// Use the same interface order for the host picker and LAN advertisements.
 pub fn private_lan_addresses() -> Vec<Ipv4Addr> {
     let mut addresses = Vec::new();

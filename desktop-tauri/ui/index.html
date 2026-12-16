@@ -109,8 +109,8 @@
         <input id="lan-address" list="lan-interfaces" placeholder="Choose automatically" spellcheck="false" aria-describedby="lan-hint">
         <datalist id="lan-interfaces"></datalist>
         <p id="lan-hint"></p>
-        <label for="lan-port">Port (0 chooses an available port)</label>
-        <input id="lan-port" type="number" value="0" min="0" max="65535" required>
+        <label for="lan-port">Port (0 chooses an available port; 8080 keeps the same address across restarts)</label>
+        <input id="lan-port" type="number" value="8080" min="0" max="65535" required>
         <button type="submit">Enable home network sharing</button>
       </form>
     <details>
