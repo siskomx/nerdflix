@@ -755,6 +755,7 @@ fn main() {
                     MenuItem::with_id(app, "all-libraries", "All libraries", true, None::<&str>)?;
                 menu.insert(&all, 2)?;
             }
+            updates::check_quietly(app.handle());
             let mut tray = TrayIconBuilder::new()
                 .menu(&menu)
                 .tooltip("Nerdflix Desktop Preview")

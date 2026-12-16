@@ -1,38 +1,183 @@
-use tauri::AppHandle;
-use tauri_plugin_dialog::DialogExt;
-use tauri_plugin_updater::UpdaterExt;
+use std::time::Duration;
 
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use tauri::{AppHandle, Manager};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+
+use crate::Connection;
+
+#[derive(Deserialize)]
+struct Manifest {
+    version: String,
+    sha256: String,
+}
+
+/// True when `candidate` is a higher dotted version than `current`.
+fn newer(candidate: &str, current: &str) -> bool {
+    let parts = |v: &str| {
+        let mut n = v
+            .split('.')
+            .map(|p| p.parse::<u64>().unwrap_or(0))
+            .collect::<Vec<_>>();
+        n.resize(3, 0);
+        n
+    };
+    parts(candidate) > parts(current)
+}
+
+/// The installer runs as the user, so it is only fetched over https or from this machine.
+fn safe_origin(origin: &str) -> bool {
+    origin.starts_with("https://")
+        || origin.starts_with("http://127.0.0.1")
+        || origin.starts_with("http://localhost")
+}
+
+/// Menu action: report the outcome either way.
 pub fn check(app: &AppHandle) {
     let app = app.clone();
+    tauri::async_runtime::spawn(async move { run(&app, true).await });
+}
+
+/// Startup check: only speaks up when a newer installer is published.
+pub fn check_quietly(app: &AppHandle) {
+    let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        // Only the preview's build-time channel can announce a preview update.
-        let configured = app
-            .config()
-            .plugins
-            .0
-            .get("updater")
-            .and_then(|config| config["endpoints"].as_array())
-            .is_some_and(|endpoints| !endpoints.is_empty());
-        let message = if configured {
-            match app.updater() {
-                Ok(updater) => match updater.check().await {
-                    Ok(Some(update)) => format!(
-                        "Preview {} is available. Use the separately published preview installer.",
-                        update.version
-                    ),
-                    Ok(None) => "This preview is up to date.".into(),
-                    Err(_) => "Could not check the preview update feed.".into(),
-                },
-                Err(_) => "The preview update feed is invalid.".into(),
-            }
-        } else {
-            "This local preview has no update feed.".into()
-        };
-        app.dialog()
-            .message(message)
-            .title("Nerdflix Desktop Preview")
-            .show(|_| {});
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        run(&app, false).await;
     });
+}
+
+async fn run(app: &AppHandle, announce: bool) {
+    let say = |message: String| {
+        if announce {
+            app.dialog().message(message).title("Nerdflix").show(|_| {});
+        }
+    };
+    let connection = app.state::<Connection>();
+    let origins: Vec<String> = match connection.registry().await {
+        Ok(registry) => registry
+            .libraries()
+            .iter()
+            .map(|l| l.origin.clone())
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    let current = app.package_info().version.to_string();
+    let mut best: Option<(String, Manifest)> = None;
+    for origin in origins {
+        let Ok(response) = connection
+            .client
+            .get(format!("{origin}/api/app/desktop"))
+            .timeout(Duration::from_secs(6))
+            .send()
+            .await
+        else {
+            continue;
+        };
+        let Ok(manifest) = response.json::<Manifest>().await else {
+            continue;
+        };
+        if newer(&manifest.version, &current)
+            && best
+                .as_ref()
+                .is_none_or(|(_, b)| newer(&manifest.version, &b.version))
+        {
+            best = Some((origin, manifest));
+        }
+    }
+    let Some((origin, manifest)) = best else {
+        say(format!("Nerdflix {current} is up to date."));
+        return;
+    };
+    if !safe_origin(&origin) {
+        say(format!(
+            "Nerdflix {} is available, but updates only download over https. Connect with the https address of your server.",
+            manifest.version
+        ));
+        return;
+    }
+    let (yes, answer) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .message(format!(
+            "Nerdflix {} is available (you have {current}). Install it now? Nerdflix will close.",
+            manifest.version
+        ))
+        .title("Nerdflix update")
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "Install".into(),
+            "Later".into(),
+        ))
+        .show(move |ok| {
+            let _ = yes.send(ok);
+        });
+    if !answer.await.unwrap_or(false) {
+        return;
+    }
+    match download(&connection, &origin, &manifest).await {
+        Ok(path) => {
+            if std::process::Command::new(&path).spawn().is_ok() {
+                app.exit(0);
+            } else {
+                say("Could not start the installer.".into());
+            }
+        }
+        Err(error) => app
+            .dialog()
+            .message(format!("The update failed: {error}"))
+            .title("Nerdflix update")
+            .show(|_| {}),
+    }
+}
+
+async fn download(
+    connection: &Connection,
+    origin: &str,
+    manifest: &Manifest,
+) -> Result<std::path::PathBuf, String> {
+    let bytes = connection
+        .client
+        .get(format!("{origin}/api/app/desktop.exe"))
+        .timeout(Duration::from_secs(600))
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| e.to_string())?
+        .bytes()
+        .await
+        .map_err(|e| e.to_string())?;
+    let digest = Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    if !digest.eq_ignore_ascii_case(manifest.sha256.trim()) {
+        return Err("the installer did not match its checksum".into());
+    }
+    let path = std::env::temp_dir().join(format!("Nerdflix.Setup.{}.exe", manifest.version));
+    tokio::fs::write(&path, &bytes)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::{newer, safe_origin};
+
+    #[test]
+    fn compares_dotted_versions_numerically() {
+        assert!(newer("0.2.10", "0.2.9"));
+        assert!(newer("0.3.0", "0.2.99"));
+        assert!(!newer("0.2.6", "0.2.6"));
+        assert!(!newer("0.2.5", "0.2.6"));
+    }
+
+    #[test]
+    fn only_downloads_over_https_or_loopback() {
+        assert!(safe_origin("https://media.example.org"));
+        assert!(safe_origin("http://127.0.0.1:8080"));
+        assert!(!safe_origin("http://192.0.2.10:8080"));
+    }
 }
 
 #[cfg(test)]
