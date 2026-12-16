@@ -16,7 +16,7 @@ Goal: ship one Windows app (the Hybrid) and retire the Electron client. This lis
 | In-app browser with bookmarks | `browser.rs` | Present |
 | Combined libraries / link a library (`library-links.js`) | `combined.rs` | Present (different design, not compared line by line) |
 | Device library (local files) | `device-library.js` | Present |
-| **Ad blocker in the in-app browser** (`adblock.js`) | none | **Missing** |
+| Ad blocker in the in-app browser (`adblock.js`) | `browser.rs` uses the shared `library-core` `browser_filter` | Present (corrected: an earlier version of this table said missing) |
 | **OS media keys** (Electron relies on Chromium's Media Session) | none in the code | **Unverified**: WebView2 may route them itself. Test on Windows. |
 | Name, app ID, install location | different | Needs a decision so the Hybrid upgrades the Electron install in place |
 
@@ -77,7 +77,42 @@ The web Settings page would then show a panel when its capability is on, instead
 
 1. Split `HostCapabilities` in `server-rust/src/host.rs` and the gate in `http.rs`; turn `admin` on for all hosts. Update the web Settings checks to use the flags. Test on the Hybrid first.
 2. Windows: build the full profile (ffmpeg via the helper installer, optional helpers and exposure).
-3. Client gaps from the first table (ad blocker, media keys, in-place upgrade).
+3. Client gaps from the first table (media-key test, in-place upgrade).
 4. Retire the Electron installer.
 
 TV and phone follow automatically from step 1 for everything that does not need ffmpeg or helpers.
+
+## Keep the logic in the Rust core
+
+Rule: shared behaviour lives in Rust (`server-rust`, `library-core`, `desktop-native`, `rust-client`). A platform only adds what it must: windows and input, files and permissions, the system player, background lifecycle.
+
+Where it stands (lines of code, excluding generated files):
+
+| Shared Rust | Platform code |
+|---|---|
+| `server-rust` 25k, `desktop-native` 2.8k, `library-core` 2.5k, `rust-client` 0.3k | Android TV 12.4k Kotlin, phone 2.0k, `android-shared` 3.0k, Hybrid 4.8k Rust + 2.0k JS, Electron 1.9k JS, web client 7.0k JS, legacy Node server 11.4k |
+
+Already shared correctly:
+- The server runs as one Rust crate on the NAS, in Docker, in the Hybrid and on Android (JNI `ServerService`).
+- The in-app browser filter (`browser_filter`) is used by the Hybrid and by Android (`BrowserRules.kt`) through the same code.
+- Live-channel selection (`live_selection`) is used by the server and by the TV.
+- Sharing, disc import, upload and tuner discovery are in `desktop-native` and used by the Hybrid.
+
+Duplicated and worth moving into the Rust core:
+
+| Logic | Copies today |
+|---|---|
+| Saved servers and address fallback | `ServerRegistry.kt` (11 KB) and `server_registry.rs` (6 KB) and the Electron `ladder.js` |
+| Combined libraries (grouping, selection, requests) | `CombinedLibrary.kt` (18 KB), `CombinedRequests.kt`, `combined.rs` (12 KB), `combined.js` (23 KB, copied in `web/` and `desktop-tauri/ui/`) |
+| Device library (local files, catalogue) | `DeviceLibraryActivity.kt` (19 KB), `device-library.js` (18 KB, copied twice), `device.rs` |
+| API client and models for the TV | `Api.kt` (53 KB): requests, JSON models, presentation rules |
+| Pairing and approval, endpoint ladder | Kotlin and JS and Rust each |
+| The whole Electron app | `agent.js`, `uploader.js`, `ripper.js`, `videorip.js`, `discover.js`, `ladder.js` each duplicate a Rust module that the Hybrid already uses; deleting Electron removes them |
+
+`library-core` exposes one `batch` entry point to Kotlin (JNI) and the web (wasm); each new shared rule is one more action there, so the pattern scales. The server already returns ready-made screen data for the TV (`presentation`), which is the right direction.
+
+Suggested order:
+1. Retire Electron (removes six duplicate modules at once).
+2. Capability split (above).
+3. Move server registry and combined-library logic behind `library-core` actions; keep the UIs thin.
+4. Move the TV's `Api.kt` request and model code into `rust-client` over JNI, one screen at a time (Home first), keeping the UI in Compose.
