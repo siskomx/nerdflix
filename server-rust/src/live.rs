@@ -294,9 +294,7 @@ async fn playback(
         .map_err(ApiError::internal)?;
     match state.playback.live(relay, opts).await {
         Ok(result) => {
-            state
-                .playback
-                .assign(result["sid"].as_str().unwrap_or(""), p);
+            crate::playback::claim(&state, result["sid"].as_str().unwrap_or(""), p).await?;
             if body["preview"] != true {
                 note_view(&state, p.profile, id).await;
             }
@@ -324,6 +322,7 @@ async fn transport_stream(
     lan: Option<Extension<crate::host_listener::LanClient>>,
     method: Method,
 ) -> ApiResult<Response> {
+    let device = crate::auth::link_of(&ticket.sig);
     let signed = with_db(state.clone(), move |db, state| {
         Ok(state
             .auth
@@ -358,7 +357,16 @@ async fn transport_stream(
     let stream = async_stream::stream! {
         let _tuner = tuner;
         yield Ok(first);
+        let mut checked = std::time::Instant::now();
         loop {
+            // A live stream has no end of its own, so notice when its device is revoked.
+            if let Some(link) = device && checked.elapsed() >= Duration::from_secs(5) {
+                let paired = with_db(state.clone(), move |db, _| Ok(crate::auth::link_active(db, link)?));
+                if !matches!(paired.await, Ok(true)) {
+                    break;
+                }
+                checked = std::time::Instant::now();
+            }
             match transport.packets().await {
                 Ok(Some(bytes)) => yield Ok(bytes),
                 Ok(None) => break,
@@ -2039,6 +2047,62 @@ mod parity_tests {
             .collect::<Result<_, _>>()
             .unwrap();
         assert_eq!(ids, [Some("Azteca.mx@Ñá".into()), None]);
+    }
+
+    #[tokio::test]
+    async fn revoking_a_device_ends_its_open_live_stream() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let tuner = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = tuner.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = tuner.accept().await.unwrap();
+            let _ = socket.read(&mut [0; 4096]).await;
+            let _ = socket
+                .write_all(b"HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n")
+                .await;
+            let mut packets = vec![0xff; 188 * 4];
+            packets
+                .iter_mut()
+                .step_by(188)
+                .for_each(|byte| *byte = 0x47);
+            while socket.write_all(&packets).await.is_ok() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        });
+        let work = tempfile::tempdir().unwrap();
+        let mut state = crate::tests::app_state(&work);
+        std::sync::Arc::get_mut(&mut state).unwrap().capabilities =
+            crate::HostCapabilities::local_only();
+        let viewer = crate::tests::paired_device(&state, "tv");
+        state
+            .db
+            .lock()
+            .unwrap()
+            .execute_batch(&format!(
+                "INSERT INTO live_sources (id,type,name,url) VALUES (1,'m3u','T','http://{address}/list');
+                 INSERT INTO live_channels (id,source_id,number,name,ref,stream_url)
+                 VALUES (1,1,1,'One','1','http://{address}/one.ts');"
+            ))
+            .unwrap();
+        let exp = crate::auth::now_ms() / 1000 + 60;
+        let sig = state.auth.sign_live_transport(viewer, 1, exp);
+        let ticket = Query(TransportTicket { exp, sig });
+        let response = transport_stream(State(state.clone()), Path(1), ticket, None, Method::GET)
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let mut body = Box::pin(axum::body::to_bytes(response.into_body(), usize::MAX));
+        // Still paired after the first check, so the stream goes on.
+        let playing = tokio::time::timeout(Duration::from_secs(7), &mut body).await;
+        assert!(playing.is_err());
+        state
+            .db
+            .lock()
+            .unwrap()
+            .execute("DELETE FROM devices", [])
+            .unwrap();
+        let ended = tokio::time::timeout(Duration::from_secs(10), &mut body).await;
+        assert!(ended.expect("the stream must end").is_ok());
     }
 
     #[tokio::test]

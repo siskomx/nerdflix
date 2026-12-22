@@ -81,6 +81,21 @@ pub fn token<const N: usize>() -> String {
     URL_SAFE_NO_PAD.encode(rand::random::<[u8; N]>())
 }
 
+/// The device that a verified signature belongs to. Admin token links have none.
+pub(crate) fn link_of(signature: &str) -> Option<u64> {
+    let device = signature.get(..16).filter(|_| signature.len() > 43)?;
+    u64::from_str_radix(device, 16).ok()
+}
+
+/// Whether that device is still paired. Unlike a row number, this is never reused.
+pub(crate) fn link_active(db: &Connection, link: u64) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM devices WHERE token_hash >= ?1 AND token_hash < ?1 || 'g')",
+        [format!("{link:016x}")],
+        |row| row.get(0),
+    )
+}
+
 impl Auth {
     pub fn is_root(&self, token: &str) -> bool {
         !token.is_empty() && bool::from(sha(token).ct_eq(&self.admin_hash))
@@ -346,12 +361,7 @@ impl Auth {
             return Ok(false);
         }
         let Some(link) = link else { return Ok(true) };
-        let device = format!("{link:016x}");
-        db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM devices WHERE token_hash >= ?1 AND token_hash < ?1 || 'g')",
-            [device],
-            |row| row.get(0),
-        )
+        link_active(db, link)
     }
 
     pub(crate) fn verify_live_transport(

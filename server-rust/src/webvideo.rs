@@ -743,9 +743,7 @@ async fn play(
             .await;
             match result {
                 Ok(Ok(mut result)) => {
-                    state
-                        .playback
-                        .assign(result["sid"].as_str().unwrap_or(""), p);
+                    crate::playback::claim(&state, result["sid"].as_str().unwrap_or(""), p).await?;
                     result["server"] = json!(index);
                     return Ok(Json(result).into_response());
                 }

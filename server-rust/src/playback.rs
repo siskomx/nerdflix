@@ -499,7 +499,7 @@ impl Playback {
     }
 
     /// Remembers which device a conversion was started for.
-    pub(crate) fn assign(&self, id: &str, viewer: Principal) {
+    fn assign(&self, id: &str, viewer: Principal) {
         if let (Some(session), Some(device)) = (self.session(id, false), viewer.id) {
             let _ = session.device.set(device);
         }
@@ -1232,6 +1232,24 @@ fn ranged_body(
             .header("content-range", format!("bytes {start}-{end}/{size}"));
     }
     response.body(body).map_err(ApiError::internal)
+}
+
+/// Ties a new conversion to its device. The device may have been revoked while the
+/// conversion was starting, so look again after `stop_devices` can already see it.
+pub(crate) async fn claim(state: &Shared, sid: &str, viewer: Principal) -> ApiResult<()> {
+    let Some(link) = viewer.link else {
+        return Ok(());
+    };
+    state.playback.assign(sid, viewer);
+    let paired = with_db(state.clone(), move |db, _| {
+        Ok(crate::auth::link_active(db, link)?)
+    })
+    .await;
+    if !matches!(paired, Ok(true)) {
+        state.playback.stop(sid);
+        return Err(ApiError::unauthorized());
+    }
+    Ok(())
 }
 
 fn session_id(id: &str) -> bool {
@@ -2542,7 +2560,7 @@ pub(crate) async fn offer(
             .await
             .map_err(ApiError::internal)?;
         response["mode"] = json!("hls");
-        state.playback.assign(&sid, p);
+        claim(&state, &sid, p).await?;
         response["url"] = json!(format!("{base}/api/hls/{sid}/index.m3u8"));
         response["sid"] = json!(sid);
         response["start"] = json!(start);
@@ -2551,4 +2569,53 @@ pub(crate) async fn offer(
             json!({ "video": plan.video, "audio": plan.audio, "reasons": plan.reasons });
     }
     Ok(response)
+}
+
+#[cfg(test)]
+mod revoke_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_device_revoked_while_a_conversion_starts_does_not_keep_it() {
+        let work = tempfile::tempdir().unwrap();
+        let state = crate::tests::app_state(&work);
+        let start = |sid: &str| {
+            let child = tokio::process::Command::new("ffmpeg")
+                .arg("-version")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let session = Session {
+                child: Mutex::new(child),
+                cancelled: AtomicBool::default(),
+                dir: tempfile::tempdir().unwrap(),
+                touched: Mutex::new(Instant::now()),
+                source: None,
+                live: None,
+                _relay: None,
+                web_profile: None,
+                device: OnceLock::new(),
+            };
+            let mut sessions = state.playback.sessions.lock().unwrap();
+            sessions.insert(sid.into(), Arc::new(session));
+        };
+        let old = crate::tests::paired_device(&state, "old");
+        start("kept");
+        assert!(claim(&state, "kept", old).await.is_ok());
+
+        start("late");
+        // Revoked before the conversion was tied to it, and its row number is already reused.
+        state
+            .db
+            .lock()
+            .unwrap()
+            .execute("DELETE FROM devices", [])
+            .unwrap();
+        state.playback.stop_devices(&[old.id.unwrap()]);
+        let new = crate::tests::paired_device(&state, "new");
+        assert_eq!(new.id, old.id);
+        assert!(claim(&state, "late", old).await.is_err());
+        assert!(state.playback.sessions.lock().unwrap().is_empty());
+    }
 }

@@ -1025,3 +1025,15 @@ async fn only_library_managers_see_server_paths() {
         assert_eq!(home["stats"]["source"].is_string(), visible);
     }
 }
+
+/// A paired device straight from the database, for code below the HTTP routes.
+pub(crate) fn paired_device(state: &http::Shared, token: &str) -> crate::auth::Principal {
+    use sha2::{Digest, Sha256};
+    let db = state.db.lock().unwrap();
+    db.execute(
+        "INSERT INTO devices (name, token_hash, created_at, profile_id) VALUES ('TV', ?, 1, 1)",
+        [hex::encode(Sha256::digest(token))],
+    )
+    .unwrap();
+    state.auth.authenticate(&db, token).unwrap().unwrap()
+}
