@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant, UNIX_EPOCH},
@@ -132,6 +132,7 @@ struct Session {
     live: Option<Arc<Mutex<LiveInfo>>>,
     _relay: Option<crate::relay::Relay>,
     web_profile: Option<i64>,
+    device: OnceLock<i64>,
 }
 
 impl Session {
@@ -451,6 +452,7 @@ impl Playback {
                 live: None,
                 _relay: None,
                 web_profile: None,
+                device: OnceLock::new(),
             }),
         );
         Ok(id)
@@ -494,6 +496,26 @@ impl Playback {
         opts: LiveOptions,
     ) -> Result<Value, LiveError> {
         self.start_stream(relay, opts, None).await
+    }
+
+    /// Remembers which device a conversion was started for.
+    pub(crate) fn assign(&self, id: &str, viewer: Principal) {
+        if let (Some(session), Some(device)) = (self.session(id, false), viewer.id) {
+            let _ = session.device.set(device);
+        }
+    }
+
+    pub(crate) fn stop_devices(&self, devices: &[i64]) {
+        self.sessions.lock().unwrap().retain(|_, session| {
+            let revoked = session
+                .device
+                .get()
+                .is_some_and(|device| devices.contains(device));
+            if revoked {
+                session.cancel();
+            }
+            !revoked
+        });
     }
 
     pub(crate) fn stop_user(&self, id: &str, profile: i64) {
@@ -743,6 +765,7 @@ impl Playback {
             live: Some(live),
             _relay: Some(relay),
             web_profile: web.map(|video| video.profile),
+            device: OnceLock::new(),
         });
         sessions.insert(sid.clone(), session.clone());
         Ok((sid, session))
@@ -1004,9 +1027,9 @@ struct Signature {
     sig: Option<String>,
 }
 
-pub fn signed_url(auth: &Auth, name: &str, id: i64, ttl: i64) -> String {
+pub fn signed_url(auth: &Auth, p: Principal, name: &str, id: i64, ttl: i64) -> String {
     let exp = now_ms() / 1000 + ttl;
-    format!("{name}?exp={exp}&sig={}", auth.sign_stream(id, exp))
+    format!("{name}?exp={exp}&sig={}", auth.sign_stream(p, id, exp))
 }
 
 pub fn playback_row(db: &Connection, id: i64, profile: i64) -> ApiResult<Value> {
@@ -1029,7 +1052,7 @@ async fn signed_row(
     let token = bearer(headers).to_owned();
     with_db(state, move |db, state| {
         if let (Some(exp), Some(sig)) = (query.exp, query.sig)
-            && state.auth.verify_stream(id, exp, &sig)
+            && state.auth.verify_stream(db, id, exp, &sig)?
         {
             return rows(db, "SELECT * FROM media WHERE id = ? AND missing = 0", [id])?
                 .pop()
@@ -1126,7 +1149,7 @@ async fn stream_mp4(
     .await
 }
 
-async fn file_response(path: &Path, kind: &str, range: Option<&str>) -> ApiResult<Response> {
+pub async fn file_response(path: &Path, kind: &str, range: Option<&str>) -> ApiResult<Response> {
     let opened = timeout(Duration::from_secs(5), crate::storage::open_file(path))
         .await
         .map_err(|_| ApiError::missing())?
@@ -2467,7 +2490,7 @@ pub(crate) async fn offer(
         .iter()
         .find(|track| track["index"].as_i64() == audio_index && audio_index.is_some());
     let exp = now_ms() / 1000 + 6 * 3600;
-    let sig = state.auth.sign_stream(id, exp);
+    let sig = state.auth.sign_stream(p, id, exp);
     let subtitles: Vec<_> = subs.iter().filter(|s| s["text"] == true).map(|s| {
         let index = s["index"].as_i64().unwrap_or(0);
         json!({ "index": index, "label": label(s), "lang": s["lang"], "sdh": s["sdh"] == true, "forced": s["forced"] == true,
@@ -2519,6 +2542,7 @@ pub(crate) async fn offer(
             .await
             .map_err(ApiError::internal)?;
         response["mode"] = json!("hls");
+        state.playback.assign(&sid, p);
         response["url"] = json!(format!("{base}/api/hls/{sid}/index.m3u8"));
         response["sid"] = json!(sid);
         response["start"] = json!(start);

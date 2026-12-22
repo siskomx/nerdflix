@@ -29,7 +29,7 @@ button { border: 0; padding: 0 14px; font-weight: 600; background: #bdddff; colo
 #connection-settings h2 { font-size: 18px; margin: 0 0 12px; }
 #mode-description, .server-panel p { color: #ccd1dc; }
 #lan-settings form { margin: 10px 0; }
-#lan-enable input { grid-column: 1 / -1; }
+#lan-enable input, #approve-device > * { grid-column: 1 / -1; margin-inline: 0; }
 #lan-enable button { justify-self: start; }
 #host-devices li { margin: 6px 0; }
 #host-devices li button { margin-left: 8px; }

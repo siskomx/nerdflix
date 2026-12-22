@@ -278,6 +278,7 @@ body { --r: var(--design-radius, 10px); }
 @media (min-width: 701px) {
   #browse-shell #connect-tv { position: fixed; top: 19px; right: var(--browse-gutter); }
   #browse-shell .browse-tools { padding-right: 84px; }
+  .nf-browse .nf-top { padding-right: 56px; }
 }
 @media (max-width: 700px) {
   body[data-route="title"] #browse-shell #connect-tv, body[data-route="search"] #browse-shell #connect-tv { display: none; }

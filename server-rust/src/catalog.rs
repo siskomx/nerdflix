@@ -863,7 +863,7 @@ async fn albums(
         ), [])?;
         for album in &mut result {
             if let Some(id) = album["firstId"].as_i64() {
-                album["art"] = json!(signed_url(&state.auth, &format!("/api/art/{id}"), id, 7 * 86400));
+                album["art"] = json!(signed_url(&state.auth, p, &format!("/api/art/{id}"), id, 7 * 86400));
             }
         }
         Ok(Json(json!(result)))
@@ -890,6 +890,7 @@ async fn album(
             if let Some(id) = track["id"].as_i64() {
                 track["art"] = json!(signed_url(
                     &state.auth,
+                    p,
                     &format!("/api/art/{id}"),
                     id,
                     7 * 86400
@@ -918,7 +919,7 @@ async fn details(
                 .iter().map(|row| json!({ "id": row["id"], "resolution": resolution(row), "size": row["size"] })).collect::<Vec<_>>()
         } else { Vec::new() };
         let metadata = json!({
-            "file": { "path": row["path"], "size": row["size"], "container": row["container"], "vcodec": row["vcodec"],
+            "file": { "path": if library_only(p).is_ok() { row["path"].clone() } else { Value::Null }, "size": row["size"], "container": row["container"], "vcodec": row["vcodec"],
                 "acodec": row["acodec"], "width": row["width"], "height": row["height"], "addedAt": row["added_at"] },
             "tmdbId": row["tmdb_id"].as_i64().filter(|id| *id != 0), "tagline": row["tagline"], "votes": row["votes"],
             "meta": decode(&row["meta"], Value::Null), "audio": streams["audio"], "subtitles": streams["subs"],
@@ -1080,7 +1081,9 @@ async fn home(State(state): State<Shared>, Extension(p): Extension<Principal>) -
              FROM media m LEFT JOIN progress p ON p.media_id = m.id AND p.profile_id = ?
              WHERE m.missing = 0 AND {visible}"
         ), [p.profile])?.pop().ok_or_else(ApiError::missing)?;
-        stats["source"] = json!(state.media_root);
+        if library_only(p).is_ok() {
+            stats["source"] = json!(state.media_root);
+        }
         if let Some((total, free)) = crate::admin::disk(std::path::Path::new(&state.media_root)) {
             stats["disk"] = json!({ "free": free, "total": total });
         }

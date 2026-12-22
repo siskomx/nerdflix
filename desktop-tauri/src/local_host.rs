@@ -39,6 +39,8 @@ pub enum SettingsAction {
     DisableLan,
     Approve {
         code: String,
+        /// None pairs to a separate Guest profile, created on first use.
+        profile: Option<i64>,
     },
     Devices,
     Revoke {
@@ -56,8 +58,10 @@ pub struct Settings {
     lan: Option<nerdflix_server::LanStatus>,
     lan_addresses: Vec<Ipv4Addr>,
     devices: Option<Vec<Device>>,
+    profiles: Option<Vec<Device>>,
 }
 
+/// A paired device or a profile: both are an ID and a name here.
 #[derive(Deserialize, Serialize)]
 struct Device {
     id: i64,
@@ -122,7 +126,7 @@ pub async fn settings(app: &AppHandle, action: SettingsAction) -> Result<Setting
                         .map_err(|_| "Could not listen on that private or Tailscale IPv4 interface and port.")?;
                 }
                 SettingsAction::DisableLan => disable_lan(host).await?,
-                SettingsAction::Approve { code } => {
+                SettingsAction::Approve { code, profile } => {
                     if host.status().lan.is_none() {
                         return Err("Turn on home network sharing first.".into());
                     }
@@ -130,9 +134,13 @@ pub async fn settings(app: &AppHandle, action: SettingsAction) -> Result<Setting
                         return Err("Enter the six-digit code shown on the device.".into());
                     }
                     let admin = LocalAdmin::new(app, host).await?;
+                    let profile = match profile {
+                        Some(id) => id,
+                        None => admin.guest_profile().await?,
+                    };
                     admin
                         .request(Method::POST, "pair/approve")
-                        .json(&json!({"code": code, "profileId": 1}))
+                        .json(&json!({"code": code, "profileId": profile}))
                         .send()
                         .await
                         .map_err(|_| "Could not reach the local host.")?
@@ -167,10 +175,11 @@ pub async fn settings(app: &AppHandle, action: SettingsAction) -> Result<Setting
     let current = state.host.as_ref().map(|host| host.status());
     let running = current.as_ref().is_some_and(|status| status.running);
     let mut title_count = None;
+    let mut profiles = None;
     if let Some(host) = state.host.as_ref().filter(|_| running)
         && let Ok(admin) = LocalAdmin::new(app, host).await
     {
-        let (paired, titles) = tokio::join!(
+        let (paired, titles, known) = tokio::join!(
             async {
                 if devices.is_none() {
                     admin.devices().await.ok()
@@ -179,9 +188,11 @@ pub async fn settings(app: &AppHandle, action: SettingsAction) -> Result<Setting
                 }
             },
             admin.title_count(),
+            admin.profiles(),
         );
         devices = devices.or(paired);
         title_count = titles;
+        profiles = known.ok();
     }
     let saved =
         crate::sharing_resume::load::<SavedSources>(&data_directory(app)?.join("sources.bin"))
@@ -208,6 +219,7 @@ pub async fn settings(app: &AppHandle, action: SettingsAction) -> Result<Setting
             Vec::new()
         },
         devices,
+        profiles,
     })
 }
 
@@ -235,6 +247,8 @@ async fn disable_lan(host: &mut nerdflix_server::ServerHandle) -> Result<(), Str
         .await
         .map_err(|_| "Could not stop LAN sharing cleanly.".into())
 }
+
+const GUEST: &str = "Guest";
 
 struct LocalAdmin {
     origin: String,
@@ -274,6 +288,39 @@ impl LocalAdmin {
             .await
             .ok()?;
         home["stats"]["items"].as_u64()
+    }
+
+    async fn profiles(&self) -> Result<Vec<Device>, String> {
+        let error = "Could not load profiles.";
+        self.request(Method::GET, "profiles")
+            .send()
+            .await
+            .map_err(|_| error)?
+            .error_for_status()
+            .map_err(|_| error)?
+            .json()
+            .await
+            .map_err(|_| error.into())
+    }
+
+    /// People outside the household get their own history and watchlist, not the owner's.
+    async fn guest_profile(&self) -> Result<i64, String> {
+        if let Some(guest) = self.profiles().await?.iter().find(|p| p.name == GUEST) {
+            return Ok(guest.id);
+        }
+        let error = "Could not create the Guest profile.";
+        let created: Device = self
+            .request(Method::POST, "profiles")
+            .json(&json!({"name": GUEST}))
+            .send()
+            .await
+            .map_err(|_| error)?
+            .error_for_status()
+            .map_err(|_| error)?
+            .json()
+            .await
+            .map_err(|_| error)?;
+        Ok(created.id)
     }
 
     async fn devices(&self) -> Result<Vec<Device>, String> {
@@ -1078,5 +1125,28 @@ fn windows_local_library_indexes_and_streams_selected_folder() {
         assert_eq!(reopened.host.status().host_id, id);
         assert_eq!(reopened.device, local.device);
         reopened.host.stop().await.unwrap();
+    });
+}
+
+#[cfg(test)]
+#[test]
+fn guests_pair_to_one_separate_profile() {
+    tauri::async_runtime::block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let web = root.path().join("web");
+        let data = root.path().join("data");
+        std::fs::create_dir(&web).unwrap();
+        std::fs::write(web.join("index.html"), "fixture").unwrap();
+        let library = start_library(&data, web, None, None).await.unwrap();
+        let admin = LocalAdmin {
+            origin: library.origin.clone(),
+            client: reqwest::Client::builder().no_proxy().build().unwrap(),
+            credentials: credentials(&data).await.unwrap(),
+        };
+        let guest = admin.guest_profile().await.unwrap();
+        assert_ne!(guest, 1, "a guest must not share the owner's history");
+        assert_eq!(admin.guest_profile().await.unwrap(), guest);
+        assert_eq!(admin.profiles().await.unwrap().len(), 2);
+        library.host.stop().await.unwrap();
     });
 }

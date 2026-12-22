@@ -20,7 +20,7 @@ use crate::{
     db::rows,
     http::{Access, Api, ApiError, ApiResult, Shared, ok, with_db},
     metadata,
-    scanner::library_dir,
+    scanner::{kind, library_dir},
 };
 
 pub fn routes(api: &mut Api) {
@@ -42,18 +42,36 @@ fn allowed(path: &Path, root: &Path) -> bool {
     dunce::canonicalize(path).is_ok_and(|path| path.starts_with(root) && path.is_file())
 }
 
-fn sidecars(dir: &Path, base: &str) -> impl Iterator<Item = fs::DirEntry> {
+/// Files that go with `base`, never media itself. A longer title in the same folder
+/// (`Dune.Part.Two.mp4` next to `Dune.mp4`), scanned or not, keeps its own files.
+fn sidecars(dir: &Path, base: &str) -> Vec<fs::DirEntry> {
     let prefix = format!("{base}.");
-    fs::read_dir(dir)
+    let mut found: Vec<_> = fs::read_dir(dir)
         .into_iter()
         .flatten()
         .filter_map(Result::ok)
-        .filter(move |entry| {
+        .filter(|entry| {
             entry
                 .file_name()
                 .to_str()
                 .is_some_and(|name| name.starts_with(&prefix))
         })
+        .collect();
+    let others: Vec<_> = found
+        .iter()
+        .map(fs::DirEntry::path)
+        .filter(|path| kind(path).is_some())
+        .filter_map(|path| Some(format!("{}.", path.file_stem()?.to_str()?)))
+        .filter(|other| *other != prefix)
+        .collect();
+    found.retain(|entry| {
+        kind(&entry.path()).is_none()
+            && entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| !others.iter().any(|other| name.starts_with(other)))
+    });
+    found
 }
 
 async fn remove(
@@ -335,6 +353,32 @@ async fn rename_after_match(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sidecars_leave_other_titles_alone() {
+        let work = tempfile::tempdir().unwrap();
+        for name in [
+            "Dune.en.srt",
+            "Dune.nfo",
+            "Dune.Part.Two.2024.mp4",
+            "Dune.Part.Two.2024.en.srt",
+            "Dunes.srt",
+        ] {
+            fs::write(work.path().join(name), b"x").unwrap();
+        }
+        let names = || {
+            let mut names: Vec<_> = sidecars(work.path(), "Dune")
+                .iter()
+                .map(|entry| entry.file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(names(), ["Dune.en.srt", "Dune.nfo"]);
+        // Another copy of the same title is media too, so it is never a sidecar.
+        fs::write(work.path().join("Dune.mkv"), b"x").unwrap();
+        assert_eq!(names(), ["Dune.en.srt", "Dune.nfo"]);
+    }
 
     #[tokio::test]
     async fn rename_preserves_indexed_siblings_and_restores_the_source_on_database_failure() {

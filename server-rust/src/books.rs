@@ -342,7 +342,7 @@ async fn books(
             let id = row["id"].as_i64().unwrap();
             let cover = row["cover"].as_str().map(|path| {
                 let suffix = path.split('/').map(|part| utf8_percent_encode(part, NON_ALPHANUMERIC).to_string()).collect::<Vec<_>>().join("/");
-                url(&state.auth, "bookfile", BOOK_SIGN, id, 21600, &format!("/{suffix}"))
+                url(&state.auth, p, "bookfile", BOOK_SIGN, id, 21600, &format!("/{suffix}"))
             });
             json!({ "id": id, "title": row["title"], "author": row["author"], "format": row["format"], "pct": row["pct"], "cover": cover })
         }).collect();
@@ -365,7 +365,7 @@ async fn book(
     if !tokio::fs::try_exists(&path).await.unwrap_or(false) {
         return Err(ApiError::missing());
     }
-    let base = url(&state.auth, "bookfile", BOOK_SIGN, id, 21600, "/");
+    let base = url(&state.auth, p, "bookfile", BOOK_SIGN, id, 21600, "/");
     let mut result = json!({ "id": id, "title": row["title"], "author": row["author"], "format": row["format"], "pct": row["pct"],
         "loc": row["loc"], "base": base, "spine": [], "toc": [] });
     if row["format"] == "pdf" {
@@ -445,7 +445,7 @@ async fn file(
     State(state): State<Shared>,
     RoutePath((id, exp, sig, name)): RoutePath<(i64, i64, String, String)>,
 ) -> ApiResult<Response> {
-    verify(&state.auth, BOOK_SIGN, id, exp, &sig)?;
+    verify(&state, BOOK_SIGN, id, exp, &sig).await?;
     let (path, format): (String, String) = with_db(state, move |db, _| {
         db.query_row(
             "SELECT path,format FROM books WHERE id=? AND missing=0",

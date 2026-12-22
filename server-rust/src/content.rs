@@ -363,23 +363,33 @@ pub fn category(path: &str, filter: &HashMap<String, String>) -> String {
         })
 }
 
-pub fn url(auth: &Auth, root: &str, offset: i64, id: i64, ttl: i64, suffix: &str) -> String {
+pub fn url(
+    auth: &Auth,
+    p: Principal,
+    root: &str,
+    offset: i64,
+    id: i64,
+    ttl: i64,
+    suffix: &str,
+) -> String {
     let expires = now_ms() / 1000 + ttl;
     format!(
         "/api/{root}/{id}/{expires}/{}{suffix}",
-        auth.sign_stream(offset + id, expires)
+        auth.sign_stream(p, offset + id, expires)
     )
 }
 
-pub fn verify(auth: &Auth, offset: i64, id: i64, exp: i64, sig: &str) -> ApiResult<()> {
-    if offset
-        .checked_add(id)
-        .is_some_and(|id| auth.verify_stream(id, exp, sig))
-    {
-        Ok(())
-    } else {
-        Err(ApiError::unauthorized())
-    }
+pub async fn verify(state: &Shared, offset: i64, id: i64, exp: i64, sig: &str) -> ApiResult<()> {
+    let id = offset.checked_add(id).ok_or_else(ApiError::unauthorized)?;
+    let sig = sig.to_owned();
+    with_db(state.clone(), move |db, state| {
+        if state.auth.verify_stream(db, id, exp, &sig)? {
+            Ok(())
+        } else {
+            Err(ApiError::unauthorized())
+        }
+    })
+    .await
 }
 
 async fn path_for(state: Shared, kind: Kind, id: i64) -> ApiResult<PathBuf> {
@@ -421,8 +431,8 @@ async fn photos(
              AND (?1 IS NULL OR album=?1) ORDER BY taken,id"), [album])?;
         for row in &mut result {
             let id = row["id"].as_i64().unwrap();
-            row["thumb"] = json!(url(&state.auth, "photofile", PHOTO_SIGN, id, 7200, "/thumb"));
-            row["full"] = json!(url(&state.auth, "photofile", PHOTO_SIGN, id, 7200, "/full"));
+            row["thumb"] = json!(url(&state.auth, p, "photofile", PHOTO_SIGN, id, 7200, "/thumb"));
+            row["full"] = json!(url(&state.auth, p, "photofile", PHOTO_SIGN, id, 7200, "/full"));
         }
         Ok(Json(json!(result)))
     }).await
@@ -442,7 +452,7 @@ async fn photo_albums(
              WHERE p2.album=p.album AND p2.missing=0 AND {cover_visible} ORDER BY taken LIMIT 1) cover
              FROM photos p WHERE missing=0 AND {visible} {category} GROUP BY album ORDER BY max(taken) DESC"), [])?;
         for row in &mut result {
-            row["cover"] = json!(url(&state.auth, "photofile", PHOTO_SIGN, row["cover"].as_i64().unwrap(), 7200, "/thumb"));
+            row["cover"] = json!(url(&state.auth, p, "photofile", PHOTO_SIGN, row["cover"].as_i64().unwrap(), 7200, "/thumb"));
         }
         Ok(Json(json!(result)))
     }).await
@@ -452,7 +462,7 @@ async fn photo_file(
     State(state): State<Shared>,
     RoutePath((id, exp, sig, size)): RoutePath<(i64, i64, String, String)>,
 ) -> ApiResult<Response> {
-    verify(&state.auth, PHOTO_SIGN, id, exp, &sig)?;
+    verify(&state, PHOTO_SIGN, id, exp, &sig).await?;
     let path = path_for(state.clone(), Kind::Photos, id).await?;
     if size == "thumb" {
         let stat = tokio::fs::metadata(&path)
@@ -507,7 +517,7 @@ async fn comics(
     with_db(state, move |db, state| {
         let result: Vec<_> = comic_rows(db, p, &category("c.path", &filter), None)?.into_iter().map(|row| {
             let id = row["id"].as_i64().unwrap();
-            let cover = (row["pages"] != 0).then(|| url(&state.auth, "comicfile", COMIC_SIGN, id, 21600, "/0"));
+            let cover = (row["pages"] != 0).then(|| url(&state.auth, p, "comicfile", COMIC_SIGN, id, 21600, "/0"));
             json!({ "id": id, "title": row["title"], "pages": row["pages"], "page": row["page"], "cover": cover })
         }).collect();
         Ok(Json(json!(result)))
@@ -542,7 +552,7 @@ async fn comic(
     let page = row["page"].as_i64().unwrap_or(0).min(pages - 1);
     Ok(Json(
         json!({ "id": id, "title": row["title"], "pages": pages, "page": page,
-        "base": url(&state.auth, "comicfile", COMIC_SIGN, id, 21600, "/") }),
+        "base": url(&state.auth, p, "comicfile", COMIC_SIGN, id, 21600, "/") }),
     )
     .into_response())
 }
@@ -599,7 +609,7 @@ async fn comic_file(
     State(state): State<Shared>,
     RoutePath((id, exp, sig, page)): RoutePath<(i64, i64, String, String)>,
 ) -> ApiResult<Response> {
-    verify(&state.auth, COMIC_SIGN, id, exp, &sig)?;
+    verify(&state, COMIC_SIGN, id, exp, &sig).await?;
     let page = page.parse().map_err(|_| ApiError::missing())?;
     let path = path_for(state, Kind::Comics, id).await?;
     if !tokio::fs::try_exists(&path).await.unwrap_or(false) {
@@ -630,13 +640,13 @@ fn game_rows(
          AND (?2 IS NULL OR g.id=?2) ORDER BY lower(g.title)"), params![p.profile, id])?)
 }
 
-fn game_json(auth: &Auth, row: &Value) -> Option<Value> {
+fn game_json(auth: &Auth, p: Principal, row: &Value) -> Option<Value> {
     let id = row["id"].as_i64()?;
     let ext = row["ext"].as_str()?;
     let (core, system) = self::system(ext.strip_prefix('.')?)?;
     Some(
         json!({ "id": id, "title": row["title"], "core": core, "system": system, "hasState": row["has_state"] != 0,
-        "rom": url(auth, "gamefile", GAME_SIGN, id, 21600, ext) }),
+        "rom": url(auth, p, "gamefile", GAME_SIGN, id, 21600, ext) }),
     )
 }
 
@@ -648,7 +658,7 @@ async fn games(
     with_db(state, move |db, state| {
         let result: Vec<_> = game_rows(db, p, &category("g.path", &filter), None)?
             .iter()
-            .filter_map(|row| game_json(&state.auth, row))
+            .filter_map(|row| game_json(&state.auth, p, row))
             .collect();
         Ok(Json(json!(result)))
     })
@@ -672,7 +682,7 @@ async fn game(
     {
         return Err(ApiError::missing());
     }
-    game_json(&state.auth, &row)
+    game_json(&state.auth, p, &row)
         .map(Json)
         .ok_or_else(ApiError::missing)
 }
@@ -731,7 +741,7 @@ async fn rom(
         .rsplit_once('.')
         .filter(|(_, ext)| system(ext).is_some())
         .ok_or_else(ApiError::unauthorized)?;
-    verify(&state.auth, GAME_SIGN, id, exp, sig)?;
+    verify(&state, GAME_SIGN, id, exp, sig).await?;
     let path = path_for(state, Kind::Games, id).await?;
     Ok(private_response(
         local_file(&path, "application/octet-stream").await?,

@@ -245,7 +245,7 @@ async fn playback(
         && !(body["direct"] == true && stream.radio)
     {
         let exp = now_ms() / 1000 + 120;
-        let sig = state.auth.sign_live_transport(id, exp);
+        let sig = state.auth.sign_live_transport(p, id, exp);
         if body["preview"] != true {
             note_view(&state, p.profile, id).await;
         }
@@ -294,6 +294,9 @@ async fn playback(
         .map_err(ApiError::internal)?;
     match state.playback.live(relay, opts).await {
         Ok(result) => {
+            state
+                .playback
+                .assign(result["sid"].as_str().unwrap_or(""), p);
             if body["preview"] != true {
                 note_view(&state, p.profile, id).await;
             }
@@ -321,11 +324,13 @@ async fn transport_stream(
     lan: Option<Extension<crate::host_listener::LanClient>>,
     method: Method,
 ) -> ApiResult<Response> {
-    if state.capabilities.transcode
-        || !state
+    let signed = with_db(state.clone(), move |db, state| {
+        Ok(state
             .auth
-            .verify_live_transport(id, ticket.exp, &ticket.sig)
-    {
+            .verify_live_transport(db, id, ticket.exp, &ticket.sig)?)
+    })
+    .await?;
+    if state.capabilities.transcode || !signed {
         return Err(ApiError::forbidden("invalid live stream ticket"));
     }
     if method != Method::GET {

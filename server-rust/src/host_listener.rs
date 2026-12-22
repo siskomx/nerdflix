@@ -12,6 +12,11 @@ use std::future::poll_fn;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
+/// Open media responses across all LAN clients. A player opens its next range before it closes the last
+/// one, so each viewer needs at least two.
+// ponytail: counts connections, not viewers. Count per device if one client ever starves the others.
+const LAN_STREAMS: usize = 8;
+
 #[derive(Clone, Copy)]
 pub(crate) struct LanClient;
 
@@ -21,7 +26,7 @@ pub(crate) fn protect(
     stop: CancellationToken,
     lan: bool,
 ) -> Router {
-    let capacity = Arc::new(Semaphore::new(1));
+    let capacity = Arc::new(Semaphore::new(LAN_STREAMS));
     router.layer(middleware::from_fn(move |mut request: Request, next: Next| {
         let stop = stop.clone();
         let capacity = capacity.clone();

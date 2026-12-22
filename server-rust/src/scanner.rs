@@ -274,7 +274,7 @@ fn parse_name(stem: &str) -> Parsed {
     out
 }
 
-fn kind(path: &Path) -> Option<&'static str> {
+pub fn kind(path: &Path) -> Option<&'static str> {
     match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
         "mp4" | "mkv" | "m4v" | "avi" | "webm" | "mov" | "ts" | "m2ts" | "mts" => Some("video"),
         "flac" | "mp3" | "m4a" | "wav" | "ogg" | "opus" | "aac" | "m4b" => Some("audio"),

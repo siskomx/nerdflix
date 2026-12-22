@@ -98,6 +98,7 @@ function renderHost(state) {
   lanActive.hidden = !state.lan;
   if (state.running && !state.lan) renderLanAddresses(state.lan_addresses ?? []);
   document.querySelector("#pair-address").textContent = state.lan ? `http://${state.lan.address}/#/pair` : "";
+  renderPairProfiles(state.profiles ?? []);
   deviceList.replaceChildren();
   document.querySelector("#device-count").textContent = !state.running
     ? "" : !state.devices ? "Paired devices unavailable." : state.devices.length
@@ -119,6 +120,19 @@ function renderHost(state) {
     }
   }
   window.dispatchEvent(new Event("nerdflix-libraries-changed"));
+}
+
+const pairProfile = document.querySelector("#pair-profile");
+// Guest comes first and is the default. An empty value asks the host to create it.
+function renderPairProfiles(profiles) {
+  const guest = profiles.find(profile => profile.name === "Guest");
+  const previous = pairProfile.value;
+  pairProfile.replaceChildren(
+    new Option("Guest", guest?.id ?? ""),
+    ...profiles.filter(profile => profile !== guest).map(({ id, name }) =>
+      new Option(id === 1 ? `${name} (your own history)` : name, id)),
+  );
+  if ([...pairProfile.options].some(option => option.value === previous)) pairProfile.value = previous;
 }
 
 async function serverSetting(action, success) {
@@ -178,7 +192,10 @@ document.querySelector("#load-devices").addEventListener("click", () => void ser
 approveForm.addEventListener("submit", async event => {
   event.preventDefault();
   const field = document.querySelector("#pair-code");
-  if (await serverSetting({ kind: "approve", code: field.value }, "Device approved.")) field.value = "";
+  if (await serverSetting({ kind: "approve", code: field.value, profile: Number(pairProfile.value) || null }, "Device approved.")) {
+    field.value = "";
+    pairProfile.selectedIndex = 0;
+  }
 });
 
 function setBusy(busy) {

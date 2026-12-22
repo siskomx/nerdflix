@@ -31,6 +31,9 @@ pub struct Principal {
     pub id: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub root: Option<bool>,
+    /// Names this device in the links it is given. None for the admin token.
+    #[serde(skip)]
+    pub link: Option<u64>,
 }
 
 struct Pending {
@@ -147,6 +150,7 @@ impl Auth {
                 profile: 1,
                 id: None,
                 root: Some(true),
+                link: None,
             }));
         }
         let row = db
@@ -179,6 +183,7 @@ impl Auth {
             profile,
             id: Some(id),
             root: None,
+            link: Some(u64::from_be_bytes(hash[..8].try_into().unwrap())),
         }))
     }
 
@@ -276,35 +281,91 @@ impl Auth {
         PairStatus::Approved { token }
     }
 
-    pub fn sign_stream(&self, id: i64, expiration: i64) -> String {
-        self.sign_stream_message(&format!("{id}.{expiration}"))
+    /// Signs a link for one device, so that revoking the device also ends its links. The signature starts with
+    /// the device: 16 hex digits of its token hash (row numbers are reused). Admin token links have no such prefix.
+    pub fn sign_stream(&self, viewer: Principal, id: i64, expiration: i64) -> String {
+        self.sign_link(viewer.link, &format!("{id}.{expiration}"))
     }
 
-    pub(crate) fn sign_live_transport(&self, channel: i64, expiration: i64) -> String {
-        self.sign_stream_message(&format!("live-ts.{channel}.{expiration}"))
+    pub(crate) fn sign_live_transport(
+        &self,
+        viewer: Principal,
+        channel: i64,
+        expiration: i64,
+    ) -> String {
+        self.sign_link(viewer.link, &format!("live-ts.{channel}.{expiration}"))
     }
 
-    fn sign_stream_message(&self, message: &str) -> String {
+    fn sign_link(&self, link: Option<u64>, message: &str) -> String {
+        match link {
+            Some(link) => {
+                let device = format!("{link:016x}");
+                let mac = self.mac(&format!("{device}.{message}"));
+                device + &mac
+            }
+            None => self.mac(message),
+        }
+    }
+
+    fn mac(&self, message: &str) -> String {
         let mut mac = Hmac::<Sha256>::new_from_slice(self.stream_key.as_bytes())
             .expect("HMAC accepts any key length");
         mac.update(message.as_bytes());
         URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
     }
 
-    pub fn verify_stream(&self, id: i64, expiration: i64, signature: &str) -> bool {
-        expiration.saturating_mul(1000) >= now_ms()
-            && bool::from(sha(&self.sign_stream(id, expiration)).ct_eq(&sha(signature)))
+    pub fn verify_stream(
+        &self,
+        db: &Connection,
+        id: i64,
+        expiration: i64,
+        signature: &str,
+    ) -> rusqlite::Result<bool> {
+        self.verify_link(db, &format!("{id}.{expiration}"), expiration, signature)
+    }
+
+    fn verify_link(
+        &self,
+        db: &Connection,
+        message: &str,
+        expiration: i64,
+        signature: &str,
+    ) -> rusqlite::Result<bool> {
+        if expiration.saturating_mul(1000) < now_ms() {
+            return Ok(false);
+        }
+        // The prefix makes a device signature longer than the 43 characters of a plain one.
+        let link = match signature.get(..16).filter(|_| signature.len() > 43) {
+            Some(device) => match u64::from_str_radix(device, 16) {
+                Ok(link) => Some(link),
+                Err(_) => return Ok(false),
+            },
+            None => None,
+        };
+        if !bool::from(sha(&self.sign_link(link, message)).ct_eq(&sha(signature))) {
+            return Ok(false);
+        }
+        let Some(link) = link else { return Ok(true) };
+        let device = format!("{link:016x}");
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM devices WHERE token_hash >= ?1 AND token_hash < ?1 || 'g')",
+            [device],
+            |row| row.get(0),
+        )
     }
 
     pub(crate) fn verify_live_transport(
         &self,
+        db: &Connection,
         channel: i64,
         expiration: i64,
         signature: &str,
-    ) -> bool {
-        expiration.saturating_mul(1000) >= now_ms()
-            && bool::from(
-                sha(&self.sign_live_transport(channel, expiration)).ct_eq(&sha(signature)),
-            )
+    ) -> rusqlite::Result<bool> {
+        self.verify_link(
+            db,
+            &format!("live-ts.{channel}.{expiration}"),
+            expiration,
+            signature,
+        )
     }
 }

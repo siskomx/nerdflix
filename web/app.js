@@ -1459,7 +1459,7 @@ const views = {
     tab("My libraries",
       s && h("section", { class: "panel" }, secHead("Library"),
         h("p", { class: "note" }, `${s.items} items · ${s.movies} movies · ${s.shows} shows · ${s.music} tracks · ${fmtBytes(s.bytes)} · ${Math.round(s.durationSec / 3600)} h`),
-        h("p", { class: "note" }, `Source: ${s.source}` + (s.disk ? ` · ${fmtBytes(s.disk.free)} free of ${fmtBytes(s.disk.total)}` : "")),
+        h("p", { class: "note" }, [s.source && `Source: ${s.source}`, s.disk && `${fmtBytes(s.disk.free)} free of ${fmtBytes(s.disk.total)}`].filter(Boolean).join(" · ")),
         mgr && h("div", { class: "actions" }, !embedded && run("Scan library", "/api/scan"), can("admin") && run("Refresh metadata", "/api/metadata/refresh"), !embedded && run("Detect intros", "/api/library/detect-markers")), out),
       mgr && !embedded ? await optional(() => librariesPanel(arg === "add-library")) : null,
       mgr && can("writableMedia") ? await optional(uploadPanel) : null,
@@ -1979,7 +1979,7 @@ function profilesPanel(profiles) {
         const pin = p.locked ? null : prompt(`PIN for ${p.name} (4 to 8 digits). A TV with this profile saved asks for it before switching to it.`);
         if (!p.locked && pin == null) return;
         try { await api(`/api/profiles/${p.id}/pin`, { method: "PUT", body: { pin } }); toast(p.locked ? "PIN removed" : "PIN saved"); route(); } catch (e) { toast(e.message); } }),
-      p.id === 1 ? null : btn("Delete", "", async () => { if (confirm(`Delete profile “${p.name}”? Its history and watchlist go with it.`)) { await api("/api/profiles/" + p.id, { method: "DELETE" }); if (getProfile() === String(p.id)) setProfile(null); await profileSwitcher({ kind: "admin" }); route(); } })))),
+      p.id === 1 ? null : btn("Delete", "", async () => { if (confirm(`Delete profile “${p.name}”? Its history and watchlist go with it, and its devices are signed out.`)) { await api("/api/profiles/" + p.id, { method: "DELETE" }); if (getProfile() === String(p.id)) setProfile(null); await profileSwitcher({ kind: "admin" }); route(); } })))),
     newPick, h("div", { class: "actions" }, name, h("label", null, kids, " Kids"), rating, types.map((t) => h("label", null, t.box, " " + t.l)), btn("Add profile", "primary", add)));
 }
 

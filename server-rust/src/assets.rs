@@ -9,7 +9,7 @@ use std::{
 use axum::{
     Extension, Json,
     extract::{Path as RoutePath, Query, State},
-    http::Method,
+    http::{HeaderMap, Method},
     response::Response,
     routing::{get, post},
 };
@@ -24,7 +24,7 @@ use crate::{
     content::verify,
     db::rows,
     http::{Access, Api, ApiError, ApiResult, Shared, local_file, with_db},
-    playback::{input, playback_row, signed_url},
+    playback::{file_response, input, playback_row, signed_url},
 };
 
 const DOWNLOAD_SIGN: i64 = 7_000_000_000;
@@ -237,7 +237,7 @@ async fn download(
             .and_then(|ext| ext.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-        let url = signed_url(&state.auth, &format!("/api/stream/{id}"), id, 21600);
+        let url = signed_url(&state.auth, p, &format!("/api/stream/{id}"), id, 21600);
         return Ok(Json(
             json!({"status":"ready","url":url,"size":meta.len(),"type":ext}),
         ));
@@ -252,6 +252,7 @@ async fn download(
                 .len();
             let url = signed_url(
                 &state.auth,
+                p,
                 &format!("/api/download/{id}"),
                 DOWNLOAD_SIGN + id,
                 21600,
@@ -295,7 +296,7 @@ async fn trickplay(
         Status::Failed => Ok(Json(json!({"status":"none"}))),
         Status::Pending => Ok(Json(json!({"status":"pending"}))),
         Status::Ready => Ok(Json(
-            json!({"status":"ready","url":signed_url(&state.auth,&format!("/api/trickplay/{id}"),TRICK_SIGN+id,21600),
+            json!({"status":"ready","url":signed_url(&state.auth,p,&format!("/api/trickplay/{id}"),TRICK_SIGN+id,21600),
             "interval":plan.interval,"count":plan.count,"cols":10,"rows":plan.rows,"w":160,"h":plan.height}),
         )),
     }
@@ -306,6 +307,7 @@ async fn asset(
     id: i64,
     kind: Kind,
     query: HashMap<String, String>,
+    headers: HeaderMap,
 ) -> ApiResult<Response> {
     let exp = query
         .get("exp")
@@ -316,8 +318,12 @@ async fn asset(
         Kind::Download => (DOWNLOAD_SIGN, "video/mp4"),
         Kind::Trick => (TRICK_SIGN, "image/jpeg"),
     };
-    verify(&state.auth, offset, id, exp, sig)?;
-    let mut response = local_file(&kind.file(&state, id), ct).await?;
+    verify(&state, offset, id, exp, sig).await?;
+    let path = kind.file(&state, id);
+    if kind == Kind::Download {
+        return resumable(&path, ct, &headers).await;
+    }
+    let mut response = local_file(&path, ct).await?;
     if kind == Kind::Trick {
         response.headers_mut().insert(
             "cache-control",
@@ -327,20 +333,47 @@ async fn asset(
     Ok(response)
 }
 
+/// Browsers resume a download only when the file has a validator that still matches.
+async fn resumable(path: &Path, ct: &str, headers: &HeaderMap) -> ApiResult<Response> {
+    let metadata = tokio::fs::metadata(path)
+        .await
+        .map_err(|_| ApiError::missing())?;
+    let modified = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |age| age.as_millis());
+    let etag = format!("\"{:x}-{modified:x}\"", metadata.len());
+    let same = headers
+        .get("if-range")
+        .is_none_or(|value| value.as_bytes() == etag.as_bytes());
+    let range = headers
+        .get("range")
+        .filter(|_| same)
+        .and_then(|value| value.to_str().ok());
+    let mut response = file_response(path, ct, range).await?;
+    response
+        .headers_mut()
+        .insert("etag", etag.parse().map_err(ApiError::internal)?);
+    Ok(response)
+}
+
 async fn download_file(
     State(state): State<Shared>,
     RoutePath(id): RoutePath<i64>,
     Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
 ) -> ApiResult<Response> {
-    asset(state, id, Kind::Download, query).await
+    asset(state, id, Kind::Download, query, headers).await
 }
 
 async fn trick_file(
     State(state): State<Shared>,
     RoutePath(id): RoutePath<i64>,
     Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
 ) -> ApiResult<Response> {
-    asset(state, id, Kind::Trick, query).await
+    asset(state, id, Kind::Trick, query, headers).await
 }
 
 async fn loudness(State(state): State<Shared>, Extension(p): Extension<Principal>) -> ApiResult {
@@ -417,6 +450,33 @@ async fn loudness(State(state): State<Shared>, Extension(p): Extension<Principal
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn downloads_resume_only_while_the_file_is_unchanged() {
+        let work = tempfile::tempdir().unwrap();
+        let path = work.path().join("1.mp4");
+        std::fs::write(&path, b"0123456789").unwrap();
+        let get = async |headers: &[(&'static str, &str)]| {
+            let mut map = HeaderMap::new();
+            for (name, value) in headers {
+                map.insert(*name, value.parse().unwrap());
+            }
+            let response = resumable(&path, "video/mp4", &map).await.unwrap();
+            let etag = response.headers()["etag"].to_str().unwrap().to_owned();
+            let status = response.status().as_u16();
+            let body = axum::body::to_bytes(response.into_body(), 100)
+                .await
+                .unwrap();
+            (status, body.to_vec(), etag)
+        };
+        let (status, body, etag) = get(&[]).await;
+        assert_eq!((status, body.as_slice()), (200, &b"0123456789"[..]));
+        let (status, body, _) = get(&[("range", "bytes=4-"), ("if-range", &etag)]).await;
+        assert_eq!((status, body.as_slice()), (206, &b"456789"[..]));
+        std::fs::write(&path, b"rebuilt file").unwrap();
+        let (status, body, _) = get(&[("range", "bytes=4-"), ("if-range", &etag)]).await;
+        assert_eq!((status, body.as_slice()), (200, &b"rebuilt file"[..]));
+    }
 
     #[tokio::test]
     async fn trickplay_probe_preserves_pending_and_failed_jobs() {

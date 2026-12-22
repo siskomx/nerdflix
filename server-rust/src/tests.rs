@@ -834,3 +834,194 @@ fn tailscale_addresses_count_as_home_network_but_public_ones_do_not() {
     assert!(!crate::is_tailnet(Ipv4Addr::new(100, 128, 0, 1)));
     assert!(!crate::is_home_network(Ipv4Addr::new(8, 8, 8, 8)));
 }
+
+async fn pair(router: &Router, profile: i64) -> (String, i64) {
+    let started = json_body(
+        request(
+            router,
+            "POST",
+            "/api/pair/start",
+            None,
+            Some(json!({"name": "peer"})),
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    let approval = json!({"code": started["code"], "profileId": profile});
+    let approved = request(
+        router,
+        "POST",
+        "/api/pair/approve",
+        Some("test-admin"),
+        Some(approval),
+    )
+    .await;
+    assert_eq!(approved.status(), StatusCode::OK);
+    let poll = json!({"code": started["code"], "pollSecret": started["pollSecret"]});
+    let polled = json_body(
+        request(router, "POST", "/api/pair/poll", None, Some(poll)).await,
+        StatusCode::OK,
+    )
+    .await;
+    let token = polled["token"].as_str().unwrap().to_owned();
+    let me = json_body(
+        request(router, "GET", "/api/me", Some(&token), None).await,
+        StatusCode::OK,
+    )
+    .await;
+    (token, me["id"].as_i64().unwrap())
+}
+
+async fn new_profile(router: &Router) -> i64 {
+    json_body(
+        request(
+            router,
+            "POST",
+            "/api/profiles",
+            Some("test-admin"),
+            Some(json!({"name": "Friend"})),
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await["id"]
+        .as_i64()
+        .unwrap()
+}
+
+async fn signed_link(router: &Router, token: &str) -> String {
+    let offer = json_body(
+        request(
+            router,
+            "POST",
+            "/api/media/1/playback",
+            Some(token),
+            Some(json!({"caps": {"containers": ["mp4"], "video": ["h264"], "audio": ["aac"]}})),
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(offer["mode"], "direct", "{offer}");
+    offer["url"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn revoking_a_device_ends_its_signed_links_only() {
+    let work = TempDir::new().unwrap();
+    let router = app(&work);
+    let profile = new_profile(&router).await;
+    let (gone, gone_id) = pair(&router, profile).await;
+    let gone_link = signed_link(&router, &gone).await;
+    let root_link = signed_link(&router, "test-admin").await;
+    let status = async |url: &str| request(&router, "GET", url, None, None).await.status();
+    assert_eq!(status(&gone_link).await, StatusCode::OK);
+
+    let removed = request(
+        &router,
+        "DELETE",
+        &format!("/api/devices/{gone_id}"),
+        Some("test-admin"),
+        None,
+    )
+    .await;
+    assert_eq!(removed.status(), StatusCode::OK);
+    assert_eq!(status(&gone_link).await, StatusCode::UNAUTHORIZED);
+    // SQLite hands the freed row number to the next device. That must not revive the old link.
+    let (kept, kept_id) = pair(&router, profile).await;
+    assert_eq!(kept_id, gone_id);
+    assert_eq!(status(&gone_link).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        status(&signed_link(&router, &kept).await).await,
+        StatusCode::OK
+    );
+    assert_eq!(status(&root_link).await, StatusCode::OK);
+    // A link cannot be re-labelled as the administrator's by dropping the device part.
+    let (head, sig) = gone_link.split_once("sig=").unwrap();
+    assert_eq!(
+        status(&format!("{head}sig={}", &sig[sig.len() - 43..])).await,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn deleting_a_profile_signs_its_devices_out() {
+    let work = TempDir::new().unwrap();
+    let router = app(&work);
+    let profile = new_profile(&router).await;
+    let (viewer, _) = pair(&router, profile).await;
+    let (boss, boss_id) = pair(&router, profile).await;
+    let promoted = request(
+        &router,
+        "PUT",
+        &format!("/api/devices/{boss_id}"),
+        Some("test-admin"),
+        Some(json!({"role": "admin"})),
+    )
+    .await;
+    assert_eq!(promoted.status(), StatusCode::OK);
+    let link = signed_link(&router, &viewer).await;
+    let deleted = request(
+        &router,
+        "DELETE",
+        &format!("/api/profiles/{profile}"),
+        Some("test-admin"),
+        None,
+    )
+    .await;
+    assert_eq!(deleted.status(), StatusCode::OK);
+    let me = async |token: &str| request(&router, "GET", "/api/me", Some(token), None).await;
+    assert_eq!(me(&viewer).await.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        request(&router, "GET", &link, None, None).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    // Promoted on purpose with the admin token, so it does not depend on the profile.
+    assert_eq!(
+        json_body(me(&boss).await, StatusCode::OK).await["kind"],
+        "admin"
+    );
+}
+
+#[tokio::test]
+async fn moving_an_admin_device_to_another_profile_drops_admin() {
+    let work = TempDir::new().unwrap();
+    let router = app(&work);
+    let profile = new_profile(&router).await;
+    let (token, id) = pair(&router, 1).await;
+    let me = async || {
+        let response = request(&router, "GET", "/api/me", Some(&token), None).await;
+        json_body(response, StatusCode::OK).await
+    };
+    assert_eq!(me().await["kind"], "admin");
+    let moved = request(
+        &router,
+        "PUT",
+        &format!("/api/devices/{id}"),
+        Some("test-admin"),
+        Some(json!({"profileId": profile})),
+    )
+    .await;
+    assert_eq!(moved.status(), StatusCode::OK);
+    let now = me().await;
+    assert_eq!(now["kind"], "device");
+    assert_eq!(now["profile"], profile);
+}
+
+#[tokio::test]
+async fn only_library_managers_see_server_paths() {
+    let work = TempDir::new().unwrap();
+    let router = app(&work);
+    let profile = new_profile(&router).await;
+    let (viewer, _) = pair(&router, profile).await;
+    for (token, visible) in [("test-admin", true), (viewer.as_str(), false)] {
+        let item = request(&router, "GET", "/api/media/1", Some(token), None).await;
+        let item = json_body(item, StatusCode::OK).await;
+        assert_eq!(item["file"]["path"].is_string(), visible);
+        assert_eq!(item["file"]["size"], 10);
+        let home = request(&router, "GET", "/api/home", Some(token), None).await;
+        let home = json_body(home, StatusCode::OK).await;
+        assert_eq!(home["stats"]["source"].is_string(), visible);
+    }
+}

@@ -182,8 +182,16 @@ export function manageLinkedServers(session, setLeave) {
       btn("Disconnect", "", () => { if (session.isCurrent()) link.remove(); }))));
   }
   function ready(e) {
-    if (!pending || e.source !== pending.tab || e.origin !== pending.origin ||
-        e.data !== "nerdflix-link-ready" || !session.isCurrent()) return;
+    if (!pending || e.source !== pending.tab || e.data !== "nerdflix-link-ready" || !session.isCurrent()) return;
+    if (e.origin !== pending.origin) {
+      // The typed address redirected. Follow it only to HTTPS on the same host.
+      const from = new URL(pending.origin), to = new URL(e.origin);
+      const problem = to.protocol !== "https:" || to.hostname !== from.hostname
+        ? "That address redirects to " + e.origin + ". Enter that address if you trust it."
+        : e.origin === location.origin || links.has(e.origin) ? "Already connected." : "";
+      if (problem) { cancelPending(); tip.textContent = problem; return; }
+      pending.origin = e.origin;
+    }
     const { tab, origin } = pending;
     const channel = new MessageChannel();
     pending.channel?.close();

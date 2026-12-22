@@ -46,9 +46,6 @@ html:has(.server-setup[data-mode]) { background: #0d1015; }
 .server-setup:not([data-hybrid-page=browse]) #combined { display: none; }
 .server-setup[data-mode] #connection-settings { max-width: none; }
 .server-setup[data-mode] h1 { font-size: clamp(30px, 3vw, 42px); letter-spacing: -.025em; }
-.server-setup[data-hybrid-page=browse] .hybrid-toolbar { margin-bottom: -40px; pointer-events: none; }
-.server-setup[data-hybrid-page=browse] .hybrid-toolbar button { pointer-events: auto; z-index: 1; }
-.server-setup[data-hybrid-page=browse] .nf-all input { max-width: calc(100% - 160px); }
 .server-setup[data-hybrid-page=server] #server-panels { display: block; }
 .server-setup[data-hybrid-page=server] #local-library { padding: 0; background: none; border: 0; }
 .server-hero { padding: clamp(18px, 2vw, 30px); border-radius: 16px; background: linear-gradient(120deg, #19383d, #19212f); }

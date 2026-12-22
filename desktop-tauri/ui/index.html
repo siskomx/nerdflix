@@ -71,6 +71,9 @@
             <form id="approve-device">
               <label for="pair-code">Six-digit code shown on the device</label>
               <input id="pair-code" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" autocomplete="off" required>
+              <label for="pair-profile">Profile for this device</label>
+              <select id="pair-profile"></select>
+              <p>Devices on the same profile share history and watchlist. Use Guest for people outside your household.</p>
               <button type="submit">Approve device</button>
             </form>
           </details>

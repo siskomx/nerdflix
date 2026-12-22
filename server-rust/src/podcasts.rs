@@ -273,7 +273,7 @@ async fn podcast(
             params![p.profile,id])?;
         for e in &mut episodes {
             let id=e["id"].as_i64().unwrap();
-            e["src"]=json!(signed_url(&state.auth,&format!("/api/podcasts/episodes/{id}/audio"),POD_SIGN+id,21600));
+            e["src"]=json!(signed_url(&state.auth,p,&format!("/api/podcasts/episodes/{id}/audio"),POD_SIGN+id,21600));
         }
         podcast["episodes"]=json!(episodes);
         Ok(Json(podcast))
@@ -303,18 +303,17 @@ async fn audio(
     Query(query): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
-    let signed = if let (Some(exp), Some(sig)) = (
-        query.get("exp").and_then(|value| value.parse().ok()),
-        query.get("sig"),
-    ) {
-        POD_SIGN
-            .checked_add(id)
-            .is_some_and(|id| state.auth.verify_stream(id, exp, sig))
-    } else {
-        false
-    };
+    let signature = query
+        .get("exp")
+        .and_then(|value| value.parse().ok())
+        .zip(query.get("sig").cloned())
+        .zip(POD_SIGN.checked_add(id));
     let token = bearer(&headers).to_owned();
     let url: String = with_db(state, move |db, state| {
+        let signed = match &signature {
+            Some(((exp, sig), id)) => state.auth.verify_stream(db, *id, *exp, sig)?,
+            None => false,
+        };
         if !signed && state.auth.authenticate(db, &token)?.is_none() {
             return Err(ApiError::unauthorized());
         }

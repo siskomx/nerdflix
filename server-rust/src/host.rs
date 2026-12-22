@@ -686,3 +686,45 @@ async fn hybrid_capability_fixture() -> Result<()> {
     upstream.abort();
     host.stop().await
 }
+
+/// A player opens its next range before it has closed the last one, so a seek needs a second connection.
+#[tokio::test]
+async fn lan_client_can_seek_while_a_stream_is_open() -> Result<()> {
+    use serde_json::{Value, json};
+    let fixture = tempfile::tempdir()?;
+    let media = fixture.path().join("media");
+    let data = fixture.path().join("data");
+    std::fs::create_dir(&media)?;
+    std::fs::create_dir(&data)?;
+    File::create(media.join("Long Film (2001).mp4"))?.set_len(60_000_000)?;
+    let mut config = ServerConfig::local(data, fixture.path().into(), &media);
+    config.admin_token = Some("fixture-admin".into());
+    let mut host = start(config).await?;
+    let lan = host.start_lan(([127, 0, 0, 1], 0).into(), |_| None).await?;
+    let client = reqwest::Client::builder().no_proxy().build()?;
+    let local = format!("http://{}", host.status().address);
+    client
+        .post(format!("{local}/api/scan"))
+        .bearer_auth("fixture-admin")
+        .json(&json!({}))
+        .send()
+        .await?
+        .error_for_status()?;
+    let offer: Value = client
+        .post(format!("{local}/api/media/1/playback"))
+        .bearer_auth("fixture-admin")
+        .json(&json!({}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let url = format!("http://{}{}", lan.address, offer["url"].as_str().unwrap());
+    let range = |range: &'static str| client.get(&url).header("range", range).send();
+    let playing = range("bytes=0-").await?;
+    let seek = range("bytes=50000000-").await?;
+    assert_eq!(playing.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+    assert_eq!(seek.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+    drop((playing, seek));
+    host.stop().await
+}

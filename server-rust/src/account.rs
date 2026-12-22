@@ -286,8 +286,14 @@ async fn update_device(
         if column == "profile_id" && !profile_exists(db, value)? {
             return Err(ApiError::bad("unknown profile"));
         }
+        // Admin and manager devices always act as the first profile, so moving one
+        // to another profile must also take that role away.
+        let demote = column == "profile_id" && value != 1;
         changed(db.execute(
-            &format!("UPDATE devices SET {column} = ? WHERE id = ?"),
+            &format!(
+                "UPDATE devices SET {column} = ?{} WHERE id = ?",
+                if demote { ", admin = 0" } else { "" }
+            ),
             params![value, id],
         )?)
     })
@@ -300,8 +306,10 @@ async fn revoke_device(
     Path(id): Path<i64>,
 ) -> ApiResult {
     admin_only(principal)?;
-    with_db(state, move |db, _| {
-        changed(db.execute("DELETE FROM devices WHERE id = ?", [id])?)
+    with_db(state, move |db, state| {
+        let count = db.execute("DELETE FROM devices WHERE id = ?", [id])?;
+        state.playback.stop_devices(&[id]);
+        changed(count)
     })
     .await
 }
@@ -475,6 +483,16 @@ async fn update_profile(
     }).await
 }
 
+fn removed_devices(
+    db: &Connection,
+    delete: &str,
+    args: impl rusqlite::Params,
+) -> rusqlite::Result<Vec<i64>> {
+    db.prepare(delete)?
+        .query_map(args, |row| row.get(0))?
+        .collect()
+}
+
 async fn delete_profile(
     State(state): State<Shared>,
     Extension(principal): Extension<Principal>,
@@ -486,6 +504,13 @@ async fn delete_profile(
     }
     with_db(state, move |db, state| {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Sign its devices out: on the admin profile they would see everything. Devices promoted to admin or
+        // manager, and this host's own player, do not depend on the profile and stay.
+        let revoked = removed_devices(
+            &tx,
+            "DELETE FROM devices WHERE profile_id = ?1 AND admin = 0 AND id IS NOT ?2 RETURNING id",
+            params![id, state.local_device_id],
+        )?;
         tx.execute(
             "UPDATE devices SET profile_id = 1 WHERE profile_id = ?",
             [id],
@@ -493,6 +518,7 @@ async fn delete_profile(
         let count = tx.execute("DELETE FROM profiles WHERE id = ?", [id])?;
         crate::profile_preferences::remove(&tx, id)?;
         tx.commit()?;
+        state.playback.stop_devices(&revoked);
         state.tv_open.clear(id);
         state.receivers.clear(id);
         changed(count)
@@ -699,11 +725,16 @@ async fn revoke_invite(
     Path(id): Path<i64>,
 ) -> ApiResult {
     admin_only(principal)?;
-    with_db(state, move |db, _| {
+    with_db(state, move |db, state| {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute("DELETE FROM devices WHERE invite_id = ?", [id])?;
+        let revoked = removed_devices(
+            &tx,
+            "DELETE FROM devices WHERE invite_id = ? RETURNING id",
+            [id],
+        )?;
         let removed = tx.execute("DELETE FROM invites WHERE id = ?", [id])?;
         tx.commit()?;
+        state.playback.stop_devices(&revoked);
         changed(removed)
     })
     .await
