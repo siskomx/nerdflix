@@ -2,7 +2,7 @@
 
 Nerdflix is a self-hosted media library for the web, Windows, Android phones and Android TV. Browse movies, shows, music, photos, books and Live TV from one server, or combine libraries from several paired servers.
 
-**[v0.2.9](https://github.com/siskomx/nerdflix/releases/tag/v0.2.9) is the current release.** Since v0.2.0, Rust is the default server for Docker Compose and the published AMD64 and ARM64 images. One Windows installer contains both the player and optional hosting. The Android phone and TV APKs also include optional hosting.
+**[v0.2.10](https://github.com/siskomx/nerdflix/releases/tag/v0.2.10) is the current release.** Since v0.2.0, Rust is the default server for Docker Compose and the published AMD64 and ARM64 images. One Windows installer contains both the player and optional hosting. The Android phone and TV APKs also include optional hosting.
 
 ## Choose a setup
 
