@@ -803,11 +803,14 @@ fn show_cards(db: &Connection, profile: i64, category: &str) -> ApiResult<Vec<Va
         "SELECT m.show_key AS key, min(m.title) AS title, max(m.poster) AS poster, max(m.backdrop) AS backdrop,
          max(m.year) AS year, count(*) AS episodes, count(DISTINCT m.season) AS seasons,
          sum(CASE WHEN p.watched = 1 THEN 1 ELSE 0 END) AS watched, max(m.added_at) AS added, max(m.rating) AS rating,
-         max(m.genres) AS genres FROM media m LEFT JOIN progress p ON p.media_id = m.id AND p.profile_id = ?
+         max(m.genres) AS genres, max(CASE WHEN m.tmdb_id > 0 THEN m.tmdb_id END) AS tmdbId FROM media m LEFT JOIN progress p ON p.media_id = m.id AND p.profile_id = ?
          WHERE m.missing = 0 AND {visible} {category} AND m.season IS NOT NULL GROUP BY m.show_key ORDER BY m.show_key"
     ), [profile])?;
     for show in &mut shows {
         show["genres"] = decode(&show["genres"], json!([]));
+        if show["tmdbId"].is_null() {
+            show.as_object_mut().unwrap().remove("tmdbId");
+        }
     }
     Ok(shows)
 }

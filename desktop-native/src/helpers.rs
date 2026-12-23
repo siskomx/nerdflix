@@ -223,6 +223,12 @@ pub async fn install_helper(helper: Helper) -> Result<()> {
     Ok(())
 }
 
+/// FFmpeg and FFprobe, when both are installed.
+pub fn media_tools() -> Option<(PathBuf, PathBuf)> {
+    let dirs = tool_dirs();
+    Some((find(&["ffmpeg"], &dirs)?, find(&["ffprobe"], &dirs)?))
+}
+
 fn tool_dirs() -> Vec<PathBuf> {
     let mut dirs = env::var_os("PATH").map_or_else(Vec::new, |path| {
         env::split_paths(&path)

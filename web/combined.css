@@ -26,6 +26,7 @@
 .nf-all .nf-source[data-status=error]{border-color:var(--nf-accent)}
 .nf-all .nf-source button{padding:2px 7px;font-size:12px;min-height:32px}
 .nf-all .nf-notice:empty{display:none}
+.nf-all .nf-warning{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:0 0 10px;padding:8px 12px;border-left:3px solid #e0a030;background:rgba(224,160,48,.12);font-size:14px}
 .nf-all h2{font-size:19px;margin:24px 0 12px}
 .nf-all .nf-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(148px,100%),1fr));gap:16px}
 .nf-all .nf-rail{display:flex;overflow:auto;scroll-snap-type:x proximity;padding:3px 2px 12px}

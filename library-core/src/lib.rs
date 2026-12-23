@@ -175,6 +175,7 @@ fn grouping_key(reference: &Reference, item: &Item) -> String {
     if let Some(tmdb) = &item.tmdb_id {
         match (item.kind, item.season, item.episode) {
             (Kind::Movie, _, _) => return serde_json::json!(["movie", tmdb]).to_string(),
+            (Kind::Show, _, _) => return serde_json::json!(["show", tmdb]).to_string(),
             (Kind::Episode, Some(season), Some(episode)) => {
                 return serde_json::json!(["episode", tmdb, season, episode]).to_string()
             }

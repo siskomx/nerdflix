@@ -8,7 +8,7 @@ pub struct Installer(tokio::sync::Mutex<()>);
 fn sharing(window: &WebviewWindow) -> Result<bool, String> {
     match window.label() {
         "upload" => Ok(false),
-        "sharing" => Ok(true),
+        "sharing" | "setup" => Ok(true),
         _ => Err("Open the local Add to library or sharing window.".into()),
     }
 }

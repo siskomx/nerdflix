@@ -21,6 +21,7 @@ use crate::{
     http::{Access, Api, ApiError, ApiResult, Shared, ok, with_db},
     metadata,
     scanner::{kind, library_dir},
+    trash::Trashed,
 };
 
 pub fn routes(api: &mut Api) {
@@ -98,14 +99,14 @@ async fn remove(
         let path_str = path
             .to_str()
             .ok_or_else(|| ApiError::bad("file is outside the media folders"))?;
-        let current = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM media WHERE id=? AND path=?)",
+        let current = rows(
+            db,
+            "SELECT title, size FROM media WHERE id=? AND path=?",
             params![id, path_str],
-            |row| row.get::<_, bool>(0),
-        )?;
-        if !current {
-            return Err(ApiError::not_found("not found"));
-        }
+        )?
+        .pop()
+        .ok_or_else(|| ApiError::not_found("not found"))?;
+        let mut trashed = None;
         if path.exists() {
             if allowed_root
                 .as_deref()
@@ -113,13 +114,24 @@ async fn remove(
             {
                 return Err(ApiError::bad("file is outside the media folders"));
             }
-            if let Err(error) = fs::remove_file(&path) {
-                return Ok((
-                    StatusCode::CONFLICT,
-                    Json(json!({"error":format!("could not delete the file: {error}")})),
-                )
-                    .into_response());
-            }
+            let mut bases: Vec<PathBuf> = db
+                .prepare(
+                    "SELECT path FROM libraries WHERE substr(?1,1,length(path)+1) IN (path || '/', path || char(92))
+                     ORDER BY length(path) DESC",
+                )?
+                .query_map([path_str], |row| Ok(PathBuf::from(row.get::<_, String>(0)?)))?
+                .collect::<Result<_, _>>()?;
+            bases.extend(dir.clone());
+            let mut moved = match Trashed::file(&path, &bases) {
+                Ok(moved) => moved,
+                Err(error) => {
+                    return Ok((
+                        StatusCode::CONFLICT,
+                        Json(json!({"error":format!("could not delete the file: {error}")})),
+                    )
+                        .into_response());
+                }
+            };
             if let (Some(dir), Some(stem)) = (
                 dir.as_ref(),
                 path.file_stem().and_then(|stem| stem.to_str()),
@@ -132,15 +144,28 @@ async fn remove(
                         |row| row.get::<_, bool>(0),
                     )?;
                     if !exists {
-                        let _ = fs::remove_file(side);
+                        moved.add(&side);
                     }
                 }
             }
+            trashed = Some(moved);
         }
-        let tx = db.transaction()?;
-        tx.execute("DELETE FROM media WHERE id=?", [id])?;
-        tx.execute("DELETE FROM media_fts WHERE rowid=?", [id])?;
-        tx.commit()?;
+        let mut forget = || -> ApiResult<()> {
+            let tx = db.transaction()?;
+            if let Some(trashed) = &trashed {
+                let title = current["title"].as_str().unwrap_or("");
+                trashed.record(&tx, title, current["size"].as_i64().unwrap_or(0))?;
+            }
+            tx.execute("DELETE FROM media WHERE id=?", [id])?;
+            tx.execute("DELETE FROM media_fts WHERE rowid=?", [id])?;
+            Ok(tx.commit()?)
+        };
+        if let Err(error) = forget() {
+            if let Some(trashed) = &trashed {
+                trashed.undo();
+            }
+            return Err(error);
+        }
         Ok(ok().into_response())
     })
     .await

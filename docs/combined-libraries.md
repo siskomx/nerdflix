@@ -14,11 +14,15 @@ Mesh combines results on the client. It does not copy libraries, share credentia
 
 Launch the extracted Windows hybrid package with **Start Nerdflix.cmd**. For a development build, set `NERDFLIX_HYBRID_WEB` to the absolute path of the updated `web` directory before launching the hybrid executable.
 
-Open **Settings · Servers** from the tray. Connect and sign in to remote libraries in client mode first. Choose **Host this device** or **Mesh**, save the mode, then **Start hosting** and grant access to your media. Use **All libraries** in mesh mode to select paired libraries. For LAN sharing, select the private IPv4 address of the local network interface and the port. Revoking a device stops LAN sharing and interrupts remote streams. Enable sharing again when ready.
+Open **Settings · Servers** from the tray. Connect and sign in to remote libraries in client mode first. Choose **Host this device** or **Mesh**, save the mode, then **Start hosting** and grant access to your media. Use **All libraries** in mesh mode to select paired libraries. For LAN sharing, select the private IPv4 address of the local network interface and the port. Revoking a device ends its open streams within seconds. Other devices keep watching.
+
+Sharing returns when Nerdflix starts again, with the same address and port, until you choose **Stop server**. Turn on **Start Nerdflix with Windows and share again** to do this after every sign-in. It is off by default. With FFmpeg installed, the PC converts videos that a guest's player cannot read and serves embedded subtitles.
+
+A saved server can have **Other addresses**, such as its Tailscale name or domain. Nerdflix prefers the home network address and uses another one when that does not answer. Each address asks you to sign in once. Add only addresses of the same server.
 
 ## Web
 
-Serve the updated web assets on each server. Open **Settings → Servers**. Enter a trusted server address including its port and choose **Add server**. Allow the pop-up, sign in if prompted, verify the requesting origin and choose **Allow**. Keep the tab open and choose **All libraries** to browse. You can also return through **Profile → All libraries** (`#/libraries`). Reloading the main page ends the connections. Browsers can combine approved servers. Starting a server requires a hosting-enabled native app.
+Serve the updated web assets on each server. Open **Settings → Servers**. Enter a trusted server address including its port and choose **Add server**. Allow the pop-up, sign in if prompted, verify the requesting origin and choose **Allow**. Keep the tab open and choose **All libraries** to browse. You can also return through **Profile → All libraries** (`#/libraries`). Reloading the main page reconnects by itself while the approved tabs stay open. After you close the browser, choose **Reconnect** in Settings → Servers and approve again. Browsers can combine approved servers. Starting a server requires a hosting-enabled native app.
 
 Approval lets the requesting site read catalog results and progress, open titles, and change your watchlist. Each server keeps its own credentials. Use **Disconnect** to end sharing. Signing out or switching browser profiles also disconnects the link.
 
@@ -33,7 +37,8 @@ Open **Libraries → All libraries** and select the profiles to include. TV keep
 ## Shared behavior
 
 - Home, Continue watching, Watchlist and search use the selected sources. Choose **Retry** on an unavailable library or **Refresh** to update the selected libraries. When you return from playback, the view refreshes the owning source and keeps the rest of the results. A connected browser tab can also notify the view when its saved progress changes.
-- Movies and episodes with matching TMDB IDs group together. Episodes also need matching season and episode numbers. Choose the source under a title before opening it or editing its watchlist status. Items without a reliable match stay separate.
+- **See all** on Movies or Series lists the complete libraries. A warning shows which library is offline or runs an older version.
+- Movies, series and episodes with matching TMDB IDs group together. A series that is on several servers opens one page with the episodes of all of them. Episodes also need matching season and episode numbers. Choose the source under a title before opening it or editing its watchlist status. Items without a reliable match stay separate.
 - Titles open in the source player. Each copy displays the latest progress and Watchlist status from its own server and profile, including rewinds or resets. Finishing a copy can remove it from Continue watching while another copy remains.
 - Use an unlocked adult profile. Admin sessions with an admin PIN are excluded.
 

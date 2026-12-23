@@ -28,12 +28,14 @@ mod recordings;
 mod relay;
 mod remote_access;
 mod remotes;
+mod requests;
 mod ripping;
 mod scanner;
 mod static_web;
 mod storage;
 #[cfg(test)]
 mod tests;
+mod trash;
 mod tv;
 mod vpn;
 mod webhooks;

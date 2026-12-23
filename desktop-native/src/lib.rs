@@ -2,7 +2,7 @@ mod helpers;
 
 pub use helpers::{
     Helper, HelperStatus, can_install_helpers, discover_servers, discover_servers_on,
-    dispatch as run_helper_command, helper_status, install_helper, optical,
+    dispatch as run_helper_command, helper_status, install_helper, media_tools, optical,
 };
 
 pub mod device;

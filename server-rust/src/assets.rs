@@ -321,7 +321,9 @@ async fn asset(
     verify(&state, offset, id, exp, sig).await?;
     let path = kind.file(&state, id);
     if kind == Kind::Download {
-        return resumable(&path, ct, &headers).await;
+        let device = crate::auth::link_of(sig);
+        let response = resumable(&path, ct, &headers).await?;
+        return Ok(crate::playback::while_paired(state, device, response));
     }
     let mut response = local_file(&path, ct).await?;
     if kind == Kind::Trick {

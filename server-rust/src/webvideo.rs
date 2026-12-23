@@ -670,7 +670,7 @@ async fn detail(State(state): State<Shared>, Path(id): Path<String>) -> ApiResul
     } else {
         json!(seasons)
     };
-    data["canPlay"] = json!(enabled(&state) && state.capabilities.transcode);
+    data["canPlay"] = json!(enabled(&state) && state.capabilities.live_transcode());
     Ok(Json(data))
 }
 
@@ -681,7 +681,7 @@ async fn play(
     Json(body): Json<Value>,
 ) -> ApiResult<Response> {
     require_runner(&state)?;
-    if !state.capabilities.transcode {
+    if !state.capabilities.live_transcode() {
         return Err(ApiError::forbidden("This host cannot transcode web video"));
     }
     let (source, row) = load_item(state.clone(), web_id(&id)?).await?;

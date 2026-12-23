@@ -11,7 +11,47 @@ const linkChanges = new EventTarget();
 let incoming, incomingCleanup, active, cancelLink, nextSource = 0;
 let localSource, nextApprovalTab = 0;
 let viewState = {};
+
+// A reload ends every port. The other tabs stay open and ask to come back; only origins that were
+// linked before this reload, in this tab, get an answer.
+const resumeKey = "nf.links.resume";
+let resumable = new Set();
+try { resumable = new Set(JSON.parse(sessionStorage.getItem(resumeKey) || "[]")); sessionStorage.removeItem(resumeKey); } catch {}
+
+// Addresses only. Connecting again still needs approval on the other server.
+const knownKey = () => "nf.links.known." + (getProfile() ?? "");
+function known() {
+  try { return JSON.parse(localStorage.getItem(knownKey()) || "[]").filter(origin => /^https?:\/\//.test(origin)); } catch { return []; }
+}
+function setKnown(origins) {
+  try { localStorage.setItem(knownKey(), JSON.stringify(origins.slice(0, 7))); } catch {}
+}
+
+function suspendLinks() {
+  incomingCleanup?.();
+  incoming?.postMessage({ disconnect: true });
+  incoming = null;
+  if (!links.size) return;
+  resumable = new Set(links.keys());
+  try { sessionStorage.setItem(resumeKey, JSON.stringify([...resumable])); } catch {}
+  for (const link of [...links.values()]) link.suspend();
+  active?.view.reconcile();
+}
+
+function resumeLink(e) {
+  if (e.data !== "nerdflix-link-ready" || !e.source || !resumable.has(e.origin) || links.has(e.origin) || !getToken()) return;
+  const channel = new MessageChannel(), tab = e.source, origin = e.origin;
+  channel.port1.onmessage = ({ data }) => {
+    if (data !== "approved" || !resumable.delete(origin) || links.has(origin)) return channel.port1.close();
+    connectTab(tab, origin, channel.port1);
+  };
+  tab.postMessage("nerdflix-request-link", origin, [channel.port2]);
+}
+window.addEventListener("message", resumeLink);
+
 function disconnectAll() {
+  resumable.clear();
+  try { sessionStorage.removeItem(resumeKey); } catch {}
   cancelLink?.();
   incomingCleanup?.();
   incomingCleanup = null;
@@ -28,7 +68,13 @@ for (const event of ["tokenchange", "profilechange", "signout"]) bus.addEventLis
 window.addEventListener("storage", e => {
   if (!e.key || ["hmp_token", "hmp_profile"].includes(e.key)) disconnectAll();
 });
-window.addEventListener("pagehide", disconnectAll);
+window.addEventListener("pagehide", suspendLinks);
+for (const event of ["tokenchange", "signout"]) bus.addEventListener(event, () => {
+  if (getToken()) return;
+  try {
+    for (const key of Object.keys(localStorage)) if (key.startsWith("nf.links.known.")) localStorage.removeItem(key);
+  } catch {}
+});
 
 function localRequest() {
   const run = librarySession();
@@ -69,6 +115,15 @@ function connectTab(tab, origin, port) {
         }
       });
     },
+    // The page is going away. Leave the other tab open so that it can return.
+    suspend() {
+      for (const done of callbacks.values()) done({ error: "Disconnected" });
+      port.postMessage({ suspend: true });
+      port.close();
+      links.delete(origin);
+      const list = active?.sources;
+      if (list?.includes(link)) list.splice(list.indexOf(link), 1);
+    },
     remove() {
       if (links.get(origin) !== link) return;
       for (const done of callbacks.values()) done({ error: "Disconnected" });
@@ -92,6 +147,7 @@ function connectTab(tab, origin, port) {
     }
   };
   links.set(origin, link);
+  setKnown([origin, ...known().filter(other => other !== origin)]);
   active?.sources.push(link);
   active?.view.refresh(link);
   linkChanges.dispatchEvent(new Event("change"));
@@ -179,7 +235,11 @@ export function manageLinkedServers(session, setLeave) {
   function refresh() {
     list.replaceChildren(...[...links.values()].map(link => h("div", { class: "ep" },
       h("span", { class: "et" }, link.label),
-      btn("Disconnect", "", () => { if (session.isCurrent()) link.remove(); }))));
+      btn("Disconnect", "", () => { if (session.isCurrent()) link.remove(); }))),
+    ...known().filter(origin => !links.has(origin)).map(origin => h("div", { class: "ep" },
+      h("span", { class: "et" }, new URL(origin).host), h("span", { class: "ed" }, "Not connected"),
+      btn("Reconnect", "", () => { address.value = origin; form.requestSubmit(); }),
+      btn("Forget", "", () => { setKnown(known().filter(other => other !== origin)); refresh(); }))));
   }
   function ready(e) {
     if (!pending || e.source !== pending.tab || e.data !== "nerdflix-link-ready" || !session.isCurrent()) return;
@@ -242,7 +302,7 @@ export function manageLinkedServers(session, setLeave) {
     tip.textContent = "Sign in and approve in the new tab.";
   };
   return h("section", { class: "panel" }, h("h2", { class: "sec" }, "Connect another library"),
-    h("p", { class: "note" }, "Enter the address of an existing Nerdflix server to browse its media in All libraries. Approve the connection in the new tab and keep it open."),
+    h("p", { class: "note" }, "Enter the address of an existing Nerdflix server to browse its media in All libraries. Approve the connection in the new tab and keep it open. After you close the browser, reconnect from the list below."),
     form, tip, list, h("a", { class: "btn primary", href: "#/libraries" }, "All libraries"));
 }
 
@@ -252,12 +312,31 @@ export async function approveLibrary(session, setLeave) {
     return h("p", { class: "note" }, "Use an unlocked adult profile to share this library.");
   }
   const opener = window.opener;
+  let trusted, timers = [];
+  function waitForReturn(origin) {
+    box.replaceChildren(h("h1", null, "Waiting for " + origin), h("p", null, "Reconnects when that page has loaded again."));
+    window.addEventListener("message", receive);
+    // A browser slows chained timers in a background tab to one a minute, so set them all now.
+    timers = Array.from({ length: 120 }, (_, second) => setTimeout(() => {
+      if (opener.closed || !session.isCurrent() || second === 119) {
+        stopWaiting();
+        trusted = null;
+        window.removeEventListener("message", receive);
+        box.replaceChildren(h("p", null, "Disconnected. You can close this tab."));
+      } else opener.postMessage("nerdflix-link-ready", origin);
+    }, 500 + second * 1000));
+  }
+  function stopWaiting() {
+    for (const timer of timers) clearTimeout(timer);
+    timers = [];
+  }
   const box = h("section", { class: "panel" }, h("h1", null, "Connect this library"),
     h("p", null, opener ? "Waiting for the requesting tab…" : "Open Settings → Servers & devices on your main server to connect."));
   if (!opener) return box;
   function receive(e) {
     if (e.source !== opener || !/^https?:\/\//.test(e.origin) || e.data !== "nerdflix-request-link" ||
-        !e.ports[0] || !session.isCurrent()) return;
+        !e.ports[0] || !session.isCurrent() || (trusted && e.origin !== trusted)) return;
+    stopWaiting();
     window.removeEventListener("message", receive);
     const port = e.ports[0];
     const finish = () => {
@@ -267,6 +346,7 @@ export async function approveLibrary(session, setLeave) {
     };
     const approve = () => {
       if (!session.isCurrent()) return finish();
+      trusted = e.origin;
       const run = localRequest();
       incoming = port;
       const requests = new Map();
@@ -289,6 +369,12 @@ export async function approveLibrary(session, setLeave) {
         box.replaceChildren(h("p", null, "Disconnected."));
       };
       port.onmessage = async ({ data }) => {
+        if (data?.suspend && session.isCurrent()) {
+          cleanup();
+          if (incoming === port) incoming = incomingCleanup = null;
+          port.close();
+          return waitForReturn(e.origin);
+        }
         if (data?.disconnect || !session.isCurrent()) return close();
         if (Number.isSafeInteger(data?.cancel)) {
           requests.get(data.cancel)?.abort();
@@ -305,14 +391,17 @@ export async function approveLibrary(session, setLeave) {
       port.postMessage("approved");
       box.replaceChildren(h("h1", null, "Library connected"), h("p", null, "Keep this tab open for " + e.origin + "."),
         btn("Disconnect", "", close));
-      opener.focus();
+      if (!returning) opener.focus();
     };
+    // Approved earlier in this tab, by this person, for this same site. Its page only reloaded.
+    const returning = trusted === e.origin;
+    if (returning) return approve();
     box.replaceChildren(h("h1", null, "Share this library?"), h("strong", null, e.origin),
       h("p", null, "Allow this site to browse your catalog, see your progress, open and play titles, and change your watchlist while this tab is open. Approve only a server you trust."),
       h("div", { class: "actions" }, btn("Allow", "primary", approve), btn("Decline", "", finish)));
   }
   window.addEventListener("message", receive);
-  if (!setLeave(() => window.removeEventListener("message", receive))) return box;
+  if (!setLeave(() => { stopWaiting(); window.removeEventListener("message", receive); })) return box;
   // No data is shared before the requester identifies its origin and the user approves.
   opener.postMessage("nerdflix-link-ready", "*");
   return box;

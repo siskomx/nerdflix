@@ -88,6 +88,8 @@
       <h3>Media folders</h3>
       <div class="server-card">
       <p id="media-folder"></p>
+      <p id="conversion"></p>
+      <button id="install-ffmpeg" type="button" hidden>Install FFmpeg</button>
       <ul id="media-libraries" aria-label="WebDAV libraries" hidden></ul>
       <details id="add-media-settings">
       <summary class="server-row">Add read-only WebDAV library <span aria-hidden="true">›</span></summary>
@@ -104,6 +106,7 @@
     </div>
     </div>
     </div>
+    <label class="server-row"><span>Start Nerdflix with Windows and share again</span> <input id="autostart" type="checkbox"></label>
     <details class="server-advanced">
       <summary class="server-row">Advanced settings <span>Network &amp; recordings &nbsp; ›</span></summary>
       <form id="lan-enable" hidden>
@@ -148,6 +151,7 @@
   </select>
   <p id="library-actions" class="server-actions" hidden>
     <button id="rename-library" type="button">Rename server</button>
+    <button id="library-addresses" type="button">Other addresses</button>
     <button id="forget-library" type="button">Forget server</button>
   </p>
   <details><summary>Import from Nerdflix Desktop</summary><p><button id="import" type="button">Import Electron server settings</button></p></details>

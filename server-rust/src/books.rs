@@ -262,7 +262,9 @@ pub fn inventory(root: &Path) -> io::Result<Vec<Scanned>> {
             let ty = entry.file_type()?;
             let path = entry.path();
             if ty.is_dir() {
-                dirs.push(path);
+                if !crate::trash::is_trash(&path) {
+                    dirs.push(path);
+                }
                 continue;
             }
             if !ty.is_file() {

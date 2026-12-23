@@ -17,12 +17,16 @@ const headings = { resume: "Continue Watching", recent: "Recently added", movies
 const sections = { home: ["resume", "recent", "movies", "shows"], resume: ["resume"], watchlist: ["saved"], search: ["results"] };
 const refKey = ({ owner, kind, id }) => JSON.stringify([owner.serverId, owner.profileId, owner.session, kind, id]);
 const groupKey = ({ owner, kind, id }, item) => {
-  if (kind === "movie" && item.tmdbId) return JSON.stringify([kind, item.tmdbId]);
+  if (["movie", "show"].includes(kind) && item.tmdbId) return JSON.stringify([kind, item.tmdbId]);
   if (kind === "episode" && item.tmdbId && item.season != null && item.episode != null) {
     return JSON.stringify([kind, item.tmdbId, item.season, item.episode]);
   }
   return JSON.stringify(["source", owner.serverId, owner.profileId, kind, id]);
 };
+// Views whose rows come from another view of the shared engine.
+const engineModes = { movies: "home", shows: "home", show: "search" };
+const pageSize = 120;
+const older = (a, b) => a.localeCompare(b, "en", { numeric: true }) < 0;
 const positive = value => Number.isSafeInteger(value) && value > 0;
 const ordinal = value => Number.isInteger(value) && value >= 0 && value <= 0xffffffff ? value : null;
 
@@ -72,6 +76,7 @@ export function combinedView(root, sources, controls, { batch, engine, state = {
   root.classList.add("nf-all");
   if (browse) root.classList.add("nf-browse");
   const top = el("div", "nf-top");
+  const warnings = el("div", "nf-warnings");
   const input = el("input");
   input.type = "search";
   input.maxLength = 200;
@@ -87,16 +92,17 @@ export function combinedView(root, sources, controls, { batch, engine, state = {
   let invalidationTimer, restorePage = state.pageOffset;
   const railOffsets = state.railOffsets ??= new Map();
   const selections = state.selections ??= Object.create(null);
-  let mode = state.mode || "home", query = state.query || "", timer, disposed = false, generation = 0;
+  let mode = state.mode || "home", query = state.query || "", timer, disposed = false, generation = 0, limit = pageSize;
   let sourceId = state.sourceId;
   const sourceTabs = new Map();
-  input.value = query;
+  input.value = mode === "search" ? query : "";
   const tabsByMode = new Map();
   function switchTo(next, term = "") {
-    if (!sections[next] && !(browse && ["movies", "shows"].includes(next))) return;
+    if (!sections[next] && !["movies", "shows", "show"].includes(next)) return;
     mode = state.mode = next;
+    limit = pageSize;
     query = state.query = term;
-    input.value = term;
+    input.value = next === "search" ? term : "";
     clearTimeout(timer);
     for (const entry of entries.values()) entry.load?.abort();
     entries.clear();
@@ -132,14 +138,14 @@ export function combinedView(root, sources, controls, { batch, engine, state = {
     tools.append(tabs);
     const management = el("details", "nf-management");
     management.append(el("summary", "", "Manage sources"), status, refresh);
-    root.replaceChildren(top, tools, notice, content, management);
+    root.replaceChildren(top, tools, warnings, notice, content, management);
   } else {
     tools.append(tabs, controls);
-    root.replaceChildren(top, tools, status, notice, content);
+    root.replaceChildren(top, tools, status, warnings, notice, content);
   }
 
   function snapshot(current) {
-    const batchMode = ["movies", "shows"].includes(mode) ? "home" : mode;
+    const batchMode = engineModes[mode] || mode;
     const cards = new Map();
     const ready = sources.flatMap(source => {
       if (browse && sourceId != null && source.id !== sourceId) return [];
@@ -183,12 +189,14 @@ export function combinedView(root, sources, controls, { batch, engine, state = {
   function card(group, variants, section) {
     const wrap = el("article", "nf-title");
     wrap.dataset.group = group.key;
+    const merged = variants.length > 1 && variants[0].item.type === "show";
     const action = () => {
       const declared = selected?.item.presentation?.action;
+      if (mode === "show" && browse?.resumePlayback && selected) return selected.progress?.resumable ? "resume" : "play";
       if (section !== "resume" || !browse?.resumePlayback || !selected) return "details";
       return declared || (selected.progress?.resumable ? "resume" : selected.item.nextUp ? "next" : "details");
     };
-    const open = button("", () => act(action() === "details" ? "open" : "play"));
+    const open = button("", () => merged ? openShow(variants) : act(action() === "details" ? "open" : "play"));
     open.className = "nf-open";
     const picker = el("select");
     const save = button("", () => act("save"));
@@ -249,7 +257,8 @@ export function combinedView(root, sources, controls, { batch, engine, state = {
     }
     function updateButtons() {
       picker.disabled = !!selected && pending.has(refKey(selected.reference));
-      open.disabled = save.disabled = !selected || picker.disabled;
+      save.disabled = !selected || picker.disabled;
+      open.disabled = !merged && save.disabled;
     }
     function choose(index) {
       selected = variants[index];
@@ -279,7 +288,7 @@ export function combinedView(root, sources, controls, { batch, engine, state = {
         [item.year, episode, item.artist, item.resolution];
       open.replaceChildren(poster, el("strong", "", item.title), el("small", "", facts.filter(Boolean).join(" · ")));
       const verb = { resume: "Resume", play: "Play", next: "Play next episode", details: "Open" }[action()] || "Open";
-      open.setAttribute("aria-label", selected ? verb + " " + item.title + " on " + source.label : "Choose a source for " + item.title);
+      open.setAttribute("aria-label", merged ? "Open " + item.title + " from all libraries" : selected ? verb + " " + item.title + " on " + source.label : "Choose a source for " + item.title);
       save.hidden = !selected || item.type === "show";
       save.textContent = watchlist ? "− Watchlist" : "+ Watchlist";
       save.setAttribute("aria-pressed", String(!!watchlist));
@@ -287,7 +296,9 @@ export function combinedView(root, sources, controls, { batch, engine, state = {
     }
     wrap.append(open);
     const index = group.selected ? variants.findIndex(v => refKey(v.reference) === refKey(group.selected)) : -1;
-    if (variants.length > 1 || index < 0) {
+    if (merged) {
+      wrap.append(el("span", "nf-origin", [...new Set(variants.map(v => v.source.label))].join(" · ")));
+    } else if (variants.length > 1 || index < 0) {
       picker.setAttribute("aria-label", "Choose source for " + variants[0].item.title);
       if (index < 0) picker.add(prompt);
       variants.forEach(({ source, item }, i) => picker.add(new Option(source.label + (item.resolution ? " · " + item.resolution : ""), i)));
@@ -311,6 +322,32 @@ export function combinedView(root, sources, controls, { batch, engine, state = {
     return wrap;
   }
 
+  function openShow(variants) {
+    state.show = { title: variants[0].item.title, keys: Object.create(null) };
+    for (const { source, item } of variants) (state.show.keys[source.id] ??= []).push(item.key);
+    switchTo("show", state.show.title);
+    window.scrollTo(0, 0);
+  }
+
+  // A library that is offline or behind is otherwise only visible as missing titles.
+  function renderWarnings() {
+    const list = [];
+    const versions = sources.map(s => entries.get(s.id)?.version).filter(v => typeof v === "string");
+    const newest = versions.reduce((a, b) => older(a, b) ? b : a, "");
+    for (const source of sources) {
+      const entry = entries.get(source.id);
+      if (entry?.error) {
+        const line = el("p", "nf-warning", source.label + " is not available" + (["Unavailable", "Offline"].includes(entry.error) ? "" : " (" + entry.error + ")") + ". Its titles are missing here.");
+        line.append(button("Retry", () => loadSources([source])));
+        list.push(line);
+      } else if (typeof entry?.version === "string" && older(entry.version, newest)) {
+        list.push(el("p", "nf-warning", source.label + " runs an older Nerdflix version" + (entry.version ? " (" + entry.version + ")" : "") +
+          ". Update it to " + newest + " so that everything works together."));
+      }
+    }
+    warnings.replaceChildren(...list);
+  }
+
   async function render() {
     if (disposed) return;
     const current = ++generation;
@@ -332,8 +369,9 @@ export function combinedView(root, sources, controls, { batch, engine, state = {
         sourceTabs.get(source.id).setAttribute("aria-pressed", String(mode === "home" && source.id === sourceId));
       }
       if (device && !device.isConnected && device.parentElement !== tabs) tabs.insertBefore(device, tabsByMode.get("watchlist"));
-      heading.textContent = ({ movies: "Movies", shows: "Series", resume: "Continue Watching" })[mode] || "My Library";
+      heading.textContent = ({ movies: "Movies", shows: "Series", resume: "Continue Watching", show: state.show?.title })[mode] || "My Library";
     }
+    renderWarnings();
     status.replaceChildren();
     for (const source of sources) {
       const entry = entries.get(source.id);
@@ -364,24 +402,46 @@ export function combinedView(root, sources, controls, { batch, engine, state = {
     const rails = [];
     for (const row of result.rows || []) {
       if (["movies", "shows"].includes(mode) && row.section !== mode) continue;
-      const groups = row.groups.flatMap(group => {
+      const first = group => cards.get(row.section)?.get(refKey(group.variants[0].reference))?.item;
+      if (["movies", "shows"].includes(mode)) {
+        row.groups.sort((a, b) => String(first(a)?.title).localeCompare(String(first(b)?.title), undefined, { numeric: true }));
+      } else if (mode === "show") {
+        row.groups.sort((a, b) => first(a)?.season - first(b)?.season || first(a)?.episode - first(b)?.episode);
+      }
+      const seasons = new Map();
+      const groups = row.groups.slice(0, limit).flatMap(group => {
         const variants = group.variants.map(variant => {
           const local = cards.get(row.section)?.get(refKey(variant.reference));
           return local && { ...local, ...variant };
         });
-        return variants.length && variants.every(Boolean) ? [card(group, variants, row.section)] : [];
+        if (!variants.length || !variants.every(Boolean)) return [];
+        const made = card(group, variants, row.section);
+        if (mode === "show") seasons.set(made, variants[0].item.season);
+        return [made];
       });
       if (!groups.length) continue;
+      if (mode === "show") {
+        for (const season of new Set(seasons.values())) {
+          const grid = el("div", "nf-grid");
+          grid.dataset.section = "season-" + season;
+          grid.append(...groups.filter(made => seasons.get(made) === season));
+          next.append(el("h2", "", season == null ? "Episodes" : season === 0 ? "Specials" : "Season " + season), grid);
+        }
+      }
+      const more = row.groups.length > limit ? button("Show more (" + (row.groups.length - limit) + ")", () => { limit += pageSize; render(); }) : null;
+      if (mode === "show") { if (more) next.append(more); continue; }
       const grid = el("div", "nf-grid");
       grid.dataset.section = row.section;
       if (mode === "home") grid.classList.add("nf-rail");
       grid.append(...groups);
       const heading = el("h2", "", headings[row.section]);
-      if (browse && mode === "home" && row.section === "resume" && groups.length > 4) {
+      const all = row.section === "resume" ? groups.length > 4 : ["movies", "shows"].includes(row.section);
+      if (browse && mode === "home" && all) {
         const railHead = el("div", "nf-rail-head");
-        railHead.append(heading, button("See all", () => switchTo("resume")));
+        railHead.append(heading, button("See all", () => switchTo(row.section)));
         next.append(railHead, grid);
       } else next.append(heading, grid);
+      if (more) next.append(more);
       rails.push(grid);
     }
     if (!next.childElementCount) {
@@ -448,9 +508,14 @@ export function combinedView(root, sources, controls, { batch, engine, state = {
       const load = new AbortController();
       const entry = { ...previous, source, load, error: null, done: false };
       entries.set(source.id, entry);
-      const request = { op: ["resume", "movies", "shows"].includes(mode) ? "home" : mode, query };
+      const request = mode === "show" ? { op: "episodes", keys: state.show?.keys[source.id] || [] } :
+        { op: mode === "resume" ? "home" : mode, query };
       Promise.resolve().then(() => {
         if (!load.signal.aborted) return source.call(request, load.signal);
+      }).then(result => {
+        // A linked server with an older web app knows only its home page.
+        if (result?.error !== "Unsupported request" || !engineModes[mode] || load.signal.aborted) return result;
+        return source.call({ op: mode === "show" ? "authorize" : "home" }, load.signal);
       }).then(result => {
         if (disposed || load.signal.aborted || entries.get(source.id) !== entry) return;
         const profileId = result?.profileId;
@@ -462,6 +527,7 @@ export function combinedView(root, sources, controls, { batch, engine, state = {
             entry.owner ??= { serverId: source.coreId ?? source.id, profileId, session: source.session };
             entry.data = result.data;
             entry.profile = result.profile;
+            if (request.op === "home") entry.version = result.version ?? "";
           }
         } else {
           entry.data = null;

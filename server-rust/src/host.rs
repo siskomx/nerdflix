@@ -53,6 +53,11 @@ impl HostCapabilities {
         }
     }
 
+    /// A desktop host with FFmpeg converts files. Live TV there still goes to the player as it is.
+    pub(crate) fn live_transcode(self) -> bool {
+        self.transcode && !self.embedded()
+    }
+
     pub(crate) fn embedded(self) -> bool {
         !self.platform_helpers
     }
@@ -79,6 +84,15 @@ pub struct ServerConfig {
 }
 
 impl ServerConfig {
+    /// Lets a desktop host convert video and read subtitles with the FFmpeg that is installed there.
+    pub fn with_ffmpeg(mut self, ffmpeg: PathBuf, ffprobe: PathBuf) -> Self {
+        self.ffmpeg = ffmpeg.into();
+        self.ffprobe = ffprobe.into();
+        self.encoder = "auto".into();
+        self.capabilities.transcode = true;
+        self
+    }
+
     pub fn local(data_dir: PathBuf, web_dir: PathBuf, media_root: &Path) -> Self {
         Self {
             bind: vec![([127, 0, 0, 1], 0).into()],
@@ -458,8 +472,13 @@ pub async fn start(mut config: ServerConfig) -> Result<ServerHandle> {
     let task = tokio::spawn(async move {
         let background = if !embedded {
             Some(http::start_background(&state))
-        } else if state.capabilities.dvr {
-            Some((crate::recordings::start(&state), Vec::new()))
+        } else if state.capabilities.dvr || state.capabilities.transcode {
+            let recorder = if state.capabilities.dvr {
+                crate::recordings::start(&state)
+            } else {
+                tokio::spawn(async {})
+            };
+            Some((recorder, vec![http::sweep_playback(&state)]))
         } else {
             None
         };
@@ -684,6 +703,67 @@ async fn hybrid_capability_fixture() -> Result<()> {
     assert_eq!(range.status(), StatusCode::PARTIAL_CONTENT);
     assert_eq!(range.text().await?, "234");
     upstream.abort();
+    host.stop().await
+}
+
+/// A PC with FFmpeg converts what a guest's player cannot read, and serves its subtitles.
+#[tokio::test]
+async fn desktop_host_with_ffmpeg_converts_for_lan_guests() -> Result<()> {
+    use serde_json::{Value, json};
+    let fixture = tempfile::tempdir()?;
+    let media = fixture.path().join("media");
+    let data = fixture.path().join("data");
+    std::fs::create_dir(&media)?;
+    std::fs::create_dir(&data)?;
+    let srt = fixture.path().join("in.srt");
+    std::fs::write(&srt, "1\n00:00:00,000 --> 00:00:02,000\nHello\n")?;
+    let made = std::process::Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=s=64x64:d=3",
+            "-i",
+        ])
+        .arg(&srt)
+        .args(["-c:v", "mpeg4", "-c:s", "srt"])
+        .arg(media.join("Old Film (1999).mkv"))
+        .status()?;
+    anyhow::ensure!(made.success());
+    let mut config = ServerConfig::local(data, fixture.path().into(), &media)
+        .with_ffmpeg("ffmpeg".into(), "ffprobe".into());
+    config.encoder = "off".into();
+    config.admin_token = Some("fixture-admin".into());
+    config.local_device_token = Some("fixture-viewer".into());
+    let mut host = start(config).await?;
+    let lan = host.start_lan(([127, 0, 0, 1], 0).into(), |_| None).await?;
+    let client = reqwest::Client::builder().no_proxy().build()?;
+    let local = format!("http://{}", host.status().address);
+    let guest = format!("http://{}", lan.address);
+    let scan = client.post(format!("{local}/api/scan"));
+    scan.bearer_auth("fixture-admin")
+        .json(&json!({}))
+        .send()
+        .await?
+        .error_for_status()?;
+    let offer: Value = client
+        .post(format!("{guest}/api/media/1/playback"))
+        .bearer_auth("fixture-viewer")
+        .json(&json!({}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(offer["mode"], "hls", "{offer}");
+    let get = async |url: &Value| -> Result<String> {
+        let response = client.get(format!("{guest}{}", url.as_str().unwrap()));
+        Ok(response.send().await?.error_for_status()?.text().await?)
+    };
+    assert!(get(&offer["url"]).await?.starts_with("#EXTM3U"));
+    assert!(get(&offer["subtitles"][0]["url"]).await?.contains("Hello"));
     host.stop().await
 }
 

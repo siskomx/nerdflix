@@ -108,6 +108,7 @@ pub(crate) fn allowed(method: &Method, route: Option<&str>) -> bool {
                 | "/live/channels/{id}/playback"
                 | "/pin/verify"
                 | "/profile/pin/verify"
+                | "/requests"
                 | "/profile/tv-open"
                 | "/connect/poll"
                 | "/connect/discover"
@@ -128,7 +129,11 @@ pub(crate) fn allowed(method: &Method, route: Option<&str>) -> bool {
         ),
         Method::DELETE => matches!(
             route,
-            "/continue/{type}/{id}" | "/history" | "/history/{id}" | "/watchlist/{id}"
+            "/continue/{type}/{id}"
+                | "/requests/{id}"
+                | "/history"
+                | "/history/{id}"
+                | "/watchlist/{id}"
         ),
         _ => false,
     }

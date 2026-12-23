@@ -205,7 +205,7 @@ pub(crate) async fn combined_library(
                 "Select Client only or Mesh in Nerdflix Settings to use paired libraries.".into(),
             );
         }
-        let lib = connection
+        let mut lib = connection
             .registry()
             .await?
             .libraries()
@@ -214,23 +214,25 @@ pub(crate) async fn combined_library(
             .cloned()
             .ok_or("Unknown library")?;
         let label = lib.window_label();
-        if app.get_webview_window(&label).is_none() {
+        let moved = lib.has_alternates()
+            && (op == "authorize" || !mesh_peer && op == "home")
+            && !connection.reachable(&lib.origin).await;
+        if moved || app.get_webview_window(&label).is_none() {
             if mesh_peer && op != "authorize" {
                 return Err("Select the signed-in library first".into());
             }
-            if !connection.reachable(&lib.origin).await {
-                return Err("Offline".into());
-            }
+            let found = connection.settle(app, &lib).await.ok_or("Offline")?;
             let _guard = connection.guard.lock().await;
             validate_context(app, mode, local_origin.as_deref()).await?;
-            if !connection
-                .registry()
-                .await?
-                .libraries()
-                .iter()
-                .any(|l| l.id == id)
-            {
-                return Err("Library removed".into());
+            let mut registry = connection.registry().await?;
+            let previous = lib.origin;
+            lib = registry.activate(&id, &found).ok_or("Library removed")?;
+            if lib.origin != previous {
+                registry
+                    .save(&connection.config)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                super::close_stale(app, &lib).await?;
             }
             if app.get_webview_window(&label).is_none() {
                 let dir = lib.browser_directory(&connection.web_data);
@@ -262,7 +264,7 @@ pub(crate) async fn combined_library(
         const name = {session};
         const op = {};
         if (globalThis.__nfCombined?.name !== name) {{
-          if ({mesh_peer} ? op !== "authorize" : !["home","search","watchlist"].includes(op)) return false;
+          if ({mesh_peer} ? op !== "authorize" : !["home","search","watchlist","movies","shows","episodes"].includes(op)) return false;
           globalThis.__nfCombined = {{name, run: ({factory})()}};
         }}
         if ({mesh_peer} && op !== "authorize" && !globalThis.__nfCombined.run.authorized()) return false;
@@ -290,6 +292,8 @@ pub(crate) async fn combined_library(
                 validate_context(app, mode, local_origin.as_deref()).await?;
                 if id == "local" && result.is_object() {
                     result["localOrigin"] = json!(origin);
+                } else if result.is_object() {
+                    result["origin"] = json!(origin);
                 }
                 if op == "open" && result["data"].is_object() {
                     if id != "local" {

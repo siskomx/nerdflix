@@ -100,7 +100,7 @@ try {
   await resume.locator("select option").nth(1).waitFor({ state: "attached" });
   assert.equal(await resume.locator("article").count(), 1);
   await resume.locator("select").selectOption("1");
-  await resume.getByText("7 min in", { exact: true }).waitFor();
+  await resume.getByText("13 min left", { exact: true }).waitFor();
   b.item.progress.pos = 90;
   const alphaReads = a.homeReads, betaReads = b.homeReads;
   if (progressOnly && !executable) {
@@ -126,7 +126,7 @@ try {
   } else {
     await page.getByText("Refresh", { exact: true }).evaluate(button => button.click());
   }
-  await resume.getByText("1 min in", { exact: true }).waitFor();
+  await resume.getByText("19 min left", { exact: true }).waitFor();
   if (progressOnly) {
     assert.equal(a.homeReads, alphaReads);
     assert.equal(b.homeReads, betaReads + 1);
@@ -136,7 +136,7 @@ try {
   await resume.locator('select option[value=""]').waitFor({ state: "attached" });
   assert.equal(await resume.locator(".nf-open").isDisabled(), true);
   await resume.locator("select").selectOption("0");
-  await resume.getByText("3 min in", { exact: true }).waitFor();
+  await resume.getByText("17 min left", { exact: true }).waitFor();
   assert.deepEqual(progressWrites, []);
   assert.deepEqual(writes, []);
   if (progressOnly) {

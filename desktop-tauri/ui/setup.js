@@ -10,6 +10,7 @@ const rememberedLabel = document.querySelector("#remembered-label");
 const libraryActions = document.querySelector("#library-actions");
 const renameLibrary = document.querySelector("#rename-library");
 const forgetLibrary = document.querySelector("#forget-library");
+const libraryAddresses = document.querySelector("#library-addresses");
 const localLibrary = document.querySelector("#local-library");
 const openLocal = document.querySelector("#open-local");
 const stopLocal = document.querySelector("#stop-local");
@@ -111,16 +112,35 @@ function renderHost(state) {
       revoke.textContent = "Revoke access";
       revoke.setAttribute("aria-label", `Revoke access for ${device.name}`);
       revoke.onclick = () => {
-        if (confirm(`Revoke access for “${device.name}”? This also stops home network sharing.`)) {
-          void serverSetting({ kind: "revoke", id: device.id }, "Device revoked. Home network sharing is off.");
+        if (confirm(`Revoke access for “${device.name}”?`)) {
+          void serverSetting({ kind: "revoke", id: device.id }, "Device revoked.");
         }
       };
       row.append(device.name, revoke);
       deviceList.append(row);
     }
   }
+  document.querySelector("#autostart").checked = state.autostart;
+  document.querySelector("#conversion").textContent = state.conversion
+    ? "FFmpeg is installed. Videos that a device cannot play are converted, and subtitles work."
+    : "Install FFmpeg to convert videos that a device cannot play and to show subtitles.";
+  document.querySelector("#install-ffmpeg").hidden = state.conversion !== false;
   window.dispatchEvent(new Event("nerdflix-libraries-changed"));
 }
+document.querySelector("#autostart").addEventListener("change", event =>
+  void serverSetting({ kind: "autostart", enabled: event.target.checked }, event.target.checked
+    ? "Nerdflix starts with Windows and shares again." : "Nerdflix no longer starts with Windows."));
+document.querySelector("#install-ffmpeg").addEventListener("click", async event => {
+  event.target.disabled = true;
+  localStatus.textContent = "Installing FFmpeg…";
+  try {
+    localStatus.textContent = await invoke("install_helper", { helper: "ffmpeg" })
+      ? "FFmpeg is installed. Stop and start the server to use it." : "";
+  } catch (error) {
+    localStatus.textContent = String(error);
+  } finally { event.target.disabled = false; }
+});
+window.addEventListener("nerdflix-host-changed", () => void serverSetting({ kind: "status" }));
 
 const pairProfile = document.querySelector("#pair-profile");
 // Guest comes first and is the default. An empty value asks the host to create it.
@@ -200,7 +220,7 @@ approveForm.addEventListener("submit", async event => {
 
 function setBusy(busy) {
   button.disabled = importButton.disabled = find.disabled = remembered.disabled = busy;
-  renameLibrary.disabled = forgetLibrary.disabled = busy;
+  renameLibrary.disabled = forgetLibrary.disabled = libraryAddresses.disabled = busy;
   for (const result of servers.querySelectorAll("button")) result.disabled = busy;
 }
 
@@ -226,9 +246,9 @@ async function loadRemembered() {
   const selected = remembered.value;
   const libraries = await invoke("remembered_servers").catch(() => []);
   remembered.options.length = 1;
-  for (const { id, origin, label } of libraries) {
+  for (const { id, origin, label, alternates } of libraries) {
     const option = new Option(label === origin ? origin : `${label} (${origin})`, id);
-    Object.assign(option.dataset, { origin, label });
+    Object.assign(option.dataset, { origin, label, alternates: (alternates ?? []).join(", ") });
     remembered.add(option);
   }
   remembered.value = libraries.some(library => library.id === selected) ? selected : "";
@@ -263,12 +283,12 @@ remembered.addEventListener("change", () => {
   address.focus();
 });
 
-async function manageLibrary(id, label) {
+async function manageLibrary(id, label, addresses = null) {
   clearTimeout(retry);
   setBusy(true);
   try {
-    await invoke("manage_saved_library", { id, label });
-    status.textContent = label === null ? "Server forgotten on this device." : "Server renamed.";
+    await invoke("manage_saved_library", { id, label, addresses });
+    status.textContent = addresses ? "Addresses saved." : label === null ? "Server forgotten on this device." : "Server renamed.";
     await loadRemembered();
     return true;
   } catch (error) {
@@ -284,6 +304,14 @@ renameLibrary.addEventListener("click", () => {
   if (!option?.value) return;
   const label = prompt("Server name", option.dataset.label)?.trim();
   if (label) void manageLibrary(option.value, label);
+});
+
+libraryAddresses.addEventListener("click", () => {
+  const option = remembered.selectedOptions[0];
+  if (!option?.value) return;
+  const entered = prompt("Other addresses of this same server, separated by commas. For example its Tailscale name or domain. " +
+    "Nerdflix uses the one that answers. Each address asks you to sign in once.", option.dataset.alternates);
+  if (entered !== null) void manageLibrary(option.value, null, entered.split(",").map(value => value.trim()).filter(Boolean));
 });
 
 forgetLibrary.addEventListener("click", async () => {

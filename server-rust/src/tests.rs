@@ -1037,3 +1037,174 @@ pub(crate) fn paired_device(state: &http::Shared, token: &str) -> crate::auth::P
     .unwrap();
     state.auth.authenticate(&db, token).unwrap().unwrap()
 }
+
+/// Sends one request and returns its JSON.
+async fn call(router: &Router, token: &str, method: &str, path: &str, body: Value) -> Value {
+    let body = (!body.is_null()).then_some(body);
+    json_body(
+        request(router, method, path, Some(token), body).await,
+        StatusCode::OK,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_profile_sees_only_the_libraries_chosen_for_it() {
+    let work = TempDir::new().unwrap();
+    let router = app(&work);
+    let profile = new_profile(&router).await;
+    let (guest, _) = pair(&router, profile).await;
+    let admin = "test-admin";
+    let folder = |name: &str| {
+        let path = work.path().join(name);
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join(format!("{name} (2001).mp4")), b"x").unwrap();
+        json!({ "path": name })
+    };
+    let films = call(&router, admin, "POST", "/api/libraries", folder("Films")).await;
+    let secret = call(&router, admin, "POST", "/api/libraries", folder("Secret")).await;
+    call(&router, admin, "POST", "/api/scan", json!({})).await;
+    let titles = async || {
+        let movies = call(&router, &guest, "GET", "/api/movies", Value::Null).await;
+        let names = movies["items"].as_array().unwrap().iter();
+        let mut names: Vec<_> = names
+            .map(|m| m["title"].as_str().unwrap().to_owned())
+            .collect();
+        names.retain(|name| name != "The Fixture");
+        names.sort();
+        names
+    };
+    assert_eq!(titles().await, ["Films", "Secret"]);
+    let limits = format!("/api/profiles/{profile}");
+    let only = json!({ "libraryIds": [films["id"]] });
+    call(&router, admin, "PUT", &limits, only.clone()).await;
+    assert_eq!(titles().await, ["Films"]);
+    let hidden = "/api/search?q=Secret";
+    let found = call(&router, &guest, "GET", hidden, Value::Null).await;
+    assert_eq!(found["items"], json!([]));
+    // Other settings leave the choice alone.
+    call(&router, admin, "PUT", &limits, json!({ "maxStreams": 1 })).await;
+    assert_eq!(titles().await, ["Films"]);
+    for (path, body) in [
+        ("/api/profiles/1", only.clone()),
+        (limits.as_str(), json!({ "libraryIds": [999] })),
+        (limits.as_str(), json!({ "libraryIds": "all" })),
+    ] {
+        let refused = request(&router, "PUT", path, Some(admin), Some(body)).await;
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    }
+    // A removed library does not turn "only this one" into "everything".
+    let films = format!("/api/libraries/{}", films["id"]);
+    call(&router, admin, "DELETE", &films, Value::Null).await;
+    assert!(titles().await.is_empty());
+    call(
+        &router,
+        admin,
+        "PUT",
+        &limits,
+        json!({ "libraryIds": null }),
+    )
+    .await;
+    assert_eq!(titles().await, ["Secret"]);
+    assert!(secret["id"].is_i64());
+}
+
+#[tokio::test]
+async fn a_deleted_title_waits_in_the_trash_and_can_come_back() {
+    let work = TempDir::new().unwrap();
+    let router = app(&work);
+    let admin = "test-admin";
+    let film = work.path().join("Dune (1984).mp4");
+    let subtitle = work.path().join("Dune (1984).en.srt");
+    std::fs::write(&film, b"film").unwrap();
+    std::fs::write(&subtitle, b"text").unwrap();
+    call(&router, admin, "POST", "/api/scan", json!({})).await;
+    let find = async || {
+        let movies = call(&router, admin, "GET", "/api/movies", Value::Null).await;
+        let movie = movies["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["title"] == "Dune");
+        movie.map(|m| m["id"].as_i64().unwrap())
+    };
+    let path = format!("/api/media/{}", find().await.unwrap());
+    call(&router, admin, "DELETE", &path, Value::Null).await;
+    assert!(!film.exists() && !subtitle.exists());
+    // A scan does not find it in the trash.
+    call(&router, admin, "POST", "/api/scan", json!({})).await;
+    assert_eq!(find().await, None);
+    let trash = call(&router, admin, "GET", "/api/trash", Value::Null).await;
+    assert_eq!(trash[0]["title"], "Dune");
+    let entry = format!("/api/trash/{}", trash[0]["id"]);
+    let restore = format!("{entry}/restore");
+
+    let (guest, _) = pair(&router, new_profile(&router).await).await;
+    for (method, path) in [
+        ("GET", "/api/trash"),
+        ("POST", &restore),
+        ("DELETE", &entry),
+    ] {
+        let body = (method == "POST").then(|| json!({}));
+        let refused = request(&router, method, path, Some(&guest), body).await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    }
+    // Never write over a file that took its place.
+    std::fs::write(&film, b"newer").unwrap();
+    let refused = request(&router, "POST", &restore, Some(admin), Some(json!({}))).await;
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    assert_eq!(std::fs::read(&film).unwrap(), b"newer");
+    std::fs::remove_file(&film).unwrap();
+
+    call(&router, admin, "POST", &restore, json!({})).await;
+    assert_eq!(std::fs::read(&film).unwrap(), b"film");
+    assert!(subtitle.exists());
+    let path = format!("/api/media/{}", find().await.unwrap());
+    call(&router, admin, "DELETE", &path, Value::Null).await;
+    let trash = call(&router, admin, "GET", "/api/trash", Value::Null).await;
+    let entry = format!("/api/trash/{}", trash[0]["id"]);
+    call(&router, admin, "DELETE", &entry, Value::Null).await;
+    assert!(!film.exists() && !work.path().join(crate::trash::FOLDER).exists());
+}
+
+#[tokio::test]
+async fn viewers_request_titles_and_only_the_admin_decides() {
+    let work = TempDir::new().unwrap();
+    let router = app(&work);
+    let admin = "test-admin";
+    let profile = new_profile(&router).await;
+    let (guest, _) = pair(&router, profile).await;
+    let (other, _) = pair(&router, new_profile(&router).await).await;
+    let url = "/api/requests";
+    let wish = json!({ "title": " Heat ", "year": 1995 });
+    let made = call(&router, &guest, "POST", url, wish.clone()).await;
+    let entry = format!("{url}/{}", made["id"]);
+    for (body, status) in [
+        (wish, StatusCode::CONFLICT),
+        (json!({ "title": " " }), StatusCode::BAD_REQUEST),
+        (
+            json!({ "title": "Heat", "year": 3 }),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let refused = request(&router, "POST", url, Some(&guest), Some(body)).await;
+        assert_eq!(refused.status(), status);
+    }
+    let list = async |token: &str| call(&router, token, "GET", url, Value::Null).await;
+    assert_eq!(list(&other).await, json!({ "manage": false, "items": [] }));
+    assert_eq!(list(admin).await["items"][0]["title"], "Heat");
+    let approve = json!({ "status": "approved" });
+    let refused = request(&router, "PUT", &entry, Some(&guest), Some(approve.clone())).await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    let refused = request(&router, "DELETE", &entry, Some(&other), None).await;
+    assert_eq!(refused.status(), StatusCode::NOT_FOUND);
+    call(&router, admin, "PUT", &entry, approve).await;
+    let mine = &list(&guest).await["items"];
+    assert_eq!(
+        (&mine[0]["status"], &mine[0]["available"]),
+        (&json!("approved"), &json!(false))
+    );
+    std::fs::write(work.path().join("Heat (1995).mp4"), b"x").unwrap();
+    call(&router, admin, "POST", "/api/scan", json!({})).await;
+    assert_eq!(list(&guest).await["items"][0]["available"], true);
+}

@@ -39,7 +39,7 @@ export default function librarySession() {
   }
   function shows(rows) {
     return (Array.isArray(rows) ? rows : []).filter(i => i && typeof i.key === "string")
-      .map(i => ({ type: "show", key: i.key, title: i.title, poster: i.poster, year: i.year }));
+      .map(i => ({ type: "show", key: i.key, title: i.title, poster: i.poster, year: i.year, tmdbId: i.tmdbId }));
   }
   async function request(command, signal) {
     try {
@@ -54,18 +54,27 @@ export default function librarySession() {
         return { error: "Profile changed" };
       }
       owner = me.profile;
-      const { op, id, key, query, saved } = command;
-      let data;
+      const { op, id, key, keys, query, saved } = command;
+      let data, version;
       if (op === "authorize") {
         data = {};
       } else if (op === "home") {
         await globalThis.nerdflixProgressPending;
-        const h = await read("/api/home");
+        const [h, server] = await Promise.all([read("/api/home"),
+          read("/api/version").catch(() => ({ version: "" }))]); // servers before 0.2.9 have no version route
+        version = server.version;
         data = { resume: items(h.continueWatching), recent: items(h.recentlyAdded),
           movies: items(h.movies), shows: shows(h.shows) };
       } else if (op === "search" && typeof query === "string" && query.trim() && query.length <= 200) {
         const r = await read("/api/search?q=" + encodeURIComponent(query));
         data = { results: [...items(r.items), ...shows(r.shows)] };
+      } else if (op === "movies") {
+        data = { movies: items((await read("/api/movies")).items) };
+      } else if (op === "shows") {
+        data = { shows: shows(await read("/api/shows")) };
+      } else if (op === "episodes" && Array.isArray(keys) && keys.length <= 20 && keys.every(k => typeof k === "string" && k)) {
+        const found = await Promise.all(keys.map(k => read("/api/shows/" + encodeURIComponent(k))));
+        data = { results: items(found.flatMap(show => show.seasons.flatMap(season => season.episodes))) };
       } else if (op === "watchlist") {
         data = { saved: items(await read("/api/watchlist")).map(i => ({ ...i, watchlist: true })) };
       } else if (op === "save" && validId(id) && typeof saved === "boolean") {
@@ -81,7 +90,7 @@ export default function librarySession() {
         window.dispatchEvent(new CustomEvent("nerdflix:library-play", { detail: { item, action: command.action } }));
         data = {};
       } else return { error: "Unsupported request" };
-      return current() ? { data, profile: me.profileName, profileId: String(me.profile) } : { error: "Profile changed" };
+      return current() ? { data, version, profile: me.profileName, profileId: String(me.profile) } : { error: "Profile changed" };
     } catch (error) {
       return { error: error.message === "Sign in again" ? error.message : "Unavailable" };
     }

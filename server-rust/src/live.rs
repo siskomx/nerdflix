@@ -238,7 +238,7 @@ async fn playback(
     let lan = lan.is_some();
     let stream = resolve_channel(state.clone(), id, !lan).await?;
     let body = body.map_or(Value::Null, |Json(body)| body);
-    if !state.capabilities.transcode
+    if !state.capabilities.live_transcode()
         && body["transport"] == "mpegts"
         && body["audio"].is_null()
         && body["sub"].is_null()
@@ -277,7 +277,7 @@ async fn playback(
         )
         .into_response());
     }
-    if lan || !state.capabilities.transcode {
+    if lan || !state.capabilities.live_transcode() {
         return Err(ApiError::forbidden(
             "this host can play live TV only in a client with direct MPEG-TS support",
         ));
@@ -323,13 +323,14 @@ async fn transport_stream(
     method: Method,
 ) -> ApiResult<Response> {
     let device = crate::auth::link_of(&ticket.sig);
+    let watch = state.clone();
     let signed = with_db(state.clone(), move |db, state| {
         Ok(state
             .auth
             .verify_live_transport(db, id, ticket.exp, &ticket.sig)?)
     })
     .await?;
-    if state.capabilities.transcode || !signed {
+    if state.capabilities.live_transcode() || !signed {
         return Err(ApiError::forbidden("invalid live stream ticket"));
     }
     if method != Method::GET {
@@ -357,16 +358,7 @@ async fn transport_stream(
     let stream = async_stream::stream! {
         let _tuner = tuner;
         yield Ok(first);
-        let mut checked = std::time::Instant::now();
         loop {
-            // A live stream has no end of its own, so notice when its device is revoked.
-            if let Some(link) = device && checked.elapsed() >= Duration::from_secs(5) {
-                let paired = with_db(state.clone(), move |db, _| Ok(crate::auth::link_active(db, link)?));
-                if !matches!(paired.await, Ok(true)) {
-                    break;
-                }
-                checked = std::time::Instant::now();
-            }
             match transport.packets().await {
                 Ok(Some(bytes)) => yield Ok(bytes),
                 Ok(None) => break,
@@ -377,14 +369,16 @@ async fn transport_stream(
             }
         }
     };
-    Ok((
+    let response = (
         [
             ("content-type", "video/mp2t"),
             ("cache-control", "private, no-store"),
         ],
         Body::from_stream(stream),
     )
-        .into_response())
+        .into_response();
+    // A live stream has no end of its own.
+    Ok(crate::playback::while_paired(watch, device, response))
 }
 
 async fn icy_title(stream: Stream) -> Option<String> {
@@ -2102,7 +2096,7 @@ mod parity_tests {
             .execute("DELETE FROM devices", [])
             .unwrap();
         let ended = tokio::time::timeout(Duration::from_secs(10), &mut body).await;
-        assert!(ended.expect("the stream must end").is_ok());
+        assert!(ended.expect("the stream must end").is_err());
     }
 
     #[tokio::test]

@@ -117,3 +117,25 @@ fn normalizes_search_without_reranking_server_results() {
         200
     );
 }
+
+#[test]
+fn a_series_on_two_servers_is_one_group_only_with_the_same_tmdb_id() {
+    let source = |server: &str, tmdb: serde_json::Value| {
+        serde_json::json!({
+            "owner": { "serverId": server, "profileId": "1", "session": "s" },
+            "rows": { "shows": [{ "kind": "show", "id": "star show", "tmdbId": tmdb,
+                "season": null, "episode": null, "progress": null }] }
+        })
+    };
+    for (other, groups) in [(serde_json::json!("888"), 1), (serde_json::json!(null), 2)] {
+        let request = serde_json::json!({ "version": 1, "generation": 1, "mode": "home",
+            "sources": [source("a", serde_json::json!("888")), source("b", other)] });
+        let result = nerdflix_library_core::batch_json(&request.to_string());
+        let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(
+            result["rows"][3]["groups"].as_array().unwrap().len(),
+            groups,
+            "{result}"
+        );
+    }
+}

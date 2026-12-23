@@ -119,10 +119,15 @@ async function openBrowse(tab) {
   const origin = localOrigin(choices);
   function sourceFor(library) {
     const session = crypto.randomUUID();
-    return { ...library, label: library.id === "local" ? "This PC" : library.label, session, call(request) {
+    const source = { ...library, label: library.id === "local" ? "This PC" : library.label, session, call(request) {
       return invoke("combined_library", { id: library.id, session, request, mode, localOrigin: origin })
+        .then(result => {
+          if (result?.origin) source.origin = result.origin; // it may have moved to its other address
+          return result;
+        })
         .catch(error => ({ error: String(error) }));
     } };
+    return source;
   }
   const sources = selected.map(id => sourceFor(choices.find(library => library.id === id)));
   const controls = document.createElement("div");

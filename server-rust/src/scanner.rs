@@ -300,7 +300,9 @@ fn inventory(root: &Path, category: &str) -> io::Result<Vec<Scanned>> {
             let file_type = entry.file_type()?;
             let path = entry.path();
             if file_type.is_dir() {
-                dirs.push(path);
+                if !crate::trash::is_trash(&path) {
+                    dirs.push(path);
+                }
             } else if file_type.is_file() {
                 let Some(kind) = kind(&path).filter(|kind| {
                     category.is_empty()
@@ -601,7 +603,7 @@ async fn scan(
     if state.capabilities.embedded() {
         return scan_once(state).await;
     }
-    state.scans.run(scan_once(state.clone())).await
+    rescan(&state).await
 }
 
 #[tokio::test]
@@ -620,6 +622,10 @@ async fn simultaneous_scans_share_a_result_but_later_requests_rescan() {
         .run(async { Ok((StatusCode::OK, Json(json!(43)))) })
         .await;
     assert_eq!(next.unwrap().1.0, json!(43));
+}
+
+pub async fn rescan(state: &Shared) -> ScanResult {
+    state.scans.run(scan_once(state.clone())).await
 }
 
 async fn scan_once(state: Shared) -> ScanResult {
@@ -787,7 +793,9 @@ async fn scan_once(state: Shared) -> ScanResult {
         }
     }
     let mut probed = 0;
-    for row in pending.into_iter().filter(|_| state.capabilities.transcode) {
+    // A desktop host answers its scan at once and reads each file when it is first played.
+    let probe_now = state.capabilities.transcode && !state.capabilities.embedded();
+    for row in pending.into_iter().filter(|_| probe_now) {
         if let Some(path) = row["path"].as_str().map(PathBuf::from) {
             if probe(state.clone(), row, &path).await?["probed"] != 1 {
                 break;
@@ -1046,6 +1054,12 @@ async fn remove_library(
             .ok_or_else(ApiError::missing)?;
         let prefix = root_prefix(&path);
         tx.execute("DELETE FROM libraries WHERE id = ?", [id])?;
+        // SQLite can reuse this ID, so do not leave it on any profile's list.
+        tx.execute(
+            "UPDATE profiles SET library_ids = (SELECT json_group_array(value) FROM json_each(library_ids)
+             WHERE value <> ?) WHERE library_ids IS NOT NULL",
+            [id],
+        )?;
         for table in ["media", "books", "photos", "comics", "games"] {
             let exists: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = ?)",

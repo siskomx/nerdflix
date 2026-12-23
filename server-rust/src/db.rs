@@ -98,6 +98,7 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
             ("max_height", "INTEGER"),
             ("hours_from", "INTEGER"),
             ("hours_to", "INTEGER"),
+            ("library_ids", "TEXT"),
         ],
     )?;
     add_columns(

@@ -242,7 +242,9 @@ pub fn inventory(root: &Path, kind: Kind) -> io::Result<Vec<Entry>> {
             let ext = extension(&path);
             let ty = entry.file_type()?;
             if ty.is_dir() {
-                paths.push(path);
+                if !crate::trash::is_trash(&path) {
+                    paths.push(path);
+                }
                 continue;
             }
             if !ty.is_file() {
@@ -345,9 +347,15 @@ pub fn store(
     tx.commit()
 }
 
+/// The libraries a profile may see: none that belong to another profile, and only the chosen ones when
+/// the admin picked some. With nested libraries the innermost one decides.
 pub fn private_libraries(path: &str, profile: i64) -> String {
+    let inside = format!("substr({path},1,length(l.path)+1) IN (l.path || '/',l.path || char(92))");
     format!("NOT EXISTS (SELECT 1 FROM libraries l WHERE l.owner_profile IS NOT NULL AND l.owner_profile <> {profile}
-        AND substr({path},1,length(l.path)+1) IN (l.path || '/',l.path || char(92)))")
+        AND {inside})
+        AND ((SELECT library_ids FROM profiles WHERE id = {profile}) IS NULL
+          OR coalesce((SELECT l.id FROM libraries l WHERE {inside} ORDER BY length(l.path) DESC LIMIT 1)
+            IN (SELECT value FROM profiles, json_each(profiles.library_ids) WHERE profiles.id = {profile}), 0))")
 }
 
 pub fn category(path: &str, filter: &HashMap<String, String>) -> String {

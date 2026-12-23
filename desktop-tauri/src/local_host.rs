@@ -37,6 +37,9 @@ pub enum SettingsAction {
         port: u16,
     },
     DisableLan,
+    Autostart {
+        enabled: bool,
+    },
     Approve {
         code: String,
         /// None pairs to a separate Guest profile, created on first use.
@@ -59,6 +62,9 @@ pub struct Settings {
     lan_addresses: Vec<Ipv4Addr>,
     devices: Option<Vec<Device>>,
     profiles: Option<Vec<Device>>,
+    /// None while stopped. Otherwise whether FFmpeg is there to convert videos.
+    conversion: Option<bool>,
+    autostart: bool,
 }
 
 /// A paired device or a profile: both are an ID and a name here.
@@ -101,6 +107,7 @@ pub async fn settings(app: &AppHandle, action: SettingsAction) -> Result<Setting
     match action {
         SettingsAction::Status => {}
         SettingsAction::Mode { mode } => set_mode(app, &mut state, mode).await?,
+        SettingsAction::Autostart { enabled } => set_autostart(enabled).await?,
         SettingsAction::Setup { mode } => {
             set_mode(app, &mut state, mode).await?;
             if mode == HostMode::Server {
@@ -121,11 +128,15 @@ pub async fn settings(app: &AppHandle, action: SettingsAction) -> Result<Setting
                     let address = address
                         .or_else(|| nerdflix_server::host_addresses().into_iter().next())
                         .ok_or("Choose a network address in Advanced network settings.")?;
-                    host.enable_lan(address, port, "nerdflix-windows")
+                    let lan = host.enable_lan(address, port, "nerdflix-windows")
                         .await
                         .map_err(|_| "Could not listen on that private or Tailscale IPv4 interface and port.")?;
+                    remember_sharing(app, Some((address, lan.address.port()))).await?;
                 }
-                SettingsAction::DisableLan => disable_lan(host).await?,
+                SettingsAction::DisableLan => {
+                    remember_sharing(app, None).await?;
+                    disable_lan(host).await?
+                }
                 SettingsAction::Approve { code, profile } => {
                     if host.status().lan.is_none() {
                         return Err("Turn on home network sharing first.".into());
@@ -155,8 +166,7 @@ pub async fn settings(app: &AppHandle, action: SettingsAction) -> Result<Setting
                     if !admin.devices().await?.iter().any(|device| device.id == id) {
                         return Err("Choose a paired device.".into());
                     }
-                    // End current LAN streams before removing the device's access.
-                    disable_lan(host).await?;
+                    // The host ends this device's open streams itself. Others keep watching.
                     admin
                         .request(Method::DELETE, &format!("devices/{id}"))
                         .send()
@@ -168,6 +178,7 @@ pub async fn settings(app: &AppHandle, action: SettingsAction) -> Result<Setting
                 }
                 SettingsAction::Mode { .. }
                 | SettingsAction::Setup { .. }
+                | SettingsAction::Autostart { .. }
                 | SettingsAction::Status => unreachable!(),
             }
         }
@@ -212,6 +223,11 @@ pub async fn settings(app: &AppHandle, action: SettingsAction) -> Result<Setting
             .map(|library| library.address)
             .collect(),
         title_count,
+        conversion: current
+            .as_ref()
+            .filter(|_| running)
+            .map(|status| status.capabilities.transcode),
+        autostart: autostart().await,
         lan: current.and_then(|status| status.lan),
         lan_addresses: if running {
             nerdflix_server::host_addresses()
@@ -231,6 +247,7 @@ async fn set_mode(app: &AppHandle, state: &mut State, mode: HostMode) -> Result<
     crate::sharing_resume::save(&data.join("mode.bin"), &mode).await?;
     state.mode = mode;
     if mode == HostMode::Client {
+        forget_sharing(app).await;
         stop_host(app, state).await?;
     } else if mode == HostMode::Server {
         let connection = app.state::<crate::Connection>();
@@ -240,6 +257,124 @@ async fn set_mode(app: &AppHandle, state: &mut State, mode: HostMode) -> Result<
         }
     }
     Ok(())
+}
+
+/// Exists while this PC shares its library, so that sharing returns after a restart.
+#[derive(Default, Deserialize, Serialize)]
+struct Sharing {
+    lan: Option<(Ipv4Addr, u16)>,
+}
+
+async fn remember_sharing(app: &AppHandle, lan: Option<(Ipv4Addr, u16)>) -> Result<(), String> {
+    let path = data_directory(app)?.join("running.bin");
+    crate::sharing_resume::save(&path, &Sharing { lan }).await
+}
+
+pub async fn forget_sharing(app: &AppHandle) {
+    if let Ok(data) = data_directory(app) {
+        let _ = crate::sharing_resume::clear(&data.join("running.bin")).await;
+    }
+}
+
+/// The saved address, or one on the same kind of network after the router gave out a new one.
+fn sharing_address(saved: Ipv4Addr, current: &[Ipv4Addr], waited: bool) -> Option<Ipv4Addr> {
+    let tailnet = nerdflix_server::is_tailnet;
+    current
+        .iter()
+        .find(|address| **address == saved)
+        .or_else(|| {
+            current
+                .iter()
+                .find(|address| waited && tailnet(**address) == tailnet(saved))
+        })
+        .copied()
+}
+
+pub async fn resume(app: AppHandle) {
+    let Some(state) = app.try_state::<LocalHost>() else {
+        return;
+    };
+    let Ok(data) = data_directory(&app) else {
+        return;
+    };
+    if state.mode().await == HostMode::Client {
+        return;
+    }
+    let Ok(Some(saved)) = crate::sharing_resume::load::<Sharing>(&data.join("running.bin")).await
+    else {
+        return;
+    };
+    if let Err(error) = open_host(&app, None, None, true).await {
+        eprintln!("Could not resume sharing: {error}");
+        return;
+    }
+    // Right after sign-in the network can still be starting.
+    for attempt in 0..24 {
+        let Some((address, port)) = saved.lan else {
+            break;
+        };
+        let mut state = state.0.lock().await;
+        let Some(host) = state.host.as_mut().filter(|host| {
+            let status = host.status();
+            status.running && status.lan.is_none()
+        }) else {
+            break;
+        };
+        let current = nerdflix_server::host_addresses();
+        if let Some(address) = sharing_address(address, &current, attempt >= 6)
+            && host
+                .enable_lan(address, port, "nerdflix-windows")
+                .await
+                .is_ok()
+        {
+            break;
+        }
+        drop(state);
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+    if let Some(window) = app.get_webview_window("setup") {
+        let _ = window.eval("window.dispatchEvent(new Event('nerdflix-host-changed'))");
+    }
+}
+
+const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+
+async fn registry_tool(args: &[&str]) -> bool {
+    tokio::process::Command::new("reg.exe")
+        .args(args)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .status()
+        .await
+        .is_ok_and(|status| status.success())
+}
+
+async fn autostart() -> bool {
+    registry_tool(&["query", RUN_KEY, "/v", "Nerdflix"]).await
+}
+
+async fn set_autostart(enabled: bool) -> Result<(), String> {
+    let done = if enabled {
+        let app = std::env::current_exe().map_err(|_| "Could not find the Nerdflix program.")?;
+        let start = format!("\"{}\" --background", app.display());
+        registry_tool(&["add", RUN_KEY, "/v", "Nerdflix", "/d", &start, "/f"]).await
+    } else {
+        !autostart().await || registry_tool(&["delete", RUN_KEY, "/v", "Nerdflix", "/f"]).await
+    };
+    done.then_some(())
+        .ok_or_else(|| "Windows did not accept the startup setting.".into())
+}
+
+#[cfg(test)]
+#[test]
+fn sharing_resumes_on_the_same_kind_of_network() {
+    let [home, moved] = [5, 9].map(|last| Ipv4Addr::new(192, 0, 2, last));
+    let tailnet = Ipv4Addr::new(100, 101, 1, 1);
+    assert_eq!(sharing_address(home, &[tailnet, home], false), Some(home));
+    assert_eq!(sharing_address(home, &[tailnet, moved], false), None);
+    assert_eq!(sharing_address(home, &[tailnet, moved], true), Some(moved));
+    assert_eq!(sharing_address(tailnet, &[moved], true), None);
 }
 
 async fn disable_lan(host: &mut nerdflix_server::ServerHandle) -> Result<(), String> {
@@ -450,7 +585,7 @@ pub fn enabled(app: &tauri::App) -> bool {
 }
 
 pub async fn show(app: &AppHandle) -> Result<(), String> {
-    if !open_host(app, None, None).await? {
+    if !open_host(app, None, None, false).await? {
         choose(app).await?;
     }
     Ok(())
@@ -529,7 +664,7 @@ async fn choose(app: &AppHandle) -> Result<(), String> {
         let _ = send.send(chosen.and_then(|selection| selection.into_path().ok()));
     });
     if let Some(folder) = receive.await.unwrap_or_default() {
-        open_host(app, Some(folder), None).await?;
+        open_host(app, Some(folder), None, false).await?;
     }
     Ok(())
 }
@@ -657,13 +792,14 @@ fn data_directory(app: &AppHandle) -> Result<PathBuf, String> {
 
 pub async fn add_webdav(app: &AppHandle, mut library: LocalWebDav) -> Result<(), String> {
     library.normalize()?;
-    open_host(app, None, Some(library)).await.map(|_| ())
+    open_host(app, None, Some(library), false).await.map(|_| ())
 }
 
 async fn open_host(
     app: &AppHandle,
     folder: Option<PathBuf>,
     library: Option<LocalWebDav>,
+    background: bool,
 ) -> Result<bool, String> {
     let state = app.state::<LocalHost>();
     let mut state = state.0.lock().await;
@@ -682,7 +818,9 @@ async fn open_host(
             saved.remember_webdav(library);
             crate::sharing_resume::save(&path, &saved).await?;
         }
-        crate::activate(app, "local-player");
+        if !background {
+            crate::activate(app, "local-player");
+        }
         return Ok(true);
     }
     if let Some(previous) = running.take() {
@@ -756,6 +894,7 @@ async fn open_host(
     let settings = app.clone();
     let view = WebviewWindowBuilder::new(app, "local-player", WebviewUrl::External(url))
         .title("Nerdflix / This device")
+        .visible(!background)
         .inner_size(1200.0, 760.0)
         .data_directory(data.join("webview"))
         .initialization_script(initialize)
@@ -784,7 +923,10 @@ async fn open_host(
         Ok(window) => {
             crate::wake::watch_playback(&window);
             *running = Some(host);
-            if scan_failed || failed_webdav > 0 {
+            if !background {
+                let _ = remember_sharing(app, None).await;
+            }
+            if !background && (scan_failed || failed_webdav > 0) {
                 app.dialog()
                     .message("Some media sources could not be refreshed. Their indexed titles and history are still saved.")
                     .title("Local library")
@@ -830,6 +972,9 @@ async fn start_library(
     config.admin_token = Some(saved.admin.clone());
     config.local_device_token = Some(saved.device.clone());
     config.recording_dir = recordings.map(Path::to_owned);
+    if let Some((ffmpeg, ffprobe)) = nerdflix_agent::media_tools() {
+        config = config.with_ffmpeg(ffmpeg, ffprobe);
+    }
     if let Some(folder) = recordings {
         config.storage = crate::recording_playback::RecordingPlayback::new(data, folder)
             .ok()

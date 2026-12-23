@@ -68,11 +68,49 @@ impl Connection {
             .unwrap_or_default()
     }
 
+    /// The address to use for a library now. An open player keeps its address while that works.
+    // ponytail: a home address is only recognised by its answer to /api/health, as in the Android apps.
+    async fn settle(&self, app: &AppHandle, library: &Library) -> Option<String> {
+        if (!library.has_alternates() || app.get_webview_window(&library.window_label()).is_some())
+            && self.reachable(&library.origin).await
+        {
+            return Some(library.origin.clone());
+        }
+        pick_endpoint(
+            &library.addresses(),
+            Duration::from_millis(2500),
+            |base| async move { self.reachable(&base).await },
+        )
+        .await
+    }
+
     async fn registry(&self) -> Result<Registry, String> {
         Registry::load(&self.config)
             .await
             .map_err(|e| format!("Could not read the library registry. {e}"))
     }
+}
+
+/// Closes a player that shows an address its library no longer uses.
+async fn close_stale(app: &AppHandle, library: &Library) -> Result<(), String> {
+    let Some(player) = app.get_webview_window(&library.window_label()) else {
+        return Ok(());
+    };
+    if player
+        .url()
+        .is_ok_and(|url| url.origin().ascii_serialization() == library.origin)
+    {
+        return Ok(());
+    }
+    player.destroy().map_err(|e| e.to_string())?;
+    // The event loop removes the window a moment later. A new one needs its label.
+    for _ in 0..40 {
+        if app.get_webview_window(&library.window_label()).is_none() {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Err("The previous player did not close. Try again.".into())
 }
 
 fn external(url: &Url) {
@@ -180,6 +218,7 @@ async fn manage_saved_library(
     connection: State<'_, Connection>,
     id: String,
     label: Option<String>,
+    addresses: Option<Vec<String>>,
 ) -> Result<(), String> {
     if !connection.independent_servers
         || window.label() != "setup"
@@ -193,6 +232,10 @@ async fn manage_saved_library(
     let mut registry = connection.registry().await?;
     let forgotten = if let Some(label) = label {
         registry.rename(&id, &label)?;
+        None
+    } else if let Some(addresses) = addresses {
+        let addresses = addresses.iter().map(|raw| address(raw));
+        registry.set_alternates(&id, addresses.collect::<Result<_, _>>()?)?;
         None
     } else {
         Some(registry.forget(&id).ok_or("Choose a saved library.")?)
@@ -272,7 +315,10 @@ async fn local_library(
                     return Ok(app.get_webview_window("local-player").is_some());
                 }
                 LocalLibraryAction::Open => local_host::show(app).await?,
-                LocalLibraryAction::Stop => local_host::stop(app).await,
+                LocalLibraryAction::Stop => {
+                    local_host::forget_sharing(app).await;
+                    local_host::stop(app).await
+                }
                 LocalLibraryAction::Scan => local_host::scan(app).await?,
                 LocalLibraryAction::Live => local_host::open_section(app, "/tv").await?,
                 LocalLibraryAction::Music => local_host::open_section(app, "/music").await?,
@@ -366,11 +412,17 @@ async fn connect_addresses(
             );
         }
         let primary = addresses.first().ok_or("Choose a server address.")?;
-        if !connection.reachable(primary).await {
-            return Err("The selected server could not be reached.".into());
-        }
         let mut registry = connection.registry().await?;
-        let library = registry.select(primary);
+        let found = match registry.find(primary) {
+            Some(library) => connection.settle(app, library).await,
+            None => connection
+                .reachable(primary)
+                .await
+                .then(|| primary.to_owned()),
+        }
+        .ok_or("The selected server could not be reached.")?;
+        let library = registry.select(&found);
+        close_stale(app, &library).await?;
         registry
             .save(&connection.config)
             .await
@@ -827,12 +879,17 @@ fn main() {
                 .iter()
                 .find(|window| window.label == "setup")
                 .expect("local setup configuration");
+            // Windows starts the app this way. It stays in the tray and shares.
+            let background = std::env::args().any(|arg| arg == "--background");
             WebviewWindowBuilder::from_config(app, setup)?
+                .visible(!background)
                 .data_directory(web_data)
                 .on_navigation(|url| local_document(url, "/index.html"))
                 .on_new_window(|_, _| NewWindowResponse::Deny)
                 .build()?;
             tauri::async_runtime::spawn(sharing::resume_saved(app.handle().clone()));
+            #[cfg(all(windows, feature = "hybrid-host"))]
+            tauri::async_runtime::spawn(local_host::resume(app.handle().clone()));
             if std::env::var_os("NERDFLIX_TEST_DISABLE_DISC_WATCH").is_none() {
                 disc::watch(app.handle().clone());
             }

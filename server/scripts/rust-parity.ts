@@ -129,6 +129,8 @@ try {
     "/web/{id}": ["get"], "/web/{id}/playback": ["post"],
     "/webart/{file}": ["get"], "/stream/live/{id}/channel.ts": ["get"],
     "/stream/{id}/mp4/{ticket}": ["get"],
+    "/version": ["get"], "/trash": ["get"], "/trash/{id}": ["delete"], "/trash/{id}/restore": ["post"],
+    "/requests": ["get", "post"], "/requests/{id}": ["delete", "put"],
     "/agents/pair/start": ["post"], "/agents/pair/approve": ["post"],
   };
   const apiSpec = async (base: string) => {

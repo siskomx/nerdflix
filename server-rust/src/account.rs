@@ -323,13 +323,17 @@ fn changed(count: usize) -> ApiResult {
 }
 
 fn profile_json(row: &Value) -> Value {
-    json!({
+    let mut profile = json!({
         "id": row["id"], "name": row["name"], "kids": row["kids"].as_i64().unwrap_or(0) != 0,
         "maxRating": row["max_rating"], "types": row["libraries"].as_str().and_then(|value| serde_json::from_str::<Value>(value).ok()),
         "avatar": row["avatar"], "locked": row["pin"].as_str().is_some_and(|value| !value.is_empty()),
         "maxStreams": row["max_streams"], "maxHeight": row["max_height"],
         "hoursFrom": row["hours_from"], "hoursTo": row["hours_to"],
-    })
+    });
+    if let Some(ids) = row["library_ids"].as_str() {
+        profile["libraryIds"] = serde_json::from_str(ids).unwrap_or_else(|_| json!([]));
+    }
+    profile
 }
 
 async fn profiles(
@@ -471,13 +475,28 @@ async fn update_profile(
         if id == 1 && (patch.kids == Some(true) || matches!(patch.rating, Some(Some(_))) || matches!(patch.libraries, Some(Some(_)))) {
             return Err(ApiError::bad("the admin profile cannot be restricted"));
         }
+        let library_ids = match body.get("libraryIds") {
+            None => current["library_ids"].as_str().map(str::to_owned),
+            Some(Value::Null) => None,
+            Some(_) if id == 1 => return Err(ApiError::bad("the admin profile cannot be restricted")),
+            Some(value) => {
+                let ids: Vec<i64> = serde_json::from_value(value.clone())
+                    .map_err(|_| ApiError::bad("bad libraryIds"))?;
+                for library in &ids {
+                    if !db.query_row("SELECT EXISTS(SELECT 1 FROM libraries WHERE id = ?)", [library], |row| row.get::<_, bool>(0))? {
+                        return Err(ApiError::bad("unknown library"));
+                    }
+                }
+                Some(json!(ids).to_string())
+            }
+        };
         let string = |value: Option<Option<String>>, column: &str| value.unwrap_or_else(|| current[column].as_str().map(str::to_owned));
         db.execute(
             "UPDATE profiles SET name=?, kids=?, max_rating=?, libraries=?, avatar=?, max_streams=?, max_height=?,
-             hours_from=?, hours_to=? WHERE id=?",
+             hours_from=?, hours_to=?, library_ids=? WHERE id=?",
             params![patch.name.as_deref().or(current["name"].as_str()), patch.kids.unwrap_or(current["kids"] != 0),
                 string(patch.rating, "max_rating"), string(patch.libraries, "libraries"), string(patch.avatar, "avatar"),
-                streams, height, from, to, id],
+                streams, height, from, to, library_ids, id],
         )?;
         Ok(Json(profile_json(&profile_by_id(db, id)?)))
     }).await

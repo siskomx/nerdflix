@@ -48,3 +48,9 @@ Settings > Upload (admin) sends files from the browser into a library folder. `d
 - **Remote shares from another box** (SMB/SFTP/...) are mounted by the server container itself, see `external-libraries.md`. The `SYS_ADMIN` + `/dev/fuse` settings in `docker-compose.yml` are what that needs.
 - **Auto-update (published image):** create a GitHub token with only `read:packages`, then on Unraid: `echo TOKEN | docker login ghcr.io -u OWNER --password-stdin` and `echo TOKEN > /mnt/user/appdata/nerdflix/ghcr_token` (lets Settings > Remote show "update available"). Install `deploy/update.sh`, and schedule it, e.g. `echo '0 4 * * * sh /boot/config/hmp/update.sh' > /boot/config/plugins/hmp-update.cron && update_cron`. Pushing a `v*` tag publishes the image and a GitHub Release.
 - **Updating:** `git pull`, then Compose Up with **rebuild** (`docker compose up -d --build` (or pull a published image, see `release.md`)).
+
+## Trash, guest libraries and requests
+
+Deleting a title moves its file and subtitles to `.nerdflix-trash` in the same library folder. The server erases them after 30 days. Restore them, or free the space sooner, in **Settings → My libraries → Trash**. The media folder must be writable, as for any deletion.
+
+In **Settings → Account & profiles**, choose **Libraries** next to a profile to pick what it can see. Viewers ask for missing titles in **More → Requests**. The admin approves or declines there. Nerdflix does not download anything.

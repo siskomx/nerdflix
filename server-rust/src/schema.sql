@@ -305,6 +305,23 @@ CREATE TABLE IF NOT EXISTS media_edits (
     poster TEXT,
     show_key TEXT
 );
+CREATE TABLE IF NOT EXISTS trash (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    folder TEXT NOT NULL,
+    dir TEXT NOT NULL,
+    names TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    deleted INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    year INTEGER,
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','approved','declined')),
+    created INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS match_overrides (k TEXT PRIMARY KEY, tmdb_id INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS person_bio (name TEXT PRIMARY KEY, bio TEXT NOT NULL, born TEXT, place TEXT);
 CREATE TABLE IF NOT EXISTS webhooks (

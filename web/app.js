@@ -17,10 +17,10 @@ import { attachLiveTransport, isLiveTransport, liveTransport } from "./live-ts.j
 import { guideFavourites } from "./tv-favourites.js";
 import { createPlayer } from "./player.js";
 import { AVATARS, AVATAR_ART, defaultAvatar } from "./avatars.js";
-// Admin only: removes the file from disk (and its subtitles), then the library entry. `after` runs once it is gone.
+// Admin only: moves the file (and its subtitles) to the trash, then removes the library entry. `after` runs once it is gone.
 const deleteBtn = (d, after, session = captureSession()) => btn("Delete", "", async () => {
-  if (!confirm(`Delete “${d.title}” from disk? This cannot be undone.`)) return;
-  try { await session.action("/api/media/" + d.id, { method: "DELETE" }); toast("Deleted"); if (session.isCurrent()) after(); } catch (e) { toast(e.message); }
+  if (!confirm(`Delete “${d.title}”? You can restore the file for 30 days from Settings → My libraries → Trash. Its watch history is lost.`)) return;
+  try { await session.action("/api/media/" + d.id, { method: "DELETE" }); toast("Moved to trash"); if (session.isCurrent()) after(); } catch (e) { toast(e.message); }
 });
 const canManage = (me) => me?.kind === "admin" || me?.kind === "manager"; // library-content tools; security and infrastructure stay admin-only
 
@@ -627,10 +627,10 @@ const views = {
   more() {
     const links = [["tv", "Live TV"], ["libraries", "My Library"], ["web", "Web"], ["radio", "Radio"], ["podcasts", "Podcasts"], ["movies", "Movies"], ["shows", "Series"], ["music", "Music"], ["watchlist", "Watchlist"],
       ["playlists", "Playlists"], ["books", "Books"], ["photos", "Photos & more"], ["downloads", "Downloads"],
-      ["youtube", "YouTube"], ["recordings", "Recordings"], ["history", "History"], ["device", "On this device"],
+      ["youtube", "YouTube"], ["recordings", "Recordings"], ["history", "History"], ["requests", "Requests"], ["device", "On this device"],
       ["browser", "Browser"], ["settings", "Settings"], ["settings/servers", "Servers & devices"]];
     return h("section", { class: "library-shortcuts" }, h("h2", null, "More"),
-      h("div", { class: "morelist" }, links.filter(([id]) => id !== "browser" || canBrowse()).map(([route, label]) => h("a", { href: "#/" + route }, label))));
+      h("div", { class: "morelist" }, links.filter(([id]) => !["browser", "requests"].includes(id) || canBrowse()).map(([route, label]) => h("a", { href: "#/" + route }, label))));
   },
 
   async show(key) {
@@ -709,7 +709,7 @@ const views = {
           h("span", { class: "en" }, t.track ?? i + 1), h("span", { class: "et" }, t.title), h("span", { class: "ed" }, fmtDur(t.duration)));
         if (me.kind !== "admin") return row;
         const wrap = h("div", { style: { display: "flex", gap: "6px", alignItems: "stretch" } }, row, h("button", { class: "ib", title: "Delete this song from disk", "aria-label": "Delete " + t.title, style: { flex: "none" }, onclick: async () => {
-          if (!confirm(`Delete “${t.title}” from disk? This cannot be undone.`)) return;
+          if (!confirm(`Delete “${t.title}”? You can restore the file for 30 days from Settings → My libraries → Trash.`)) return;
           try { await api("/api/media/" + t.id, { method: "DELETE" }); toast("Deleted"); wrap.remove(); } catch (e) { toast(e.message); }
         } }, "✕"));
         row.style.flex = "1";
@@ -1396,7 +1396,32 @@ const views = {
     return h("div", null, h("h1", null, q ? `Results for “${q}”` : "Search"),
       !q.trim() && recent().length ? h("div", { class: "recent" }, h("span", { class: "note" }, "Recent"), recent().map((x) => h("a", { class: "btn pill", href: "#/search/" + encodeURIComponent(x) }, x)),
         h("button", { class: "linkish", onclick: () => { if (!session.isCurrent()) return; try { localStorage.removeItem(RK); } catch { /* ignore */ } route(); } }, "Clear")) : null,
-      found.length ? found.map(([n, l]) => h("section", null, h("h2", { class: "sec" }, `${n} (${l.length})`), h("div", { class: "grid" }, l.map((i) => card(i))))) : empty(q ? "No matches." : "Type in the search box."));
+      found.length ? found.map(([n, l]) => h("section", null, h("h2", { class: "sec" }, `${n} (${l.length})`), h("div", { class: "grid" }, l.map((i) => card(i))))) : empty(q ? "No matches." : "Type in the search box."),
+      q.trim() && canBrowse() ? h("p", { class: "note" }, "Not here? ", h("a", { href: "#/requests/" + encodeURIComponent(q.trim()) }, `Request “${q.trim()}”`)) : null);
+  },
+
+  // Titles people would like to have. Everyone sees their own; the admin sees and decides all.
+  async requests(arg, session) {
+    const { items, manage } = await session.api("/api/requests");
+    const act = async (path, options, done) => {
+      try { await session.action("/api/requests" + path, options); toast(done); if (session.isCurrent()) route(); } catch (e) { toast(e.message); }
+    };
+    const title = h("input", { placeholder: "Movie or series", maxLength: 200, required: true, value: arg || "", "aria-label": "Title" });
+    const year = h("input", { type: "number", min: 1880, max: 2100, placeholder: "Year (optional)", "aria-label": "Year" });
+    const form = h("form", { class: "actions", onsubmit: (e) => {
+      e.preventDefault();
+      act("", { method: "POST", body: { title: title.value, year: year.value ? Number(year.value) : null } }, "Request sent");
+    } }, title, year, h("button", { class: "btn primary", type: "submit" }, "Request"));
+    const STATUS = { open: "Waiting", approved: "Approved", declined: "Declined" };
+    return h("div", null, h("h1", null, "Requests"),
+      h("section", { class: "panel" }, h("p", { class: "note" }, manage ? "Titles that people asked for. Approving tells them that you will add it; Nerdflix downloads nothing." : "Ask for a movie or series that is missing. The admin of this server decides."), form),
+      items.length ? h("div", { class: "eps" }, items.map((r) => h("div", { class: "ep" },
+        h("span", { class: "et" }, r.title + (r.year ? ` (${r.year})` : "")),
+        h("span", { class: "ed" }, [manage && r.profile, r.available ? "In the library" : STATUS[r.status], new Date(r.created).toLocaleDateString()].filter(Boolean).join(" · ")),
+        r.available ? h("a", { class: "btn pill", href: "#/search/" + encodeURIComponent(r.title) }, "Find") : null,
+        manage && !r.available && r.status !== "approved" ? btn("Approve", "pill", () => act("/" + r.id, { method: "PUT", body: { status: "approved" } }, "Approved")) : null,
+        manage && !r.available && r.status !== "declined" ? btn("Decline", "pill", () => act("/" + r.id, { method: "PUT", body: { status: "declined" } }, "Declined")) : null,
+        btn("Remove", "pill", () => act("/" + r.id, { method: "DELETE" }, "Removed"))))) : empty("No requests yet."));
   },
 
   async settings(arg, session, setLeave) {
@@ -1464,6 +1489,7 @@ const views = {
       mgr && !embedded ? await optional(() => librariesPanel(arg === "add-library")) : null,
       mgr && can("writableMedia") ? await optional(uploadPanel) : null,
       admin && can("platformHelpers") ? await optional(() => webSourcesPanel(session)) : null,
+      admin && !embedded ? await optional(() => trashPanel(session)) : null,
       issues && issuesPanel(issues), mgr && can("admin") ? duplicatesPanel() : null),
     tab("Servers & devices", pairPanel, serverSettings(allowed, host, session, setLeave),
       adult && can("admin") && devices && h("section", { class: "panel" }, secHead("Devices"),
@@ -1883,6 +1909,18 @@ function issuesPanel(issues) {
     issues.length ? h("div", { class: "eps" }, shown.map((i) => h("div", { class: "ep" }, h("a", { class: "et", href: `#/title/${i.id}`, title: "Open to fix the match" }, i.title), h("span", { class: "ed", title: i.path }, ISSUE_TEXT[i.kind])))) : h("p", { class: "note" }, "No issues found."),
     issues.length > shown.length ? h("p", { class: "note" }, `Showing ${shown.length} of ${issues.length}.`) : null);
 }
+async function trashPanel(session) {
+  const items = await session.api("/api/trash");
+  const act = async (path, method, done) => {
+    try { await session.action("/api/trash/" + path, { method }); toast(done); if (session.isCurrent()) route(); } catch (e) { toast(e.message); }
+  };
+  return h("section", { class: "panel" }, secHead(`Trash (${items.length})`),
+    h("p", { class: "note" }, "Deleted titles stay on the same disk for 30 days. Delete one here to free its space now."),
+    items.length ? h("div", { class: "eps" }, items.map((t) => h("div", { class: "ep" }, h("span", { class: "et" }, t.title),
+      h("span", { class: "ed" }, `${fmtBytes(t.size)} · until ${new Date(t.expires).toLocaleDateString()}`),
+      btn("Restore", "pill", () => act(t.id + "/restore", "POST", "Restored")),
+      btn("Delete now", "pill", () => confirm(`Delete “${t.title}” from disk now? This cannot be undone.`) && act(t.id, "DELETE", "Deleted"))))) : null);
+}
 // Finds duplicate songs on demand; read-only (it lists what to keep, it never deletes files).
 function duplicatesPanel() {
   const out = h("div", null);
@@ -1963,7 +2001,7 @@ function profilesPanel(profiles) {
       btn("Picture", "pill", (e) => { const row = e.currentTarget.closest(".ep"), open = row.nextElementSibling?.classList.contains("apickrow");
         if (open) return row.nextElementSibling.remove();
         row.after(h("div", { class: "apickrow" }, avatarPicker(p.avatar, async (k) => { await api("/api/profiles/" + p.id, { method: "PUT", body: { avatar: k } }); await profileSwitcher({ kind: "admin" }); route(); }))); }),
-      h("span", { class: "ed" }, p.id === 1 ? "Admin" : [p.kids ? "Kids" : "Full", p.maxRating && `up to ${p.maxRating}`, p.maxStreams && `${p.maxStreams} at once`, p.maxHeight && `max ${p.maxHeight}p`, p.hoursFrom != null && `${p.hoursFrom}:00-${p.hoursTo}:00`, p.types && p.types.map((t) => TYPE_NAMES[t]).join(", ")].filter(Boolean).join(" · ")),
+      h("span", { class: "ed" }, p.id === 1 ? "Admin" : [p.kids ? "Kids" : "Full", p.maxRating && `up to ${p.maxRating}`, p.maxStreams && `${p.maxStreams} at once`, p.maxHeight && `max ${p.maxHeight}p`, p.hoursFrom != null && `${p.hoursFrom}:00-${p.hoursTo}:00`, p.types && p.types.map((t) => TYPE_NAMES[t]).join(", "), p.libraryIds && `${p.libraryIds.length} ${p.libraryIds.length === 1 ? "library" : "libraries"} only`].filter(Boolean).join(" · ")),
       p.id === 1 ? null : btn("Limits", "pill", async () => {
         const ask = (q, cur) => { const v = prompt(q, cur ?? ""); return v === null ? undefined : v.trim() === "" ? null : Number(v); };
         const streams = ask(`${p.name}: most devices playing at once (empty = no limit)`, p.maxStreams); if (streams === undefined) return;
@@ -1971,6 +2009,16 @@ function profilesPanel(profiles) {
         const from = ask("Allowed from hour, 0-23 (empty = any time)", p.hoursFrom); if (from === undefined) return;
         const to = from === null ? null : ask("Allowed until hour, 0-23 (22 to 6 runs overnight)", p.hoursTo); if (to === undefined) return;
         try { await api("/api/profiles/" + p.id, { method: "PUT", body: { maxStreams: streams, maxHeight: height, hoursFrom: from, hoursTo: to } }); toast("Limits saved"); route(); } catch (e) { toast(e.message); } }),
+      p.id === 1 ? null : btn("Libraries", "pill", async (e) => {
+        const row = e.currentTarget.closest(".ep"), open = row.nextElementSibling?.classList.contains("libraryrow");
+        if (open) return row.nextElementSibling.remove();
+        const libraries = await api("/api/libraries").catch((x) => { toast(x.message); return []; });
+        const boxes = libraries.map((l) => ({ id: l.id, box: h("input", { type: "checkbox", checked: !p.libraryIds || p.libraryIds.includes(l.id) }), name: l.name }));
+        const save = async (libraryIds) => { try { await api("/api/profiles/" + p.id, { method: "PUT", body: { libraryIds } }); toast("Saved"); route(); } catch (x) { toast(x.message); } };
+        row.after(h("div", { class: "libraryrow actions" }, h("span", { class: "note" }, `${p.name} can see:`),
+          boxes.map((l) => h("label", null, l.box, " " + l.name)),
+          btn("Save", "primary", () => save(boxes.filter((l) => l.box.checked).map((l) => l.id))),
+          btn("All, also new ones", "", () => save(null)))); }),
       p.id === 1 ? null : btn("Invite", "pill", async () => {
         const hrs = Number(prompt(`Invite link for ${p.name}. Valid for how many hours?`, "72"));
         if (!hrs) return;

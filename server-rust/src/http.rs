@@ -180,6 +180,9 @@ impl ApiError {
     pub fn forbidden(message: impl Into<String>) -> Self {
         Self(StatusCode::FORBIDDEN, Some(message.into()))
     }
+    pub fn conflict(message: impl Into<String>) -> Self {
+        Self(StatusCode::CONFLICT, Some(message.into()))
+    }
     pub fn gone(message: impl Into<String>) -> Self {
         Self(StatusCode::GONE, Some(message.into()))
     }
@@ -366,25 +369,31 @@ pub fn start_background(
 ) {
     let mut workers = crate::admin::start_backups(state);
     workers.push(crate::live::start_refresh(state));
+    workers.push(crate::trash::worker(state));
     let recorder = crate::recordings::start(state);
     workers.extend(crate::remotes::start(state));
     workers.push(crate::remote_access::start(state));
     workers.push(crate::direct::start(state));
     workers.push(crate::vpn::worker(state.clone()));
     workers.extend(crate::pangolin_connector::start(state));
-    let playback_state = Arc::downgrade(state);
-    workers.push(tokio::spawn(async move {
+    workers.push(sweep_playback(state));
+    (recorder, workers)
+}
+
+/// Ends conversions that nobody has asked for lately.
+pub fn sweep_playback(state: &Shared) -> tokio::task::JoinHandle<()> {
+    let state = Arc::downgrade(state);
+    tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(15));
         loop {
             interval.tick().await;
-            let Some(state) = playback_state.upgrade() else {
+            let Some(state) = state.upgrade() else {
                 break;
             };
             state.playback.sweep();
             crate::webhooks::expired(&state).await;
         }
-    }));
-    (recorder, workers)
+    })
 }
 
 pub fn router(state: Shared, web: PathBuf) -> Router {
@@ -418,6 +427,19 @@ pub fn router(state: Shared, web: PathBuf) -> Router {
                 lan: state.lan_url(),
                 direct: state.direct.endpoint(),
             })
+        }),
+    );
+    // Linked libraries compare versions. A server without this route predates it.
+    api.route(
+        "/version",
+        Method::GET,
+        Access::Profile,
+        get(|| async {
+            let version = std::env::var("APP_VERSION")
+                .ok()
+                .filter(|version| version.starts_with(|ch: char| ch.is_ascii_digit()))
+                .unwrap_or_else(|| env!("CARGO_PKG_VERSION").into());
+            Json(json!({ "version": version }))
         }),
     );
     if state.capabilities.embedded() {
@@ -454,9 +476,11 @@ pub fn router(state: Shared, web: PathBuf) -> Router {
     crate::podcasts::routes(&mut api);
     crate::recordings::routes(&mut api);
     crate::remotes::routes(&mut api);
+    crate::requests::routes(&mut api);
     crate::ripping::routes(&mut api);
     crate::remote_access::routes(&mut api);
     crate::scanner::routes(&mut api);
+    crate::trash::routes(&mut api);
     crate::tv::routes(&mut api);
     crate::webhooks::routes(&mut api);
     let policy = Policy {
@@ -616,7 +640,8 @@ async fn authorize(
             | "agents" => !caps.exposure,
             "upload" | "rip" => !caps.writable_media,
             "remotes" | "app" | "update" | "youtube" => !caps.platform_helpers,
-            "trickplay" | "subtitles" | "download" => !caps.transcode,
+            "subtitles" => !caps.transcode,
+            "trickplay" | "download" => !caps.transcode || caps.embedded(),
             "backup" | "keys" | "metadata" | "tmdb" | "webhooks" | "scrobble" | "podcasts"
             | "librivox" => !caps.admin,
             "settings" => method != Method::GET && !caps.admin,

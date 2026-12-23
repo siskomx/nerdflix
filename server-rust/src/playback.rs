@@ -1004,6 +1004,8 @@ fn command(program: &OsStr) -> Command {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     command
 }
 
@@ -1048,7 +1050,7 @@ async fn signed_row(
     id: i64,
     query: Signature,
     headers: &HeaderMap,
-) -> ApiResult<Value> {
+) -> ApiResult<(Value, Option<u64>)> {
     let token = bearer(headers).to_owned();
     with_db(state, move |db, state| {
         if let (Some(exp), Some(sig)) = (query.exp, query.sig)
@@ -1056,15 +1058,42 @@ async fn signed_row(
         {
             return rows(db, "SELECT * FROM media WHERE id = ? AND missing = 0", [id])?
                 .pop()
+                .map(|row| (row, crate::auth::link_of(&sig)))
                 .ok_or_else(ApiError::missing);
         }
         let p = state
             .auth
             .authenticate(db, &token)?
             .ok_or_else(ApiError::unauthorized)?;
-        playback_row(db, id, p.profile)
+        Ok((playback_row(db, id, p.profile)?, p.link))
     })
     .await
+}
+
+/// Ends a long response soon after its device is revoked. One open request can carry a whole film.
+pub fn while_paired(state: Shared, device: Option<u64>, response: Response) -> Response {
+    let Some(link) = device else {
+        return response;
+    };
+    let (parts, mut body) = response.into_parts();
+    let watched = async_stream::stream! {
+        let mut checked = Instant::now();
+        while let Some(frame) = std::future::poll_fn(|cx| axum::body::HttpBody::poll_frame(std::pin::Pin::new(&mut body), cx)).await {
+            if checked.elapsed() >= Duration::from_secs(5) {
+                let paired = with_db(state.clone(), move |db, _| Ok(crate::auth::link_active(db, link)?));
+                if !matches!(paired.await, Ok(true)) {
+                    yield Err(axum::Error::new(std::io::Error::other("this device was signed out")));
+                    break;
+                }
+                checked = Instant::now();
+            }
+            match frame {
+                Ok(frame) => if let Ok(bytes) = frame.into_data() { yield Ok(bytes); },
+                Err(error) => { yield Err(error); break; }
+            }
+        }
+    };
+    Response::from_parts(parts, Body::from_stream(watched))
 }
 
 async fn stream(
@@ -1073,7 +1102,8 @@ async fn stream(
     Query(query): Query<Signature>,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
-    let row = signed_row(state.clone(), id, query, &headers).await?;
+    let (row, device) = signed_row(state.clone(), id, query, &headers).await?;
+    let watch = state.clone();
     let path = PathBuf::from(row["path"].as_str().ok_or_else(ApiError::missing)?);
     let kind = match extension(&path).as_str() {
         "mp4" | "m4v" => "video/mp4",
@@ -1111,7 +1141,8 @@ async fn stream(
                 }
             }
         });
-        return ranged_body(kind, start, end, size, partial, body);
+        return ranged_body(kind, start, end, size, partial, body)
+            .map(|response| while_paired(watch, device, response));
     }
     let opened = timeout(
         Duration::from_secs(5),
@@ -1125,6 +1156,7 @@ async fn stream(
         headers.get("range").and_then(|r| r.to_str().ok()),
     )
     .await
+    .map(|response| while_paired(watch, device, response))
 }
 
 async fn stream_mp4(
@@ -1133,7 +1165,8 @@ async fn stream_mp4(
     Query(query): Query<Signature>,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
-    let row = signed_row(state.clone(), id, query, &headers).await?;
+    let (row, device) = signed_row(state.clone(), id, query, &headers).await?;
+    let watch = state.clone();
     let path = PathBuf::from(row["path"].as_str().ok_or_else(ApiError::missing)?);
     let opened = timeout(
         Duration::from_secs(5),
@@ -1147,6 +1180,7 @@ async fn stream_mp4(
         headers.get("range").and_then(|value| value.to_str().ok()),
     )
     .await
+    .map(|response| while_paired(watch, device, response))
 }
 
 pub async fn file_response(path: &Path, kind: &str, range: Option<&str>) -> ApiResult<Response> {
@@ -1542,7 +1576,7 @@ async fn subtitle(
     let Some(index) = index else {
         return Ok(StatusCode::BAD_REQUEST.into_response());
     };
-    let row = signed_row(state.clone(), id, query, &headers).await?;
+    let (row, _) = signed_row(state.clone(), id, query, &headers).await?;
     if !tracks(&row, "subs")
         .iter()
         .any(|track| track["text"] == true && track["index"] == index)
@@ -1635,7 +1669,7 @@ async fn art(
     Query(query): Query<Signature>,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
-    let row = signed_row(state.clone(), id, query, &headers).await?;
+    let (row, _) = signed_row(state.clone(), id, query, &headers).await?;
     if row["kind"] != "audio" {
         return Err(ApiError::missing());
     }
@@ -2386,12 +2420,20 @@ pub(crate) async fn offer(
             )));
         }
     }
-    let mut row = if row["probed"] == 0 && state.capabilities.transcode {
+    // Network documents and recordings on a desktop host have their own conversion below.
+    let transcode = state.capabilities.transcode
+        && !(state.capabilities.embedded()
+            && (crate::storage::is_document(&path)
+                || state
+                    .recording_dir
+                    .as_deref()
+                    .is_some_and(|folder| path.parent() == Some(folder))));
+    let mut row = if row["probed"] == 0 && transcode {
         probe(state.clone(), row, &path).await?
     } else {
         row
     };
-    let document = if !state.capabilities.transcode && row["kind"] != "audio" {
+    let document = if !transcode && row["kind"] != "audio" {
         crate::storage::inspect_playback_video(state.clone(), &path).await
     } else {
         None
@@ -2425,7 +2467,7 @@ pub(crate) async fn offer(
             base.host_str()
                 .is_some_and(|host| host.eq_ignore_ascii_case(incoming.host()))
         });
-    let remote_default = state.capabilities.transcode && opts["cast"] != true && row["kind"] != "audio"
+    let remote_default = transcode && !state.capabilities.embedded() && opts["cast"] != true && row["kind"] != "audio"
         && opts["maxHeight"].as_i64().is_none_or(|height| height <= 0)
         // 100.64/10 is carrier NAT and Tailscale: not the home network, so cap it like any remote viewer
         && (connected || crate::network::public_ip(peer)
@@ -2441,7 +2483,7 @@ pub(crate) async fn offer(
     let (plan, direct_audio) = plan_playback(&row, &path, &opts, &prefs, limits.1);
     let mut converted = None;
     let mut encoded = false;
-    if !state.capabilities.transcode && !plan.reasons.is_empty() {
+    if !transcode && !plan.reasons.is_empty() {
         let cast = opts["cast"] == true;
         if opts["audioIndex"].is_null()
             && opts["burnSub"].is_null()
@@ -2574,6 +2616,30 @@ pub(crate) async fn offer(
 #[cfg(test)]
 mod revoke_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_revoked_device_loses_its_open_file_response() {
+        let work = tempfile::tempdir().unwrap();
+        let state = crate::tests::app_state(&work);
+        let watch = |token: &str| {
+            let device = crate::tests::paired_device(&state, token);
+            let chunks = async_stream::stream! {
+                yield Ok::<_, std::io::Error>("first");
+                tokio::time::sleep(Duration::from_millis(5100)).await;
+                yield Ok("second");
+            };
+            let response = Response::new(Body::from_stream(chunks));
+            (device, while_paired(state.clone(), device.link, response))
+        };
+        let read = |response: Response| axum::body::to_bytes(response.into_body(), 99);
+        let (_, kept) = watch("kept");
+        assert_eq!(read(kept).await.unwrap(), "firstsecond");
+        let (gone, response) = watch("gone");
+        let delete = "DELETE FROM devices WHERE id=?";
+        let deleted = state.db.lock().unwrap().execute(delete, [gone.id]);
+        assert_eq!(deleted.unwrap(), 1);
+        assert!(read(response).await.is_err());
+    }
 
     #[tokio::test]
     async fn a_device_revoked_while_a_conversion_starts_does_not_keep_it() {
