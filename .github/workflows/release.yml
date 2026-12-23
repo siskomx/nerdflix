@@ -72,7 +72,7 @@ jobs:
           if ($files.Count -ne 1) { throw "Expected one Windows installer" }
           New-Item -ItemType Directory -Force -Path ../release | Out-Null
           Copy-Item -LiteralPath $files[0].FullName -Destination "../release/Nerdflix.Setup.$version.exe"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: { name: desktop, path: "release/*.exe" }
   android:
     needs: test
@@ -122,7 +122,7 @@ jobs:
               done
             done
           done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: { name: android, path: out/*.apk }
   release:
     needs: [image, desktop, android]
