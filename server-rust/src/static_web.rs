@@ -31,6 +31,9 @@ async fn revalidate(State(web): State<PathBuf>, mut req: Request, next: Next) ->
 
     let head = method == Method::HEAD;
     let headers = req.headers_mut();
+    // Compression happens in the outer layer. Given "identity", ServeDir answers a missing
+    // "/app.js.old" with "/app.js".
+    headers.remove(header::ACCEPT_ENCODING);
     let if_match: Vec<_> = headers
         .get_all(header::IF_MATCH)
         .iter()

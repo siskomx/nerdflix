@@ -2,7 +2,7 @@
 // auto-next, progress saving and Cast (Remote Playback API).
 import { currentOwner as offlineOwner, urlFor } from "./offline.js";
 import { bus, captureSession, getToken, fmtClock, epLabel, img } from "./api.js";
-import { attachLiveTransport, isLiveTransport, liveTransport } from "./live-ts.js";
+import { attachLiveTransport, isLiveTransport, liveTransport, loadHls } from "./live-ts.js";
 import { profileLook } from "./profile-state.js";
 import { h, icon, toast } from "./ui.js";
 import { setTrackGain } from "./audiofx.js";
@@ -197,9 +197,11 @@ export function createPlayer(root) {
     const stale = guard.stale;
     try {
       if (S.channel?.live) {
+        const transport = await liveTransport();
+        if (!guard.current()) return;
         // SAP / extra audio and picture subtitles: the server lists the stream's tracks; picking one restarts the tuner with it
         const pb = await session.api(`/api/live/channels/${S.channel.id}/playback`, {
-          method: "POST", body: { replace: old, audio: opts.audioIndex ?? S.audioIndex, sub: S.burn, transport: liveTransport() },
+          method: "POST", body: { replace: old, audio: opts.audioIndex ?? S.audioIndex, sub: S.burn, transport },
         }).catch(error => {
           const fallback = S.channel?.publicUrl;
           if (error.status || !fallback || !guard.current() || !session.isCurrent()) throw error;
@@ -207,6 +209,7 @@ export function createPlayer(root) {
           if (!["https:", "http:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw error;
           return { mode: /\.m3u8$/i.test(url.pathname) ? "hls" : "direct", url: url.href, sid: null };
         });
+        if (pb.mode === "hls") await loadHls();
         if (stale(pb)) return;
         setTrackGain(video, null); // no loudness data for live, but a previous track's gain must not carry over
         const lab = (t, i, what) => (t.lang ? t.lang.toUpperCase() : what + " " + (i + 1)) + " · " + t.codec;
@@ -218,6 +221,7 @@ export function createPlayer(root) {
         const pb = await session.api(`/api/web/${it.id}/playback`, {
           method: "POST", body: { start, replace: old, server: S.mirror, audio: opts.audioIndex ?? S.audioIndex },
         });
+        if (pb.mode === "hls") await loadHls();
         if (stale(pb)) return;
         S.pb = { ...pb, subtitles: [], bitmapSubtitles: [],
           audio: (pb.audioTracks || []).map((t, i) => ({ index: t.index,
@@ -240,6 +244,7 @@ export function createPlayer(root) {
         attach(S.pb, start); return;
       }
       const pb = await session.api(`/api/media/${it.id}/playback`, { method: "POST", body: { caps: deviceCaps(), start, maxHeight: S.maxHeight || undefined, audioIndex: opts.audioIndex ?? S.audioIndex, cast: !!S.cast, castBase: S.cast && location.protocol === "https:" ? location.origin : undefined, burnSub: S.burn, replace: old } });
+      if (pb.mode === "hls") await loadHls();
       if (stale(pb)) return;
       S.pb = pb; S.loadedOwner = owner; setTrackGain(video, pb.gain ?? null); S.base = pb.mode === "hls" ? pb.start : 0; S.audioIndex = pb.audioIndex;
       if (S.subIdx === undefined) S.subIdx = pb.subtitleIndex ?? -1; // server suggestion from the language settings, until the viewer picks

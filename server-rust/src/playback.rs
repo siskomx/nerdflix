@@ -30,13 +30,12 @@ use tokio::{
     process::{Child, Command},
     time::{sleep, timeout},
 };
-use tokio_util::io::ReaderStream;
 
 use crate::{
     auth::{Auth, Principal, Role, now_ms},
     catalog::visible_content,
     db::{rows, set_setting, setting},
-    http::{Access, Api, ApiError, ApiResult, Shared, bearer, ok, with_db},
+    http::{Access, Api, ApiError, ApiResult, Shared, bearer, file_stream, ok, with_db},
 };
 
 const TTL: Duration = Duration::from_secs(120);
@@ -1213,7 +1212,7 @@ async fn region_response(
         end,
         size,
         partial,
-        Body::from_stream(ReaderStream::new(file.take(count))),
+        Body::from_stream(file_stream(file.take(count))),
     )
 }
 
@@ -1688,7 +1687,7 @@ async fn art(
         return Ok((
             art_headers,
             [("content-length", metadata.len().to_string())],
-            Body::from_stream(ReaderStream::new(file)),
+            Body::from_stream(file_stream(file)),
         )
             .into_response());
     }

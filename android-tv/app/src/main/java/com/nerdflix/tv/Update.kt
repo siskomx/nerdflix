@@ -87,6 +87,7 @@ internal object Updater {
         }
         val apk = withContext(Dispatchers.IO) {
             val directory = File(context.cacheDir, "updates").apply { mkdirs() }
+            directory.listFiles()?.forEach { it.delete() } // earlier updates stay here after they install
             val file = File.createTempFile("tv-", ".apk", directory)
             try {
                 val connection = connection(owner, "/api/app/tv.apk", 30_000)

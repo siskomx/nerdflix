@@ -24,6 +24,14 @@ const strip = (v: any): any => Array.isArray(v) ? v.map(strip)
 const strictDeepEqual = assert.deepEqual;
 assert.deepEqual = ((a: unknown, b: unknown, message?: string) => strictDeepEqual(strip(a), strip(b), message)) as typeof assert.deepEqual;
 
+// Only the Rust server compresses text, so compare the plain responses and their lengths.
+const plainFetch = globalThis.fetch;
+globalThis.fetch = (input, init = {}) => {
+  const headers = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined));
+  if (!headers.has("accept-encoding")) headers.set("accept-encoding", "identity");
+  return plainFetch(input, { ...init, headers });
+};
+
 const root = mkdtempSync(join(tmpdir(), "nerdflix-parity-"));
 const executable = resolve(process.env.NERDFLIX_RUST_BIN ?? join("..", "server-rust", "target", "debug",
   process.platform === "win32" ? "nerdflix-server.exe" : "nerdflix-server"));

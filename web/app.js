@@ -13,7 +13,7 @@ import { BANDS, PRESETS, simpleToBands } from "./eq.js";
 import { api, bus, captureSession, getToken, setToken, getProfile, setProfile, img, fmtDur, fmtBytes, fmtClock, epLabel, langName } from "./api.js";
 import { h, icon, btn, toast, card, rail, dropdown, skeleton, empty, tintOf, coverflow } from "./ui.js";
 import * as offline from "./offline.js";
-import { attachLiveTransport, isLiveTransport, liveTransport } from "./live-ts.js";
+import { attachLiveTransport, isLiveTransport, liveTransport, loadHls } from "./live-ts.js";
 import { guideFavourites } from "./tv-favourites.js";
 import { createPlayer } from "./player.js";
 import { AVATARS, AVATAR_ART, defaultAvatar } from "./avatars.js";
@@ -2213,7 +2213,10 @@ function guidePreview(sourceSession = null) {
     const mine = ++gen; cur = ch.id; owner = session; sid = null;
     drop(); who.textContent = ch.name; vbox.hidden = false;
     try {
-      const pb = await session.api(`/api/live/channels/${ch.id}/playback`, { method: "POST", body: { replace: old, transport: liveTransport(), preview: true } });
+      const transport = await liveTransport();
+      if (mine !== gen) { release(session, old); return; }
+      const pb = await session.api(`/api/live/channels/${ch.id}/playback`, { method: "POST", body: { replace: old, transport, preview: true } });
+      if (pb.mode === "hls") await loadHls();
       if (mine !== gen || !session.isCurrent()) {
         release(session, pb.sid);
         if (mine === gen) stop();

@@ -1208,3 +1208,82 @@ async fn viewers_request_titles_and_only_the_admin_decides() {
     call(&router, admin, "POST", "/api/scan", json!({})).await;
     assert_eq!(list(&guest).await["items"][0]["available"], true);
 }
+
+#[tokio::test]
+async fn text_is_compressed_but_media_keeps_its_length() {
+    let work = TempDir::new().unwrap();
+    let router = app(&work);
+    let (token, _) = pair(&router, 1).await;
+    let get = async |path: &str, range: Option<&str>| {
+        let mut request = Request::builder()
+            .uri(path)
+            .header("accept-encoding", "gzip");
+        if let Some(range) = range {
+            request = request.header("range", range);
+        }
+        router
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap()
+    };
+
+    let script = get("/app.js", None).await;
+    assert_eq!(script.headers()["content-encoding"], "gzip");
+    let etag = script.headers()["etag"].clone();
+    let packed = to_bytes(script.into_body(), 4 << 20).await.unwrap();
+    let plain = request(&router, "GET", "/app.js", None, None).await;
+    assert!(!plain.headers().contains_key("content-encoding"));
+    assert_eq!(plain.headers()["etag"], etag);
+    let plain = to_bytes(plain.into_body(), 4 << 20).await.unwrap();
+    assert!(packed.len() * 2 < plain.len());
+    let mut unpacked = Vec::new();
+    std::io::Read::read_to_end(
+        &mut flate2::read::GzDecoder::new(packed.as_ref()),
+        &mut unpacked,
+    )
+    .unwrap();
+    assert_eq!(unpacked, plain);
+
+    std::fs::write(work.path().join("test.mp4"), vec![7; 600_000]).unwrap();
+    let link = signed_link(&router, &token).await;
+    let film = get(&link, None).await;
+    assert!(!film.headers().contains_key("content-encoding"));
+    assert_eq!(film.headers()["content-length"], "600000");
+    assert_eq!(
+        to_bytes(film.into_body(), 4 << 20).await.unwrap().len(),
+        600_000
+    );
+    let part = get(&link, Some("bytes=100-399999")).await;
+    assert_eq!(part.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(part.headers()["content-length"], "399900");
+}
+
+#[tokio::test]
+async fn last_seen_is_saved_at_most_once_a_minute() {
+    let work = TempDir::new().unwrap();
+    let router = app(&work);
+    let (token, id) = pair(&router, 1).await;
+    let database = Connection::open(work.path().join("library.db")).unwrap();
+    let now = crate::auth::now_ms();
+    for (seen, saved) in [
+        (Some(now - 30_000), false),
+        (Some(now - 90_000), true),
+        (Some(now + 90_000), true),
+        (None, true),
+    ] {
+        database
+            .execute(
+                "UPDATE devices SET last_seen = ? WHERE id = ?",
+                params![seen, id],
+            )
+            .unwrap();
+        request(&router, "GET", "/api/me", Some(&token), None).await;
+        let after: Option<i64> = database
+            .query_row("SELECT last_seen FROM devices WHERE id = ?", [id], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(after != seen, saved, "{seen:?}");
+    }
+}

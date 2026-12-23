@@ -21,6 +21,13 @@ use axum::{
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
 use tokio_util::io::ReaderStream;
+use tower_http::{
+    CompressionLevel,
+    compression::{
+        CompressionLayer,
+        predicate::{Predicate, SizeAbove},
+    },
+};
 
 use crate::{
     account,
@@ -227,6 +234,11 @@ pub fn ok() -> Json<Value> {
     Json(json!({ "ok": true }))
 }
 
+/// Each piece is a separate disk read. The 4 KB default needs thousands a second for a film.
+pub fn file_stream<R: tokio::io::AsyncRead>(reader: R) -> ReaderStream<R> {
+    ReaderStream::with_capacity(reader, 256 * 1024)
+}
+
 pub async fn local_file(path: &std::path::Path, kind: &str) -> ApiResult<Response> {
     let file = tokio::fs::File::open(path)
         .await
@@ -238,7 +250,7 @@ pub async fn local_file(path: &std::path::Path, kind: &str) -> ApiResult<Respons
     Response::builder()
         .header("content-type", kind)
         .header("content-length", metadata.len())
-        .body(Body::from_stream(ReaderStream::new(file)))
+        .body(Body::from_stream(file_stream(file)))
         .map_err(ApiError::internal)
 }
 
@@ -396,6 +408,29 @@ pub fn sweep_playback(state: &Shared) -> tokio::task::JoinHandle<()> {
     })
 }
 
+/// Text only. Films and downloads need their length and ranges, and images are already small.
+fn compressible(
+    _: StatusCode,
+    _: axum::http::Version,
+    headers: &HeaderMap,
+    _: &axum::http::Extensions,
+) -> bool {
+    let kind = headers
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .unwrap_or("");
+    matches!(
+        kind.trim(),
+        "application/json"
+            | "application/javascript"
+            | "application/wasm"
+            | "text/css"
+            | "text/html"
+            | "image/svg+xml"
+    )
+}
+
 pub fn router(state: Shared, web: PathBuf) -> Router {
     use axum::routing::get;
     let mut api = Api {
@@ -501,6 +536,11 @@ pub fn router(state: Shared, web: PathBuf) -> Router {
         .fallback_service(crate::static_web::router(web))
         .layer(middleware::from_fn_with_state(state.clone(), authorize))
         .layer(axum::Extension(policy))
+        .layer(
+            CompressionLayer::new()
+                .quality(CompressionLevel::Fastest)
+                .compress_when(SizeAbove::new(1024).and(compressible)),
+        )
         .layer(middleware::from_fn(headers))
         .with_state(state)
 }

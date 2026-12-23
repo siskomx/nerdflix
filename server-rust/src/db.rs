@@ -169,7 +169,10 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
         }
         set_setting(&tx, "categories_seeded", "1")?;
     }
-    tx.execute_batch("CREATE INDEX IF NOT EXISTS media_show ON media(show_key, season, episode)")?;
+    tx.execute_batch(
+        "CREATE INDEX IF NOT EXISTS media_show ON media(show_key, season, episode);
+         CREATE INDEX IF NOT EXISTS media_title ON media(title);",
+    )?;
     if setting(&tx, "devices_admin_migrated")?.is_none_or(|value| value.is_empty()) {
         tx.execute(
             "UPDATE devices SET admin = 1 WHERE admin = 0 AND profile_id = 1",

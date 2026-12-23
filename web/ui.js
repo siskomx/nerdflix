@@ -90,6 +90,12 @@ export function tintOf(url) {
   return tints.get(url);
 }
 
+// Artwork loads when its card comes near the screen. A long list would otherwise fetch every poster at once.
+const artwork = new WeakMap();
+const nearby = new IntersectionObserver(entries => {
+  for (const { isIntersecting, target } of entries) if (isIntersecting) { nearby.unobserve(target); artwork.get(target)?.(); artwork.delete(target); }
+}, { rootMargin: "600px", scrollMargin: "600px" });
+
 /** Poster card. `item` is a library item; `shows` cards have {key, episodes, seasons}. */
 // A tap anywhere else closes a long-pressed card's buttons.
 document.addEventListener("touchstart", (e) => { for (const p of document.querySelectorAll(".poster.held")) if (!p.contains(e.target)) p.classList.remove("held"); }, { passive: true });
@@ -104,7 +110,7 @@ export function card(item, { href, onclick, badge } = {}) {
     const lo = img(item.poster, "w92"), tiny = new Image();
     tiny.onload = () => { if (!pic.classList.contains("hi")) { pic.style.backgroundImage = `url(${lo})`; pic.classList.add("on", "lo"); } };
     im.onload = () => { pic.style.backgroundImage = `url(${src})`; pic.classList.remove("lo"); pic.classList.add("on", "hi"); };
-    tiny.src = lo; im.src = src; poster.append(pic);
+    artwork.set(poster, () => { tiny.src = lo; im.src = src; }); nearby.observe(poster); poster.append(pic);
   }
   const p = item.progress;
   if (badge) poster.append(h("span", { class: "badge" }, badge));

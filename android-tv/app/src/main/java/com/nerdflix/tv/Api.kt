@@ -10,6 +10,7 @@ import com.nerdflix.host.SourceConnection
 import com.nerdflix.host.checkedOrigin
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -380,6 +381,9 @@ object Api {
 
     class Unauthorized : Exception("unauthorized")
 
+    /** For large replies. The caller's thread is usually the one that draws the screen. */
+    private suspend inline fun <reified T> decode(text: String): T = withContext(Dispatchers.Default) { json.decodeFromString<T>(text) }
+
     // A newly selected server is unpaired. Don't send a saved bearer or fail over to another server.
     suspend fun startPairing(origin: String, name: String) = json.decodeFromString<Pairing>(
         callOnce("POST", "/api/pair/start", buildJsonObject { put("name", name) }.toString(), tok = "", origin = origin))
@@ -395,15 +399,20 @@ object Api {
     }
 
     internal suspend fun home(owner: PlaybackOwner): Home {
-        val data = json.parseToJsonElement(browse(owner, "/api/home")).jsonObject
-        val layout = homeLayout(json, data, legacyLayout)
+        val reply = browse(owner, "/api/home")
+        val (data, layout) = withContext(Dispatchers.Default) {
+            val data = json.parseToJsonElement(reply).jsonObject
+            data to homeLayout(json, data, legacyLayout)
+        }
         val collections = if (layout.none { it.source == "collections" }) emptyList() else try {
-            json.decodeFromString<List<ListDetail>>(browse(owner, "/api/collections"))
+            decode<List<ListDetail>>(browse(owner, "/api/collections"))
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
           catch (e: Unauthorized) { throw e }
           catch (_: Exception) { emptyList() }
-        val home = decodeHome(json, data, layout, collections)
-        return home.copy(rows = home.rows.map { row -> row.copy(items = row.items.map(owner::item)) }, lead = home.lead.map(owner::item))
+        return withContext(Dispatchers.Default) {
+            val home = decodeHome(json, data, layout, collections)
+            home.copy(rows = home.rows.map { row -> row.copy(items = row.items.map(owner::item)) }, lead = home.lead.map(owner::item))
+        }
     }
     private fun enc(s: String) = java.net.URLEncoder.encode(s, "UTF-8").replace("+", "%20")
     internal suspend fun dismissHistory(owner: PlaybackOwner, id: Int) {
@@ -415,7 +424,7 @@ object Api {
     /** [query] is the extra filter part, e.g. "&genre=Drama&sort=newest". */
     suspend fun movies(query: String = "&sort=az"): List<Item> {
         val owner = mediaOwner("movies", "")
-        return json.decodeFromString<ItemList>(browse(owner, "/api/movies?" + query.removePrefix("&"))).items.map(owner::item)
+        return decode<ItemList>(browse(owner, "/api/movies?" + query.removePrefix("&"))).items.map(owner::item)
     }
     internal suspend fun movieFacets() = json.decodeFromString<MovieFacets>(browse(mediaOwner("movies", ""), "/api/movies/facets"))
     /** Music videos ("music") or home videos ("home"). */
@@ -427,18 +436,18 @@ object Api {
     }
     suspend fun items(path: String): List<Item> {
         val owner = mediaOwner("library", "")
-        return json.decodeFromString<List<Item>>(browse(owner, path)).map(owner::item)
+        return decode<List<Item>>(browse(owner, path)).map(owner::item)
     }
-    suspend fun shows() = json.decodeFromString<List<Show>>(call("GET", "/api/shows"))
-    suspend fun albums() = json.decodeFromString<List<Album>>(call("GET", "/api/music/albums"))
+    suspend fun shows() = decode<List<Show>>(call("GET", "/api/shows"))
+    suspend fun albums() = decode<List<Album>>(call("GET", "/api/music/albums"))
     suspend fun albumTracks(key: String) = items("/api/music/albums/" + enc(key))
     suspend fun person(name: String, id: Int?) = json.decodeFromString<PersonInfo>(call("GET", "/api/people?name=" + enc(name) + (id?.let { "&id=$it" } ?: "")))
     internal suspend fun movie(id: Int, owner: PlaybackOwner? = null) =
-        json.decodeFromString<MovieDetail>(mediaCall(owner, "GET", "/api/media/$id"))
-    suspend fun show(key: String) = json.decodeFromString<ShowDetail>(call("GET", "/api/shows/" + java.net.URLEncoder.encode(key, "UTF-8").replace("+", "%20")))
+        decode<MovieDetail>(mediaCall(owner, "GET", "/api/media/$id"))
+    suspend fun show(key: String) = decode<ShowDetail>(call("GET", "/api/shows/" + java.net.URLEncoder.encode(key, "UTF-8").replace("+", "%20")))
     private fun atQ(at: Long?) = at?.let { "&at=$it" } ?: ""
     internal suspend fun libraryGuide(at: Long?, owner: PlaybackOwner) =
-        json.decodeFromString<List<LibChannel>>(mediaCall(owner, "GET", "/api/tv/guide?hours=3" + atQ(at)))
+        decode<List<LibChannel>>(mediaCall(owner, "GET", "/api/tv/guide?hours=3" + atQ(at)))
     internal suspend fun liveGuide(at: Long? = null, radio: String = "no", owner: PlaybackOwner? = null): List<LiveChannel> =
         liveNavigation(at, radio, owner).channels
 
@@ -488,6 +497,13 @@ object Api {
         }
     }
 
+    // A sign-out can clear the saved channels while this writes, so check again afterwards.
+    private suspend fun saveOfflineLineup(context: Context, owner: PlaybackOwner, radio: String, language: String, country: String, guide: LiveGuide) =
+        withContext(NonCancellable) {
+            withContext(Dispatchers.IO) { OfflineLiveChannels.save(context, owner, radio, language, country, guide) }
+            if (!ownsOfflineLineup(owner)) withContext(Dispatchers.IO) { OfflineLiveChannels.clear(context, owner) }
+        }
+
     internal suspend fun liveLineup(at: Long? = null, radio: String = "no", owner: PlaybackOwner? = null,
         language: String = "", country: String = "", offset: Int = 0, group: String = "", ids: List<Int> = emptyList(),
         guideFirst: Boolean = true): LiveGuide {
@@ -497,7 +513,7 @@ object Api {
             (if (ids.isNotEmpty()) "&ids=" + enc(ids.joinToString(",")) else "")
         val session = owner ?: playbackOwner()
         val guide = try {
-            json.decodeFromString<LiveGuide>(
+            decode<LiveGuide>(
                 mediaCall(session, "GET", "/api/live/guide?hours=3&limit=$livePageSize&offset=$offset&radio=$radio" + (if (radio == "no" && guideFirst) "&guide=first" else "") + atQ(at) + extra)
             )
         } catch (error: Exception) {
@@ -507,7 +523,7 @@ object Api {
         val context = appCtx
         if (offset == 0 && ids.isEmpty() && group.isEmpty() && context != null && ownsOfflineLineup(session)) {
             if (guide.channels.none { it.publicUrl != null }) {
-                OfflineLiveChannels.save(context, session, radio, language, country, guide)
+                saveOfflineLineup(context, session, radio, language, country, guide)
             } else {
                 val viewer = try {
                     json.parseToJsonElement(playbackCall(session, "GET", "/api/me")).jsonObject
@@ -519,7 +535,7 @@ object Api {
                 }
                 if (viewer != null && viewer["locked"]?.jsonPrimitive?.booleanOrNull == false &&
                     json.decodeFromJsonElement<Me>(viewer).withKnownKids().profileKids == false && ownsOfflineLineup(session)) {
-                    OfflineLiveChannels.save(context, session, radio, language, country, guide)
+                    saveOfflineLineup(context, session, radio, language, country, guide)
                 } else if (viewer != null) {
                     OfflineLiveChannels.clear(context, session)
                 }
@@ -674,7 +690,7 @@ object Api {
 
     suspend fun search(q: String): Found {
         val owner = mediaOwner("search", "")
-        val found = json.decodeFromString<Found>(browse(owner, "/api/search?q=" + enc(q)))
+        val found = decode<Found>(browse(owner, "/api/search?q=" + enc(q)))
         return found.copy(items = found.items.map(owner::item))
     }
     internal suspend fun playback(id: Int, start: Double, audioIndex: Int? = null, force: Boolean = false, burnSub: Int? = null, owner: PlaybackOwner? = null): Playback {

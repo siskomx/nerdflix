@@ -170,24 +170,29 @@ impl Auth {
         }
         let row = db
             .query_row(
-                "SELECT id, profile_id, admin FROM devices WHERE token_hash = ?",
+                "SELECT id, profile_id, admin, last_seen FROM devices WHERE token_hash = ?",
                 [hex::encode(hash)],
                 |row| {
                     Ok((
                         row.get::<_, i64>(0)?,
                         row.get::<_, i64>(1)?,
                         row.get::<_, i64>(2)?,
+                        row.get::<_, Option<i64>>(3)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((id, profile_id, admin)) = row else {
+        let Some((id, profile_id, admin, last_seen)) = row else {
             return Ok(None);
         };
-        db.execute(
-            "UPDATE devices SET last_seen = ? WHERE id = ?",
-            params![now_ms(), id],
-        )?;
+        // Saving waits for the disk while other requests queue, so once a minute is enough.
+        let now = now_ms();
+        if last_seen.is_none_or(|seen| !(0..60_000).contains(&(now - seen))) {
+            db.execute(
+                "UPDATE devices SET last_seen = ? WHERE id = ?",
+                params![now, id],
+            )?;
+        }
         let (role, profile) = match admin {
             0 => (Role::Device, profile_id),
             2 => (Role::Manager, 1),
