@@ -112,3 +112,31 @@ class LogicTest {
         assertEquals("This file is not available on the server.", friendlyError("HTTP 410"))
     }
 }
+
+class SleepTimerTest {
+    @org.junit.Test fun runsFromTheChoiceAndNotFromTheEpisode() {
+        SleepTimer.set(30, now = 1_000)
+        org.junit.Assert.assertEquals(10 * 60_000L, SleepTimer.left(1_000 + 20 * 60_000L))
+        org.junit.Assert.assertEquals(0L, SleepTimer.left(Long.MAX_VALUE / 2))
+        SleepTimer.set(SleepTimer.THIS_TITLE, now = 1_000)
+        org.junit.Assert.assertNull(SleepTimer.left(2_000))
+        SleepTimer.clear()
+        org.junit.Assert.assertNull(SleepTimer.left(2_000))
+    }
+}
+
+class ScreenCacheTest {
+    @org.junit.Test fun belongsToOneProfile() {
+        org.junit.Assert.assertNull(ScreenCache.get<String>("home", "a"))
+        val before = Api.token
+        try {
+            Api.token = "a"
+            ScreenCache.put("home", "A", "a")
+            org.junit.Assert.assertEquals("A", ScreenCache.get<String>("home"))
+            Api.token = "b"
+            org.junit.Assert.assertNull(ScreenCache.get<String>("home"))
+            ScreenCache.put("home", "late answer", "a")
+            org.junit.Assert.assertNull(ScreenCache.get<String>("home"))
+        } finally { Api.token = before }
+    }
+}

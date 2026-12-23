@@ -49,7 +49,12 @@ android {
     // Signing config comes from keystore.properties (git-ignored, next to release.keystore); without it the release build is unsigned.
     val ks = rootProject.file("keystore.properties").takeIf { it.exists() }?.let { f -> Properties().apply { f.inputStream().use { load(it) } } }
     signingConfigs { if (ks != null) create("release") { storeFile = rootProject.file(ks["storeFile"] as String); storePassword = ks["storePassword"] as String; keyAlias = ks["keyAlias"] as String; keyPassword = ks["keyPassword"] as String } }
-    buildTypes { release { if (ks != null) signingConfig = signingConfigs.getByName("release") } } // ponytail: no minify/shrink; add R8 when APK size matters
+    buildTypes { release {
+        if (ks != null) signingConfig = signingConfigs.getByName("release")
+        isMinifyEnabled = true
+        isShrinkResources = true
+        proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+    } }
     packaging { jniLibs { useLegacyPackaging = true } } // compressed: the embedded server is most of the download
     lint { checkReleaseBuilds = false } // ponytail: lint-vital needs a network fetch; run lint online when wanted
     sourceSets["main"].resources.srcDir("../../web/shared")

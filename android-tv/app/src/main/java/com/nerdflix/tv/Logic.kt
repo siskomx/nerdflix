@@ -75,6 +75,7 @@ fun friendlyError(message: String?, code: String? = null): String {
     val server = m.substringAfter(": ", "").trim().trimEnd('.')
     return when {
         server.isNotEmpty() -> server.replaceFirstChar { it.uppercase() } + "."
+        m.startsWith("HTTP 403") -> "This profile can't play this now. It may be outside its allowed hours, or today's time is used up."
         m.startsWith("HTTP 404") -> "This is no longer on the server."
         m.startsWith("HTTP 410") -> "This file is not available on the server."
         m.startsWith("HTTP 5") -> "The server could not start this. Try again in a moment."

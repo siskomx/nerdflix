@@ -50,7 +50,9 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          build-args: APP_VERSION=${{ steps.meta.outputs.version }}
+          build-args: |
+            APP_VERSION=${{ steps.meta.outputs.version }}
+            APP_RELEASE_URL=https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}
   desktop:
     needs: test
     runs-on: windows-latest
@@ -132,5 +134,19 @@ jobs:
         with: { name: desktop, path: dist }
       - uses: actions/download-artifact@v4
         with: { name: android, path: dist }
+      # Servers copy these to offer the update to installed apps.
+      - run: |
+          version="${GITHUB_REF_NAME#v}"
+          cp "dist/Nerdflix.Setup.$version.exe" dist/desktop.exe
+          sum() { sha256sum "$1" | cut -d' ' -f1; }
+          code() { sed -n 's/^ *versionCode = \([0-9]*\)$/\1/p' "$1/app/build.gradle.kts"; }
+          printf '{"version":"%s","sha256":"%s"}' "$version" "$(sum dist/desktop.exe)" > dist/desktop.json
+          for pair in tv:android-tv phone:android-mobile; do
+            name="${pair%%:*}"
+            cp "dist/nerdflix-$name.apk" "dist/$name.apk"
+            grep -q "versionName = \"$version\"" "${pair#*:}/app/build.gradle.kts"
+            printf '{"versionCode":%d,"versionName":"%s","sha256":"%s"}' "$(code "${pair#*:}")" "$version" "$(sum "dist/$name.apk")" > "dist/$name.json"
+          done
+          cat dist/*.json
       - run: gh release create "$GITHUB_REF_NAME" --generate-notes dist/*
         env: { GH_TOKEN: "${{ github.token }}" }

@@ -65,6 +65,7 @@ async fn run(app: &AppHandle, announce: bool) {
     };
     let current = app.package_info().version.to_string();
     let mut best: Option<(String, Manifest)> = None;
+    let mut answered = false;
     for origin in origins {
         let Ok(response) = connection
             .client
@@ -78,6 +79,7 @@ async fn run(app: &AppHandle, announce: bool) {
         let Ok(manifest) = response.json::<Manifest>().await else {
             continue;
         };
+        answered = true;
         if newer(&manifest.version, &current)
             && best
                 .as_ref()
@@ -87,7 +89,11 @@ async fn run(app: &AppHandle, announce: bool) {
         }
     }
     let Some((origin, manifest)) = best else {
-        say(format!("Nerdflix {current} is up to date."));
+        say(if answered {
+            format!("Nerdflix {current} is the newest version that your servers offer.")
+        } else {
+            "None of your servers answered with update information. Check the connection and try again.".into()
+        });
         return;
     };
     if !safe_origin(&origin) {

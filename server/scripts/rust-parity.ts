@@ -19,7 +19,7 @@ import { makeLongPgsFixture, subtitlePixel, writePgsCue } from "./pgs-fixture.mj
 // TV-only fields (`presentation`, `spotlightId`, `showKey`, `action`, `target`) postdate the TypeScript reference; compare everything else.
 const strip = (v: any): any => Array.isArray(v) ? v.map(strip)
   : v && Object.getPrototypeOf(v) === Object.prototype
-    ? Object.fromEntries(Object.entries(v).filter(([k]) => k !== "presentation" && k !== "spotlightId" && k !== "showKey" && k !== "action" && k !== "target").map(([k, x]) => [k, strip(x)]))
+    ? Object.fromEntries(Object.entries(v).filter(([k]) => k !== "presentation" && k !== "spotlightId" && k !== "showKey" && k !== "action" && k !== "target" && k !== "newEpisodes").map(([k, x]) => [k, strip(x)]))
     : v;
 const strictDeepEqual = assert.deepEqual;
 assert.deepEqual = ((a: unknown, b: unknown, message?: string) => strictDeepEqual(strip(a), strip(b), message)) as typeof assert.deepEqual;
@@ -139,6 +139,9 @@ try {
     "/stream/{id}/mp4/{ticket}": ["get"],
     "/version": ["get"], "/trash": ["get"], "/trash/{id}": ["delete"], "/trash/{id}/restore": ["post"],
     "/requests": ["get", "post"], "/requests/{id}": ["delete", "put"],
+    "/alerts": ["get"], "/alerts/seen": ["post"], "/upcoming": ["get"], "/media/{id}/rating": ["put"],
+    "/media/{id}/captions": ["get", "post"], "/media/{id}/captions/{track}": ["delete"], "/captions/provider": ["get", "put"],
+    "/together": ["post"], "/together/{code}": ["get", "put"],
     "/agents/pair/start": ["post"], "/agents/pair/approve": ["post"],
   };
   const apiSpec = async (base: string) => {
@@ -1444,12 +1447,22 @@ try {
       assert.equal(playback.start, start);
       assert.equal(playback.plan.reasons.includes("burn-in subtitles"), burnSub === 3);
       try {
-        const playlist = await (await call(base, playback.url)).text();
-        const segment = playlist.split(/\r?\n/).find(name => /^seg\d+\.ts$/.test(name));
-        assert.ok(segment);
-        const response = await call(base, "/api/hls/" + playback.sid + "/" + segment);
-        assert.equal(response.status, 200);
-        const bytes = Buffer.from(await response.arrayBuffer());
+        // The Rust server cuts shorter segments, so join the ones that cover the first four seconds.
+        const parts: Buffer[] = [];
+        for (let covered = 0, tries = 0; covered < 3.5; tries++) {
+          assert.ok(tries < 100, "the first segments did not appear");
+          const playlist = await (await call(base, playback.url)).text();
+          const listed = [...playlist.matchAll(/#EXTINF:([\d.]+),\r?\n(seg\d+\.ts)/g)].slice(parts.length);
+          if (!listed.length) await new Promise(resolve => setTimeout(resolve, 100));
+          for (const [, seconds, segment] of listed) {
+            if (covered >= 3.5) break;
+            const response = await call(base, "/api/hls/" + playback.sid + "/" + segment);
+            assert.equal(response.status, 200);
+            parts.push(Buffer.from(await response.arrayBuffer()));
+            covered += Number(seconds);
+          }
+        }
+        const bytes = Buffer.concat(parts);
         const { streams } = JSON.parse(execFileSync("ffprobe", ["-v", "error", "-f", "mpegts", "-i", "pipe:0",
           "-show_entries", "stream=codec_type,start_time", "-of", "json"], { input: bytes, encoding: "utf8" }));
         for (const codec of ["audio", "video"]) {
@@ -2125,7 +2138,7 @@ try {
     "-c", "copy", "-c:s", "dvdsub", dvdLive]);
   liveMedia = { bytes: readFileSync(dvdLive), type: "video/x-matroska" };
   try {
-    const dvdPixel = (bytes: Buffer) => execFileSync("ffmpeg", ["-v", "error", "-i", "pipe:0", "-ss", "2",
+    const dvdPixel = (bytes: Buffer, at: string) => execFileSync("ffmpeg", ["-v", "error", "-i", "pipe:0", "-ss", at,
       "-vf", "scale=160:90,crop=2:2:60:60,scale=1:1", "-frames:v", "1", "-threads", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"], { input: bytes });
     for (const prefix of ["/api", "/api/v1"]) {
       for (const base of bases) {
@@ -2138,17 +2151,19 @@ try {
             sessions.push(playback.sid);
             assert.deepEqual(playback.subTracks, [{ index: 2, lang: "jpn", codec: "dvd_subtitle" }]);
             assert.equal(playback.subSel, enabled ? 2 : null);
+            // Six seconds into the fixture: segments last four seconds in TypeScript and two in Rust.
+            const [position, at] = base === tsBase ? [1, "2"] as const : [3, "0.5"] as const;
             let segment: string | undefined;
-            for (let attempt = 0; !segment && attempt < 30; attempt++) {
+            for (let attempt = 0; !segment && attempt < 60; attempt++) {
               const playlist = await call(base, playback.url, "GET", undefined, null);
               assert.equal(playlist.status, 200);
-              segment = (await playlist.text()).split(/\r?\n/).filter(line => /^seg\d+\.ts$/.test(line))[1];
+              segment = (await playlist.text()).split(/\r?\n/).filter(line => /^seg\d+\.ts$/.test(line))[position];
               if (!segment) await new Promise(resolve => setTimeout(resolve, 100));
             }
-            assert.ok(segment, "the fixture cue falls in the second HLS segment");
+            assert.ok(segment, "the segment with the fixture cue did not appear");
             const segmentResponse = await call(base, prefix + "/hls/" + playback.sid + "/" + segment, "GET", undefined, null);
             assert.equal(segmentResponse.status, 200);
-            const pixel = dvdPixel(Buffer.from(await segmentResponse.arrayBuffer()));
+            const pixel = dvdPixel(Buffer.from(await segmentResponse.arrayBuffer()), at);
             assert.equal(pixel.length, 3);
             const expected = enabled ? [...pixel].every(channel => channel > 220) : pixel[2] > 220 && pixel[0] < 30;
             assert.ok(expected, `live DVD subtitles ${enabled ? "on" : "off"}: RGB ${[...pixel]}`);

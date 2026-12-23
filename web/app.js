@@ -16,6 +16,7 @@ import * as offline from "./offline.js";
 import { attachLiveTransport, isLiveTransport, liveTransport, loadHls } from "./live-ts.js";
 import { guideFavourites } from "./tv-favourites.js";
 import { createPlayer } from "./player.js";
+import { checkAlerts, joinTogether, subtitleDialog, subtitleProviderPanel, upcoming, voteButtons } from "./extras.js";
 import { AVATARS, AVATAR_ART, defaultAvatar } from "./avatars.js";
 // Admin only: moves the file (and its subtitles) to the trash, then removes the library entry. `after` runs once it is gone.
 const deleteBtn = (d, after, session = captureSession()) => btn("Delete", "", async () => {
@@ -47,7 +48,8 @@ async function qrCode(text) {
   q.addData(text); q.make();
   return h("div", { class: "qr", role: "img", "aria-label": "QR code with the pairing link", innerHTML: q.createSvgTag({ cellSize: 5, margin: 2, scalable: true }) });
 }
-const player = createPlayer(document.getElementById("player"));
+let librarian = false; // may this viewer change library content?
+const player = createPlayer(document.getElementById("player"), { addSubtitles: () => librarian && subtitleDialog });
 window.addEventListener("nerdflix:close-player", (event) => {
   if (event.detail?.mediaId && String(player.item?.id) !== event.detail.mediaId) return;
   event.preventDefault();
@@ -625,13 +627,16 @@ const views = {
   },
 
   more() {
-    const links = [["tv", "Live TV"], ["libraries", "My Library"], ["web", "Web"], ["radio", "Radio"], ["podcasts", "Podcasts"], ["movies", "Movies"], ["shows", "Series"], ["music", "Music"], ["watchlist", "Watchlist"],
+    const links = [["tv", "Live TV"], ["libraries", "My Library"], ["web", "Web"], ["radio", "Radio"], ["podcasts", "Podcasts"], ["movies", "Movies"], ["shows", "Series"], ["upcoming", "Upcoming"], ["music", "Music"], ["watchlist", "Watchlist"],
       ["playlists", "Playlists"], ["books", "Books"], ["photos", "Photos & more"], ["downloads", "Downloads"],
       ["youtube", "YouTube"], ["recordings", "Recordings"], ["history", "History"], ["requests", "Requests"], ["device", "On this device"],
       ["browser", "Browser"], ["settings", "Settings"], ["settings/servers", "Servers & devices"]];
     return h("section", { class: "library-shortcuts" }, h("h2", null, "More"),
       h("div", { class: "morelist" }, links.filter(([id]) => !["browser", "requests"].includes(id) || canBrowse()).map(([route, label]) => h("a", { href: "#/" + route }, label))));
   },
+
+  upcoming(_arg, session) { return upcoming(session, play); },
+  together(code, session) { return joinTogether(code, session, player); },
 
   async show(key) {
     const [d, me] = await Promise.all([api("/api/shows/" + encodeURIComponent(key)), api("/api/me")]);
@@ -643,7 +648,7 @@ const views = {
       h("div", { class: "dposter", style: { backgroundImage: d.poster ? `url(${img(d.poster, "w342")})` : "", viewTransitionName: d.poster ? "hero" : "" } }),
       h("div", { class: "dinfo" }, h("h1", null, d.title), chips(rating(m?.rating), m?.certification, ...(d.genres || [])), m?.tagline ? h("p", { class: "tag" }, m.tagline) : null,
         h("p", { class: "ov" }, d.overview || ""),
-        h("div", { class: "actions" }, btn((target ? ({ resume: "Resume ", next: "Play next ", replay: "Play again " }[d.target.action] || "Play ") : resumeEp.progress?.resumable ? "Resume " : "Play ") + epLabel(resumeEp), "primary", () => play(resumeEp, { queue: all, index: all.indexOf(resumeEp) }), "play")))),
+        h("div", { class: "actions" }, btn((target ? ({ resume: "Resume ", next: "Play next ", replay: "Play again " }[d.target.action] || "Play ") : resumeEp.progress?.resumable ? "Resume " : "Play ") + epLabel(resumeEp), "primary", () => play(resumeEp, { queue: all, index: all.indexOf(resumeEp) }), "play"), voteButtons(all[0].id, d.vote)))),
       d.seasons.map((s) => h("section", null, secHead(`Season ${s.season}`), h("div", { class: "eps" }, s.episodes.map((e) => episodeRow(e, all))))),
       canManage(me) ? matchPanel(all[0].id, true, d.title) : null, castCrew(m), tmdbNote());
   },
@@ -657,6 +662,7 @@ const views = {
       !episode && playlistBtn([d.id], "/api/playlists", "Add to playlist", "Playlist", session),
       !episode && canManage(me) && playlistBtn([d.id], "/api/collections", "Add to collection", "Collection", session),
       !episode && canManage(me) && btn("Edit details", "", () => editDialog(d, session).catch((e) => toast(e.message))),
+      canManage(me) && btn("Add subtitles", "", () => subtitleDialog(d, session)),
       !episode && downloadBtn(d),
       me.kind === "admin" && deleteBtn(d, () => { location.hash = "#/movies"; }, session),
       !episode && btn(d.progress?.watched ? "Mark unwatched" : "Mark watched", "", async () => {
@@ -674,7 +680,7 @@ const views = {
       h("div", { class: "dinfo" }, h("h1", null, episode ? `${d.title} · ${epLabel(d)}` : d.title), titleFacts(d),
         d.tagline ? h("p", { class: "tag" }, d.tagline) : null,
         d.overview ? h("p", { class: "ov" }, d.overview) : null,
-        h("div", { class: "actions title-actions" }, primary, watchlistBtn(d, session)),
+        h("div", { class: "actions title-actions" }, primary, watchlistBtn(d, session), voteButtons(d.id, d.vote, session)),
         m?.cast?.length ? h("p", { class: "title-cast" }, m.cast.slice(0, 3).map(person => person.name).join(", ")) : null)),
       d.versions?.length ? h("div", { class: "versions" }, h("span", { class: "note" }, "Versions"), d.versions.map((v) => h("a", { class: "btn pill" + (v.id === d.id ? " on" : ""), href: "#/title/" + v.id }, [v.resolution, v.size ? fmtBytes(v.size) : null].filter(Boolean).join(" · ") || "File " + v.id))) : null,
       recs, castCrew(m), studioRow(m), episode ? null : detailsTable(d), !episode && canManage(me) ? matchPanel(d.id, false, d.title, d.year) : null, tmdbNote());
@@ -1510,6 +1516,7 @@ const views = {
         h("p", { class: "note" }, "Cast uses Chrome's cast button on the player. The server must be reachable from the TV: set BIND=0.0.0.0 (and PUBLIC_URL when running in Docker). Casts are limited to H.264/AAC at up to 1080p.")),
       tmdbNote(),
       admin && can("admin") && await optional(async () => keysPanel(await session.api("/api/keys"))),
+      admin && can("admin") && await optional(async () => subtitleProviderPanel(await session.api("/api/captions/provider"), session)),
       admin && can("exposure") && await optional(async () => dnsPanel(await session.api("/api/dns"))),
       admin && can("admin") && backupPanel())].filter(Boolean);
     const names = panes.map(pane => pane.dataset.tab);
@@ -2001,14 +2008,16 @@ function profilesPanel(profiles) {
       btn("Picture", "pill", (e) => { const row = e.currentTarget.closest(".ep"), open = row.nextElementSibling?.classList.contains("apickrow");
         if (open) return row.nextElementSibling.remove();
         row.after(h("div", { class: "apickrow" }, avatarPicker(p.avatar, async (k) => { await api("/api/profiles/" + p.id, { method: "PUT", body: { avatar: k } }); await profileSwitcher({ kind: "admin" }); route(); }))); }),
-      h("span", { class: "ed" }, p.id === 1 ? "Admin" : [p.kids ? "Kids" : "Full", p.maxRating && `up to ${p.maxRating}`, p.maxStreams && `${p.maxStreams} at once`, p.maxHeight && `max ${p.maxHeight}p`, p.hoursFrom != null && `${p.hoursFrom}:00-${p.hoursTo}:00`, p.types && p.types.map((t) => TYPE_NAMES[t]).join(", "), p.libraryIds && `${p.libraryIds.length} ${p.libraryIds.length === 1 ? "library" : "libraries"} only`].filter(Boolean).join(" · ")),
+      h("span", { class: "ed" }, p.id === 1 ? "Admin" : [p.kids ? "Kids" : "Full", p.maxRating && `up to ${p.maxRating}`, p.maxStreams && `${p.maxStreams} at once`, p.maxHeight && `max ${p.maxHeight}p`, p.hoursFrom != null && `${p.hoursFrom}:00-${p.hoursTo}:00`, p.screenTime && `${p.screenTime.leftMinutes} of ${p.screenTime.limitMinutes} min left today`, p.types && p.types.map((t) => TYPE_NAMES[t]).join(", "), p.libraryIds && `${p.libraryIds.length} ${p.libraryIds.length === 1 ? "library" : "libraries"} only`].filter(Boolean).join(" · ")),
       p.id === 1 ? null : btn("Limits", "pill", async () => {
         const ask = (q, cur) => { const v = prompt(q, cur ?? ""); return v === null ? undefined : v.trim() === "" ? null : Number(v); };
         const streams = ask(`${p.name}: most devices playing at once (empty = no limit)`, p.maxStreams); if (streams === undefined) return;
         const height = ask("Highest video quality in pixels of height, e.g. 720 (empty = no limit)", p.maxHeight); if (height === undefined) return;
         const from = ask("Allowed from hour, 0-23 (empty = any time)", p.hoursFrom); if (from === undefined) return;
         const to = from === null ? null : ask("Allowed until hour, 0-23 (22 to 6 runs overnight)", p.hoursTo); if (to === undefined) return;
-        try { await api("/api/profiles/" + p.id, { method: "PUT", body: { maxStreams: streams, maxHeight: height, hoursFrom: from, hoursTo: to } }); toast("Limits saved"); route(); } catch (e) { toast(e.message); } }),
+        const daily = ask("Minutes of video and live TV per day (empty = no limit)", p.dailyMinutes); if (daily === undefined) return;
+        try { await api("/api/profiles/" + p.id, { method: "PUT", body: { maxStreams: streams, maxHeight: height, hoursFrom: from, hoursTo: to, dailyMinutes: daily, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone } }); toast("Limits saved"); route(); } catch (e) { toast(e.message); } }),
+      p.screenTime && btn("+30 min today", "pill", async () => { try { await api("/api/profiles/" + p.id, { method: "PUT", body: { extraMinutes: 30 } }); toast(`${p.name} can watch 30 minutes more today`); route(); } catch (e) { toast(e.message); } }),
       p.id === 1 ? null : btn("Libraries", "pill", async (e) => {
         const row = e.currentTarget.closest(".ep"), open = row.nextElementSibling?.classList.contains("libraryrow");
         if (open) return row.nextElementSibling.remove();
@@ -2435,6 +2444,7 @@ function avatarEl(p) {
 
 // Admin only: "browse as" another profile. Hidden until at least one more profile exists.
 async function profileSwitcher(me, accountSession = null) {
+  if (accountSession) librarian = canManage(me);
   document.getElementById("profile")?.remove();
   const list = me.kind === "admin" ? await api("/api/profiles").catch(() => []) : [];
   if (me.kind === "admin" && !list.some((p) => String(p.id) === getProfile())) setProfile(null);
@@ -2485,6 +2495,7 @@ async function profileSwitcher(me, accountSession = null) {
   });
   document.addEventListener("click", () => setMenu(false));
   document.getElementById("profile-slot").replaceChildren(h("div", { id: "profile" }, btnEl, menu));
+  void checkAlerts(session);
 }
 
 function showSignedIn(me) {

@@ -543,3 +543,6 @@ dialog{margin:auto;max-width:min(560px,92vw);color:inherit}
   .recording-row .grow{display:none}
   .recording-row small{flex-basis:100%}
 }
+#profile-slot{display:flex;align-items:center;gap:12px}
+#alerts{position:relative;display:inline-flex;color:inherit}#alerts b{position:absolute;top:-7px;right:-9px;min-width:16px;padding:0 4px;border-radius:9px;background:var(--acc);color:#fff;font-size:11px;line-height:16px;text-align:center}
+.votes{display:inline-flex;gap:8px}.votes .btn.on{background:var(--acc);color:#fff}

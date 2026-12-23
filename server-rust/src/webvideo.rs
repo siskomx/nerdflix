@@ -684,6 +684,10 @@ async fn play(
     if !state.capabilities.live_transcode() {
         return Err(ApiError::forbidden("This host cannot transcode web video"));
     }
+    with_db(state.clone(), move |db, _| {
+        crate::screen_time::check(db, p.profile, true)
+    })
+    .await?;
     let (source, row) = load_item(state.clone(), web_id(&id)?).await?;
     let key = row["key"].as_str().ok_or_else(ApiError::missing)?;
     let raw = source_call(&state, &source, AdapterOp::Item, key).await?;
@@ -743,7 +747,8 @@ async fn play(
             .await;
             match result {
                 Ok(Ok(mut result)) => {
-                    crate::playback::claim(&state, result["sid"].as_str().unwrap_or(""), p).await?;
+                    crate::playback::claim(&state, result["sid"].as_str().unwrap_or(""), p, true)
+                        .await?;
                     result["server"] = json!(index);
                     return Ok(Json(result).into_response());
                 }

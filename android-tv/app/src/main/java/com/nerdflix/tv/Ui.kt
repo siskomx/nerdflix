@@ -66,8 +66,8 @@ fun Button(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 fun Card(onClick: () -> Unit, modifier: Modifier = Modifier, glow: androidx.tv.material3.CardGlow = CardDefaults.glow(), scale: androidx.tv.material3.CardScale = CardDefaults.scale(),
-         content: @Composable ColumnScope.() -> Unit) =
-    androidx.tv.material3.Card(onClick, modifier, shape = CardDefaults.shape(RoundedCornerShape(10.dp)), scale = scale, glow = glow, border = CardDefaults.border(focusedBorder = Border(BorderStroke(3.dp, TvRing), shape = RoundedCornerShape(10.dp))), content = content)
+         onLongClick: (() -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) =
+    androidx.tv.material3.Card(onClick, modifier, onLongClick = onLongClick, shape = CardDefaults.shape(RoundedCornerShape(10.dp)), scale = scale, glow = glow, border = CardDefaults.border(focusedBorder = Border(BorderStroke(3.dp, TvRing), shape = RoundedCornerShape(10.dp))), content = content)
 
 /** Rounded pill button (Songs, Albums, Playlists ...); the chosen one is filled white. */
 @OptIn(ExperimentalTvMaterial3Api::class)

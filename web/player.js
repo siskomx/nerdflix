@@ -29,7 +29,7 @@ function deviceCaps() {
   return caps;
 }
 
-export function createPlayer(root) {
+export function createPlayer(root, hooks = {}) {
   const S = { item: null, owner: null, queue: [], qi: 0, pb: null, base: 0, hls: null, maxHeight: 0, subIdx: -1, saveTimer: 0, lastSave: 0, markers: [], mode: "hidden", cast: null, hideTimer: 0, resumeAt: 0, next: null, speed: 1, channel: null, chapters: [], sleep: null, trick: null };
   const stopSession = (session, sid) => {
     if (sid) session.api(`/api/hls/${sid}`, { method: "DELETE", keepalive: true }).catch(() => {});
@@ -153,6 +153,7 @@ export function createPlayer(root) {
 
   function seekTo(t, opts) {
     if (!S.pb || S.channel?.live) return;
+    if (S.room && !opts?.room) void pushRoom({ pos: t });
     t = S.item?.type === "web" ? Math.max(0, t) : Math.max(0, Math.min(t, Math.max(0, total() - 1)));
     const rel = t - S.base;
     if (S.pb.mode === "direct") { active.currentTime = t; return; }
@@ -254,7 +255,7 @@ export function createPlayer(root) {
       }
       attach(pb, start);
     } catch (e) {
-      if (guard.current()) showError(e.message);
+      if (guard.current()) showError(e.message, e.status === 403);
       if (opts.throwOnError) throw e;
     }
   }
@@ -296,7 +297,7 @@ export function createPlayer(root) {
       spinner.hidden = true;
       if (pb.mode === "direct" && start > 0) el.currentTime = start;
       applySub();
-      if (S.wasPlaying !== false) el.play().catch(() => {});
+      if (S.wasPlaying !== false && !S.room?.paused) el.play().catch(() => {});
       S.wasPlaying = undefined;
     };
     el.addEventListener("loadedmetadata", go, { once: true });
@@ -311,10 +312,10 @@ export function createPlayer(root) {
     if (S.blob) { URL.revokeObjectURL(S.blob); S.blob = null; }
   }
 
-  function showError(msg) {
+  function showError(msg, refused) {
     spinner.hidden = true; errBox.hidden = false;
-    errBox.replaceChildren(h("strong", null, "Can't play this right now."), h("p", null, S.channel?.live ? "The channel did not start. All tuners or connections may be in use, or the signal is down." : "Check that the file is reachable and try again."),
-      h("details", null, h("summary", null, "Technical details"), h("code", null, msg)),
+    errBox.replaceChildren(h("strong", null, "Can't play this right now."), h("p", null, refused ? msg[0].toUpperCase() + msg.slice(1) + "." : S.channel?.live ? "The channel did not start. All tuners or connections may be in use, or the signal is down." : "Check that the file is reachable and try again."),
+      ...(refused ? [] : [h("details", null, h("summary", null, "Technical details"), h("code", null, msg))]),
       h("button", { class: "btn", onclick: () => load(pos()) }, "Retry"));
   }
 
@@ -337,6 +338,7 @@ export function createPlayer(root) {
   function setSleep(min) {
     clearTimeout(S.sleepT); S.sleepT = 0; S.sleep = null;
     if (!min) return;
+    if (min === -2) { S.sleep = { min }; clearInterval(nextTimer); nextCard.hidden = true; return; } // the "ended" handler stops
     S.sleep = { min };
     const stop = () => { active.pause(); S.sleep = null; toast("Sleep timer: paused"); };
     if (min > 0) S.sleepT = setTimeout(stop, min * 60_000);
@@ -346,8 +348,67 @@ export function createPlayer(root) {
     }
   }
 
+  // ---- watch together: a room on the server holds the title, the position and whether it is paused ----
+  const me = Math.random().toString(36).slice(2).padEnd(10, "0");
+  const canShare = () => !!S.item && !S.channel && !S.item.offline && !["track", "web"].includes(S.item.type);
+  const roomLink = () => `${new URL(S.room.session.url("/"), location.href).origin}/#/together/${S.room.code}`;
+  const shareRoom = () => navigator.clipboard?.writeText(roomLink()).then(() => toast("Link copied. Send it to the others."), () => prompt("Send this link", roomLink())) ?? prompt("Send this link", roomLink());
+  function leaveRoom() { clearInterval(S.room?.timer); S.room = null; }
+  function enterRoom(state, session) {
+    leaveRoom();
+    S.room = { ...state, session, sent: 0, corrected: 0 };
+    S.room.timer = setInterval(() => void followRoom(), 2000);
+  }
+  async function openRoom() {
+    const { id, session } = S.owner;
+    try {
+      const state = await session.api("/api/together", { method: "POST", body: { mediaId: id, pos: pos(), paused: active.paused } });
+      if (S.owner?.id !== id || S.owner.session !== session) return;
+      enterRoom(state, session); shareRoom(); tab = "room"; renderPanel();
+    } catch (e) { toast(e.message); }
+  }
+  async function pushRoom(change) {
+    const room = S.room;
+    room.sent++; // answers to questions asked before this are out of date
+    Object.assign(room, change);
+    try {
+      const state = await room.session.api(`/api/together/${room.code}`, { method: "PUT", body: { mediaId: room.mediaId, paused: room.paused, pos: change.pos ?? pos() } });
+      if (S.room === room) room.revision = state.revision;
+    } catch (e) { if (S.room === room) toast(e.message); }
+  }
+  // A stream that restarts also pauses for a moment. Only a pause that lasts is someone's choice.
+  function roomPressed() {
+    if (S.room) setTimeout(() => { if (S.room && active.readyState >= 2 && !active.ended && !active.seeking && active.paused !== S.room.paused) void pushRoom({ paused: active.paused }); }, 400);
+  }
+  async function followRoom() {
+    const room = S.room, sent = room.sent;
+    if (room.asking) return;
+    room.asking = true;
+    try {
+      const state = await room.session.api(`/api/together/${room.code}?me=${me}`);
+      if (S.room !== room || room.sent !== sent) return;
+      const changed = state.revision !== room.revision;
+      Object.assign(room, state);
+      if (changed && state.by) toast(`${state.by} ${state.paused ? "paused" : "changed the playback"}`);
+      if (S.item.id !== state.mediaId) return start(await room.session.api(`/api/media/${state.mediaId}`), { from: state.pos, fresh: true, session: room.session });
+      if (active.readyState < 2 || !spinner.hidden) return;
+      const off = Math.abs(pos() - state.pos);
+      // A converted stream needs seconds to restart, so give each correction time to settle.
+      if (off > (state.paused ? 1 : 2.5) && (changed || Date.now() - room.corrected > 12_000)) { room.corrected = Date.now(); seekTo(state.pos, { room: true }); }
+      if (state.paused && !active.paused) active.pause(); else if (!state.paused && active.paused && !active.ended) active.play().catch(() => {});
+    } catch (e) {
+      if (S.room === room && e.status === 404) { leaveRoom(); toast(e.message); }
+    } finally { room.asking = false; }
+  }
+  async function joinRoom(state, session) {
+    const item = await session.api(`/api/media/${state.mediaId}`);
+    enterRoom(state, session);
+    await start(item, { from: state.pos, fresh: true, session });
+  }
+
   // ---- settings panel --------------------------------------------------------------
   let tab = "main";
+  const endOf = () => `End of this ${{ episode: "episode", track: "song" }[S.item?.type] ?? "title"}`;
   function renderPanel() {
     const pb = S.pb;
     const activeSubtitle = S.burn != null
@@ -362,14 +423,20 @@ export function createPlayer(root) {
       ...(pb?.bitmapSubtitles || []).map((s) => opt(s.label + " (image, burned in)", S.burn === s.index, () => { S.subIdx = -1; applySub(); S.burn = s.index; restartAt(pos()); }))];
     else if (tab === "audio") kids = [back, ...(pb?.audio || []).map((a) => opt(a.label, S.audioIndex === a.index, () => { S.audioIndex = a.index; restartAt(pos(), { audioIndex: a.index }); }))];
     else if (tab === "chapters") kids = [back, ...S.chapters.map((c) => opt(c.title || fmtT(c.start), pos() >= c.start && pos() < c.end, () => seekTo(c.start)))];
-    else if (tab === "sleep") kids = [back, opt("Off", !S.sleep, () => setSleep(0)), ...[15, 30, 45, 60].map((m) => opt(m + " min", S.sleep?.min === m, () => setSleep(m))), S.chapters.length ? opt("End of chapter", S.sleep?.min === -1, () => setSleep(-1)) : null];
+    else if (tab === "sleep") kids = [back, opt("Off", !S.sleep, () => setSleep(0)), ...[15, 30, 45, 60].map((m) => opt(m + " min", S.sleep?.min === m, () => setSleep(m))), S.chapters.length ? opt("End of chapter", S.sleep?.min === -1, () => setSleep(-1)) : null,
+      total() ? opt(endOf(), S.sleep?.min === -2, () => setSleep(-2)) : null];
+    else if (tab === "room") kids = [back, h("p", { class: "note" }, S.room.members.length ? "Here: " + S.room.members.join(", ") : "Waiting for others to join."),
+      h("button", { class: "mi", onclick: shareRoom }, "Copy the link"), h("button", { class: "mi", onclick: () => { leaveRoom(); tab = "main"; renderPanel(); } }, "Leave")];
     else if (tab === "viz") kids = [back, opt("Off", !vizOn(), () => setViz(false)), ...STYLES.map((n) => opt(n[0].toUpperCase() + n.slice(1), vizOn() && vizStyle() === n, () => { setViz(true); setVizStyle(n); viz.poke(); }))];
     else if (tab === "speed") kids = [back, ...SPEEDS.map((v) => opt(v === 1 ? "Normal" : v + "×", S.speed === v, () => { S.speed = v; active.playbackRate = v; }))];
     else kids = [row("Quality", S.maxHeight ? S.maxHeight + "p" : pb?.mode === "direct" ? "Original" : "Auto", "quality"),
       row("Subtitles", activeSubtitle, "subs"),
       (pb?.audio.length ?? 0) > 1 ? row("Audio", pb.audio.find((a) => a.index === S.audioIndex)?.label ?? "", "audio") : null,
       S.chapters.length ? row("Chapters", S.chapters.find((c) => pos() >= c.start && pos() < c.end)?.title ?? "", "chapters") : null,
-      S.item?.type === "track" ? row("Sleep timer", S.sleep ? (S.sleep.min < 0 ? "End of chapter" : S.sleep.min + " min") : "Off", "sleep") : null,
+      row("Sleep timer", S.sleep ? ({ "-1": "End of chapter", "-2": endOf() })[S.sleep.min] ?? S.sleep.min + " min" : "Off", "sleep"),
+      canShare() ? (S.room ? row("Watch together", String(S.room.members.length || ""), "room") : h("button", { class: "mi", onclick: () => void openRoom() }, "Watch together")) : null,
+      canShare() && hooks.addSubtitles?.() ? h("button", { class: "mi", onclick: () => { panel.hidden = true; const { id, session } = S.owner; hooks.addSubtitles()(S.item, session, (index) => {
+        if (S.owner?.id === id) { S.subIdx = index; void restartAt(pos()); } }); } }, "Add subtitles…") : null,
       root.classList.contains("audio") ? row("Visualiser", vizOn() ? vizStyle()[0].toUpperCase() + vizStyle().slice(1) : "Off", "viz") : null,
       row("Speed", S.speed === 1 ? "Normal" : S.speed + "×", "speed"),
       pb ? h("p", { class: "note" }, pb.mode === "direct" ? "Direct play" : `Transcoding: ${pb.plan.reasons.join(", ") || "compat"}${pb.encoder ? " · " + pb.encoder : ""}`) : null];
@@ -413,7 +480,7 @@ export function createPlayer(root) {
     cur.textContent = fmtClock(t);
     miniTitle.textContent = `${S.item?.title ?? ""} · ${fmtClock(t)}`;
     const left = total() - t;
-    if (upNext() && left > 0 && left <= 15 && !active.paused && nextCard.hidden) showNextCard();
+    if (S.sleep?.min !== -2 && upNext() && left > 0 && left <= 15 && !active.paused && nextCard.hidden) showNextCard();
     if (left > 15 && !nextCard.hidden) { nextCard.hidden = true; clearTimeout(nextTimer); }
     if (Date.now() - S.lastSave > SAVE_EVERY_MS) saveProgress();
   }
@@ -467,7 +534,8 @@ export function createPlayer(root) {
     }
     const write = session.api(`/api/media/${id}/progress`, {
       method: "PUT", body: { pos: Math.min(at, d), duration: d }, keepalive: true,
-    }).then(() => {
+    }).then((saved) => {
+      if (saved?.stop && S.owner?.session === session && S.owner.id === id) { leaveRoom(); active.pause(); showError(saved.stop, true); }
       if (final && session.isCurrent()) window.dispatchEvent(new Event("nerdflix:progress-saved"));
     }).catch(() => {});
     if (final) {
@@ -481,13 +549,13 @@ export function createPlayer(root) {
   // ---- video events -----------------------------------------------------------------------
   for (const v of [video, castVid]) {
     v.addEventListener("timeupdate", () => { if (v === active) { tick(); countListen(); } });
-    v.addEventListener("play", () => { if (v === active) { setPlayIcon(true); hideRecs(); } });
-    v.addEventListener("pause", () => { if (v === active) { setPlayIcon(false); root.classList.add("awake"); saveProgress(); clearTimeout(recTimer); if (!v.ended) recTimer = setTimeout(() => v.paused && showRecs(), 1500); } });
+    v.addEventListener("play", () => { if (v === active) { setPlayIcon(true); hideRecs(); roomPressed(); } });
+    v.addEventListener("pause", () => { if (v === active) { setPlayIcon(false); roomPressed(); root.classList.add("awake"); saveProgress(); clearTimeout(recTimer); if (!v.ended) recTimer = setTimeout(() => v.paused && showRecs(), 1500); } });
     v.addEventListener("waiting", () => v === active && (spinner.hidden = false));
     v.addEventListener("playing", () => (spinner.hidden = true));
     // Phone app: tell the native shell when something is playing so it can keep the app alive in the background.
     for (const ev of ["play", "pause", "ended"]) v.addEventListener(ev, () => { if (v === active) try { window.HmpAndroid?.playing(!v.paused && !v.ended); } catch { /* not the phone app */ } });
-    v.addEventListener("ended", () => { if (v !== active || !S.owner) return; if (S.channel?.live) return load(0); if (S.channel) return tune(S.channel.id, S.channel.ids, S.owner.session); saveProgress(true); if (upNext()) playNext(); else { setPlayIcon(false); showRecs(); } });
+    v.addEventListener("ended", () => { if (v !== active || !S.owner) return; if (S.channel?.live) return load(0); if (S.channel) return tune(S.channel.id, S.channel.ids, S.owner.session); saveProgress(true); if (S.sleep?.min === -2) { setSleep(0); setPlayIcon(false); } else if (upNext()) playNext(); else { setPlayIcon(false); showRecs(); } });
   }
   // seek-bar preview: hover/drag shows the sprite-sheet frame for that time (server builds the sheet on first ask; no sheet = time only)
   let tipX = null;
@@ -745,7 +813,9 @@ export function createPlayer(root) {
         album: item.album || "", artwork: artwork ? [{ src: artwork }] : [] });
     }
     S.wasPlaying = true;
-    setSleep(0); S.chapters = []; S.lyrics = null; lyrIdx = -2; lyr.hidden = true;
+    if (S.sleep?.min === -1) setSleep(0); // a timer in minutes runs on into the next episode or song
+    if (S.room && !canShare()) leaveRoom();
+    S.chapters = []; S.lyrics = null; lyrIdx = -2; lyr.hidden = true;
     if (item.type === "track") session.api(`/api/media/${item.id}/lyrics`).then((l) => { if (S.owner === owner) S.lyrics = l; }).catch(() => {});
     if (!["track", "web"].includes(item.type) && !item.offline && !channel) {
       S.trick = { id: item.id, owner, abort: new AbortController() };
@@ -758,6 +828,7 @@ export function createPlayer(root) {
     if (item.type === "episode" && !queue.length) session.api(`/api/media/${item.id}/next`).then((n) => { if (S.owner === owner) S.next = n; }).catch(() => {});
     const resume = from ?? (!fresh && item.type === "web" ? webResume.get(session)?.get(item.id) ?? 0 :
       !fresh && item.progress?.resumable ? item.progress.pos : 0);
+    if (S.room && item.id !== S.room.mediaId) void pushRoom({ mediaId: item.id, pos: resume, paused: false });
     await load(resume, { throwOnError });
   }
 
@@ -883,6 +954,7 @@ export function createPlayer(root) {
 
   function close(at) {
     saveProgress(true, Number.isFinite(at) ? at : pos());
+    setSleep(0); leaveRoom();
     clearTrick();
     clearInterval(nextTimer);
     if (S.owner) stopSession(S.owner.session, S.pb?.sid);
@@ -980,5 +1052,5 @@ export function createPlayer(root) {
     }
   }
 
-  return { start, tune, tuneLive, close, setMode, canCast, startCast, canAirPlay, showAirPlayPicker, remoteState, remoteCommand, get item() { return S.item; }, get mode() { return S.mode; }, get pos() { return S.item ? pos() : 0; } };
+  return { start, joinRoom, tune, tuneLive, close, setMode, canCast, startCast, canAirPlay, showAirPlayPicker, remoteState, remoteCommand, get item() { return S.item; }, get mode() { return S.mode; }, get pos() { return S.item ? pos() : 0; } };
 }

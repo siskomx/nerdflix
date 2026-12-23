@@ -96,6 +96,7 @@ pub(crate) fn allowed(method: &Method, route: Option<&str>) -> bool {
                 | "openapi"
                 | "settings"
                 | "vpn"
+                | "captions"
         );
     }
     match *method {
@@ -109,6 +110,8 @@ pub(crate) fn allowed(method: &Method, route: Option<&str>) -> bool {
                 | "/pin/verify"
                 | "/profile/pin/verify"
                 | "/requests"
+                | "/together"
+                | "/alerts/seen"
                 | "/profile/tv-open"
                 | "/connect/poll"
                 | "/connect/discover"
@@ -118,6 +121,8 @@ pub(crate) fn allowed(method: &Method, route: Option<&str>) -> bool {
         Method::PUT => matches!(
             route,
             "/media/{id}/progress"
+                | "/media/{id}/rating"
+                | "/together/{code}"
                 | "/books/{id}/progress"
                 | "/comics/{id}/progress"
                 | "/profile/langs"

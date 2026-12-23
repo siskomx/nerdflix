@@ -297,11 +297,12 @@ internal fun NavTab(label: String, active: Boolean, preview: Boolean, modifier: 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 fun <T> Load(key: Any, f: suspend () -> T, content: @Composable (T) -> Unit) {
-    var value by remember(key) { mutableStateOf<T?>(null) }
+    val profile = remember(key) { Api.token }
+    var value by remember(key) { mutableStateOf(ScreenCache.get<T>(key)) }
     var error by remember(key) { mutableStateOf("") }
     var retry by remember(key) { mutableIntStateOf(0) }
     LaunchedEffect(key, retry) {
-        try { value = f() }
+        try { value = f().also { ScreenCache.put(key, it, profile) } }
         catch (e: CancellationException) { throw e }
         catch (e: Api.Unauthorized) { Api.onSignedOut?.invoke() }
         catch (e: Exception) { error = loadFailureMessage(e) }

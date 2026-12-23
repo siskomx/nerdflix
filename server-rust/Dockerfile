@@ -54,8 +54,10 @@ COPY --from=build /build/server /usr/local/bin/nerdflix-server
 COPY --from=tailscale /usr/local/bin/tailscale /usr/local/bin/tailscaled /usr/local/bin/
 COPY --from=newt /usr/local/bin/newt /usr/local/bin/newt
 COPY web/ /web/
+# Where this image's own release keeps the app installers. Empty: publish them by hand.
+ARG APP_RELEASE_URL=
 ARG APP_VERSION=dev
-ENV BIND=0.0.0.0 PORT=8080 DB_PATH=/data/library.db DATA_DIR=/data WEB_DIR=/web MEDIA_ROOT=/media APP_VERSION=$APP_VERSION
+ENV APP_RELEASE_URL=$APP_RELEASE_URL BIND=0.0.0.0 PORT=8080 DB_PATH=/data/library.db DATA_DIR=/data WEB_DIR=/web MEDIA_ROOT=/media APP_VERSION=$APP_VERSION
 USER 1000:1000
 EXPOSE 8080 8443
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s CMD ["curl", "--fail", "--silent", "http://127.0.0.1:8080/api/health"]

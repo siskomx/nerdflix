@@ -58,7 +58,7 @@ pub fn key(db: &Connection) -> rusqlite::Result<Option<String>> {
     }
 }
 
-async fn get_tmdb(key: &str, route: &str, query: &[(&str, String)]) -> ApiResult<Value> {
+pub async fn get_tmdb(key: &str, route: &str, query: &[(&str, String)]) -> ApiResult<Value> {
     let request = CLIENT
         .get(format!("https://api.themoviedb.org/3/{route}"))
         .query(query);

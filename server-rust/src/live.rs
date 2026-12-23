@@ -237,6 +237,11 @@ async fn playback(
 ) -> ApiResult<Response> {
     let lan = lan.is_some();
     let stream = resolve_channel(state.clone(), id, !lan).await?;
+    let video = !stream.radio;
+    with_db(state.clone(), move |db, _| {
+        crate::screen_time::check(db, p.profile, video)
+    })
+    .await?;
     let body = body.map_or(Value::Null, |Json(body)| body);
     if !state.capabilities.live_transcode()
         && body["transport"] == "mpegts"
@@ -294,7 +299,7 @@ async fn playback(
         .map_err(ApiError::internal)?;
     match state.playback.live(relay, opts).await {
         Ok(result) => {
-            crate::playback::claim(&state, result["sid"].as_str().unwrap_or(""), p).await?;
+            crate::playback::claim(&state, result["sid"].as_str().unwrap_or(""), p, video).await?;
             if body["preview"] != true {
                 note_view(&state, p.profile, id).await;
             }
@@ -337,6 +342,11 @@ async fn transport_stream(
         return Ok(StatusCode::METHOD_NOT_ALLOWED.into_response());
     }
     let stream = resolve_channel(state.clone(), id, lan.is_none()).await?;
+    let kind = if stream.radio {
+        crate::playback::Watching::Audio
+    } else {
+        crate::playback::Watching::Live
+    };
     let Some(tuner) = state.playback.reserve_tuner(stream.source, stream.max) else {
         return Ok((
             StatusCode::CONFLICT,
@@ -378,7 +388,7 @@ async fn transport_stream(
     )
         .into_response();
     // A live stream has no end of its own.
-    Ok(crate::playback::while_paired(watch, device, response))
+    Ok(crate::playback::while_paired(watch, device, kind, response))
 }
 
 async fn icy_title(stream: Stream) -> Option<String> {

@@ -18,6 +18,7 @@ use crate::{
     db::rows,
     http::{Access, Api, ApiError, ApiResult, Shared, ok, with_db},
     playback::{playback_row, signed_url},
+    taste,
 };
 
 pub fn routes(api: &mut Api) {
@@ -309,8 +310,21 @@ async fn progress(
     let (pos, duration) = clean_progress(&body.map_or(Value::Null, |Json(body)| body))?;
     with_db(state, move |db, state| {
         visible_media_duration(db, p.profile, id)?;
-        let result = save_progress(db, p.profile, id, pos, duration, is_watched(pos, duration))?;
+        let mut result =
+            save_progress(db, p.profile, id, pos, duration, is_watched(pos, duration))?;
         state.playback.beat(p, id);
+        let video: bool = db.query_row(
+            "SELECT kind = 'video' FROM media WHERE id = ?",
+            [id],
+            |row| row.get(0),
+        )?;
+        if video {
+            crate::screen_time::note(db, state, p.profile)?;
+        }
+        // The player pauses and shows the reason.
+        if let Some(reason) = crate::screen_time::blocked(db, p.profile, video)? {
+            result["stop"] = json!(reason);
+        }
         Ok(result)
     })
     .await
@@ -797,7 +811,7 @@ async fn search(
     .await
 }
 
-fn show_cards(db: &Connection, profile: i64, category: &str) -> ApiResult<Vec<Value>> {
+pub fn show_cards(db: &Connection, profile: i64, category: &str) -> ApiResult<Vec<Value>> {
     let visible = visibility(db, profile)?;
     let mut shows = rows(db, &format!(
         "SELECT m.show_key AS key, min(m.title) AS title, max(m.poster) AS poster, max(m.backdrop) AS backdrop,
@@ -842,11 +856,15 @@ async fn show(
         for group in eps.chunk_by(|a, b| a["season"] == b["season"]) {
             seasons.push(json!({ "season": group[0]["season"], "episodes": group.iter().map(item).collect::<Vec<_>>() }));
         }
-        Ok(Json(json!({
+        let mut value = json!({
             "key": key, "title": first["title"], "poster": first["poster"], "backdrop": first["backdrop"],
             "overview": first["overview"], "genres": decode(&first["genres"], json!([])),
             "meta": decode(&first["meta"], Value::Null), "target": series_target(&seasons), "seasons": seasons,
-        })))
+        });
+        if let Some(vote) = taste::votes(db, p.profile)?.get(&format!("s{key}")) {
+            value["vote"] = json!(vote);
+        }
+        Ok(Json(value))
     }).await
 }
 
@@ -921,7 +939,7 @@ async fn details(
                 AND m.season IS NULL ORDER BY m.id", params![row["title"].as_str(), row["year"].as_i64().unwrap_or(0)])?
                 .iter().map(|row| json!({ "id": row["id"], "resolution": resolution(row), "size": row["size"] })).collect::<Vec<_>>()
         } else { Vec::new() };
-        let metadata = json!({
+        let mut metadata = json!({
             "file": { "path": if library_only(p).is_ok() { row["path"].clone() } else { Value::Null }, "size": row["size"], "container": row["container"], "vcodec": row["vcodec"],
                 "acodec": row["acodec"], "width": row["width"], "height": row["height"], "addedAt": row["added_at"] },
             "tmdbId": row["tmdb_id"].as_i64().filter(|id| *id != 0), "tagline": row["tagline"], "votes": row["votes"],
@@ -929,57 +947,89 @@ async fn details(
             "markers": marker_rows(db, id)?, "similar": similar_items(db, p.profile, &row)?,
             "versions": if versions.len() > 1 { versions } else { Vec::new() },
         });
+        if let Some(vote) = taste::votes(db, p.profile)?.get(&taste::key(&row)) {
+            value["vote"] = json!(vote);
+        }
+        if let Some(tracks) = metadata["subtitles"].as_array_mut() {
+            tracks.extend(crate::captions::tracks(db, id)?);
+        }
         value.as_object_mut().unwrap().extend(metadata.as_object().unwrap().clone());
         Ok(Json(value))
     }).await
 }
 
-fn ranked_similar<'a>(seed: &Value, pool: &'a [Value], limit: usize) -> Vec<&'a Value> {
-    let genres = decode(&seed["genres"], json!([]));
-    let collection = decode(&seed["meta"], Value::Null)["collection"].clone();
-    let mut ranked: Vec<_> = pool
+/// What the suggestions compare. Loading whole rows here made every title page read the full library.
+struct Candidate {
+    id: i64,
+    title: String,
+    episode: bool,
+    genres: Vec<String>,
+    collection: Option<String>,
+    year: Option<i64>,
+    language: Option<String>,
+    key: String,
+    watched: bool,
+}
+
+fn candidates(db: &Connection, profile: i64) -> ApiResult<Vec<Candidate>> {
+    let visible = visibility(db, profile)?;
+    let found = rows(
+        db,
+        &format!(
+            "SELECT m.id, m.title, m.season, m.show_key, m.genres, m.year, m.language, coalesce(p.watched, 0) AS watched,
+             CASE WHEN json_valid(m.meta) THEN json_extract(m.meta, '$.collection') END AS part_of
+             FROM media m LEFT JOIN progress p ON p.media_id = m.id AND p.profile_id = {profile}
+             WHERE m.missing = 0 AND {visible} AND m.kind = 'video'"
+        ),
+        [],
+    )?;
+    let text = |value: &Value| {
+        value
+            .as_str()
+            .filter(|text| !text.is_empty())
+            .map(String::from)
+    };
+    Ok(found
         .iter()
-        .filter(|candidate| {
-            seed["id"] != candidate["id"]
-                && seed["season"].is_null() == candidate["season"].is_null()
+        .map(|row| Candidate {
+            id: row["id"].as_i64().unwrap_or(0),
+            title: row["title"].as_str().unwrap_or("").into(),
+            episode: !row["season"].is_null(),
+            genres: serde_json::from_value(decode(&row["genres"], json!([]))).unwrap_or_default(),
+            collection: text(&row["part_of"]),
+            year: row["year"].as_i64().filter(|year| *year != 0),
+            language: text(&row["language"]),
+            key: taste::key(row),
+            watched: row["watched"] == 1,
         })
+        .collect())
+}
+
+fn ranked_similar<'a>(
+    seed: &Candidate,
+    pool: impl Iterator<Item = &'a Candidate>,
+    limit: usize,
+) -> Vec<&'a Candidate> {
+    let mut ranked: Vec<_> = pool
+        .filter(|candidate| seed.id != candidate.id && seed.episode == candidate.episode)
         .filter_map(|candidate| {
-            let list = decode(&candidate["genres"], json!([]));
-            let mut score = list
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|genre| genres.as_array().is_some_and(|mine| mine.contains(genre)))
-                .count()
-                * 4;
-            if collection.as_str().is_some_and(|name| !name.is_empty())
-                && decode(&candidate["meta"], Value::Null)["collection"] == collection
-            {
+            let shared = |genre: &&String| seed.genres.contains(genre);
+            let mut score = candidate.genres.iter().filter(shared).count() * 4;
+            if seed.collection.is_some() && seed.collection == candidate.collection {
                 score += 10;
             }
-            if let (Some(a), Some(b)) = (seed["year"].as_i64(), candidate["year"].as_i64())
-                && a != 0
-                && b != 0
+            if let (Some(a), Some(b)) = (seed.year, candidate.year)
                 && a.abs_diff(b) <= 5
             {
                 score += 2;
             }
-            if seed["language"]
-                .as_str()
-                .is_some_and(|lang| !lang.is_empty())
-                && seed["language"] == candidate["language"]
-            {
+            if seed.language.is_some() && seed.language == candidate.language {
                 score += 1;
             }
             (score >= 4).then_some((score, candidate))
         })
         .collect();
-    ranked.sort_by_key(|(score, candidate)| {
-        (
-            std::cmp::Reverse(*score),
-            candidate["id"].as_i64().unwrap_or(0),
-        )
-    });
+    ranked.sort_by_key(|(score, candidate)| (std::cmp::Reverse(*score), candidate.id));
     ranked
         .into_iter()
         .take(limit)
@@ -987,64 +1037,87 @@ fn ranked_similar<'a>(seed: &Value, pool: &'a [Value], limit: usize) -> Vec<&'a 
         .collect()
 }
 
+/// Full items for the chosen ids, in that order.
+fn chosen_items(db: &Connection, profile: i64, ids: &[i64]) -> ApiResult<Vec<Value>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let list = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+    let mut found = items(db, profile, &format!("AND m.id IN ({list})"), [])?;
+    found.sort_by_key(|item| ids.iter().position(|id| item["id"] == *id));
+    Ok(found)
+}
+
 fn similar_items(db: &Connection, profile: i64, seed: &Value) -> ApiResult<Vec<Value>> {
     if seed["kind"] != "video" {
         return Ok(Vec::new());
     }
-    let pool = item_rows(db, profile, "AND m.kind = 'video'", [])?;
-    let mut titles = HashSet::from([seed["title"].as_str().unwrap_or("")]);
-    Ok(ranked_similar(seed, &pool, 60)
+    let votes = taste::votes(db, profile)?;
+    let pool = candidates(db, profile)?;
+    let Some(seed) = pool.iter().find(|candidate| seed["id"] == candidate.id) else {
+        return Ok(Vec::new());
+    };
+    let liked = |candidate: &&Candidate| votes.get(&candidate.key) != Some(&-1);
+    let mut titles = HashSet::from([seed.title.as_str()]);
+    let ids: Vec<_> = ranked_similar(seed, pool.iter().filter(liked), 60)
         .into_iter()
-        .filter(|candidate| {
-            seed["season"].is_number() || titles.insert(candidate["title"].as_str().unwrap_or(""))
-        })
+        .filter(|candidate| seed.episode || titles.insert(&candidate.title))
         .take(12)
-        .map(item)
-        .collect())
+        .map(|candidate| candidate.id)
+        .collect();
+    chosen_items(db, profile, &ids)
 }
 
 fn because_you_watched(db: &Connection, profile: i64) -> ApiResult<Vec<Value>> {
-    let seeds = item_rows(
+    let visible = visibility(db, profile)?;
+    let recent = rows(
         db,
-        profile,
-        "AND m.kind = 'video' AND p.watched = 1 ORDER BY p.updated DESC LIMIT 40",
+        &format!(
+            "SELECT m.id FROM media m JOIN progress p ON p.media_id = m.id AND p.profile_id = {profile}
+             WHERE m.missing = 0 AND {visible} AND m.kind = 'video' AND p.watched = 1 ORDER BY p.updated DESC LIMIT 40"
+        ),
         [],
     )?;
-    if seeds.is_empty() {
+    if recent.is_empty() {
         return Ok(Vec::new());
     }
-    let pool = item_rows(
-        db,
-        profile,
-        "AND m.kind = 'video' AND coalesce(p.watched,0) = 0",
-        [],
-    )?;
+    let votes = taste::votes(db, profile)?;
+    let vote = |candidate: &Candidate| votes.get(&candidate.key).copied().unwrap_or(0);
+    let pool = candidates(db, profile)?;
+    let mut seeds: Vec<_> = recent
+        .iter()
+        .filter_map(|row| pool.iter().find(|candidate| row["id"] == candidate.id))
+        .filter(|seed| vote(seed) >= 0)
+        .collect();
+    // Titles with a thumbs up lead. The rest keep the order in which they were watched.
+    seeds.sort_by_key(|seed| std::cmp::Reverse(vote(seed)));
     let mut used = HashSet::new();
     let mut shown = HashSet::new();
     let mut recommendations = Vec::new();
-    for seed in &seeds {
-        let title = seed["title"].as_str().unwrap_or("");
-        if !used.insert(title) {
+    for seed in seeds {
+        if !used.insert(seed.title.as_str()) {
             continue;
         }
         let mut episodes = HashSet::new();
-        let chosen: Vec<_> = ranked_similar(seed, &pool, 40)
+        let open = pool
+            .iter()
+            .filter(|candidate| !candidate.watched && vote(candidate) >= 0);
+        let chosen: Vec<_> = ranked_similar(seed, open, 40)
             .into_iter()
             .filter(|candidate| {
-                let name = candidate["title"].as_str().unwrap_or("");
-                !shown.contains(&candidate["id"].as_i64())
-                    && name != title
-                    && (candidate["season"].is_null() || episodes.insert(name))
+                !shown.contains(&candidate.id)
+                    && candidate.title != seed.title
+                    && (!candidate.episode || episodes.insert(candidate.title.as_str()))
             })
             .take(12)
+            .map(|candidate| candidate.id)
             .collect();
         if chosen.len() < 3 {
             continue;
         }
-        shown.extend(chosen.iter().map(|candidate| candidate["id"].as_i64()));
-        recommendations.push(
-            json!({ "because": title, "items": chosen.into_iter().map(item).collect::<Vec<_>>() }),
-        );
+        shown.extend(chosen.iter().copied());
+        recommendations
+            .push(json!({ "because": seed.title, "items": chosen_items(db, profile, &chosen)? }));
         if recommendations.len() == 2 {
             break;
         }
@@ -1107,6 +1180,10 @@ async fn home(State(state): State<Shared>, Extension(p): Extension<Principal>) -
             "history": items(db, p.profile, "AND p.media_id IS NOT NULL ORDER BY p.updated DESC LIMIT 20", [])?,
             "continueExtras": crate::books::continue_extras(db, p.profile)?,
         });
+        let new_episodes = crate::upcoming::new_episodes(db, p.profile, 0)?;
+        if !new_episodes.is_empty() {
+            home["newEpisodes"] = json!(new_episodes);
+        }
         // Omit the key when nothing qualifies, so a library with no titles matches the reference shape.
         if let Some(id) = spotlight { home["spotlightId"] = json!(id); }
         Ok(Json(home))

@@ -323,7 +323,12 @@ async fn asset(
     if kind == Kind::Download {
         let device = crate::auth::link_of(sig);
         let response = resumable(&path, ct, &headers).await?;
-        return Ok(crate::playback::while_paired(state, device, response));
+        return Ok(crate::playback::while_paired(
+            state,
+            device,
+            crate::playback::Watching::Download,
+            response,
+        ));
     }
     let mut response = local_file(&path, ct).await?;
     if kind == Kind::Trick {

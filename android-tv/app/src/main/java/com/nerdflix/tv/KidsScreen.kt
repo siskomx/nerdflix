@@ -53,16 +53,24 @@ internal fun KidsScreen(
     onProfile: () -> Unit,
     onSignedOut: () -> Unit,
     onTab: (String) -> Unit,
+    publish: Boolean = false,
 ) {
     val owner = remember { Api.mediaOwner("home", "") }
     val stateKey = owner.connection?.owner?.let { "kids/${it.serverId}/${it.profileId}" } ?: "kids"
-    var home by remember { mutableStateOf<Home?>(null) }
+    val profile = remember { Api.token }
+    val tv = androidx.compose.ui.platform.LocalContext.current
+    var home by remember { mutableStateOf(ScreenCache.get<Home>("home")) }
     var error by remember { mutableStateOf("") }
     var notice by remember { mutableStateOf("") }
     var attempts by remember { mutableIntStateOf(0) }
-    LaunchedEffect(owner, attempts) {
+    LaunchedEffect(owner, attempts, publish) {
         error = ""
-        try { home = Api.home(owner) }
+        try {
+            val loaded = Api.home(owner)
+            home = loaded
+            ScreenCache.put("home", loaded, profile)
+            if (publish) WatchNext.show(tv, owner, loaded.rows.firstOrNull { it.key == "continueWatching" }?.items.orEmpty())
+        }
         catch (e: CancellationException) { throw e }
         catch (_: Api.Unauthorized) { onSignedOut() }
         catch (e: Exception) { error = loadFailureMessage(e) }

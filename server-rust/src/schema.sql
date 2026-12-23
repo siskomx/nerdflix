@@ -322,6 +322,28 @@ CREATE TABLE IF NOT EXISTS requests (
     status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','approved','declined')),
     created INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS watch_time (
+    profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    day TEXT NOT NULL,
+    seconds REAL NOT NULL,
+    PRIMARY KEY (profile_id, day)
+);
+CREATE TABLE IF NOT EXISTS taste (
+    profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    k TEXT NOT NULL,
+    vote INTEGER NOT NULL CHECK (vote IN (-1, 1)),
+    PRIMARY KEY (profile_id, k)
+);
+CREATE TABLE IF NOT EXISTS show_air (tmdb_id INTEGER PRIMARY KEY, checked INTEGER NOT NULL, last TEXT, next TEXT);
+CREATE TABLE IF NOT EXISTS captions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE,
+    lang TEXT NOT NULL,
+    title TEXT NOT NULL,
+    vtt TEXT NOT NULL,
+    created INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS captions_media ON captions(media_id);
 CREATE TABLE IF NOT EXISTS match_overrides (k TEXT PRIMARY KEY, tmdb_id INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS person_bio (name TEXT PRIMARY KEY, bio TEXT NOT NULL, born TEXT, place TEXT);
 CREATE TABLE IF NOT EXISTS webhooks (

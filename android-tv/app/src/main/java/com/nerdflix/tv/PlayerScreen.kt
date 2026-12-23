@@ -112,6 +112,7 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
     var audioIdx by remember { mutableStateOf<Int?>(null) }
     var liveSub by remember { mutableStateOf<Int?>(null) } // live: picture subtitle stream burned into the transcode
     var menu by remember { mutableStateOf(false) }
+    var flash by remember { mutableStateOf("") } // a short message at the top
     var fit by remember { mutableIntStateOf(androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT) }
     var zoom by remember { mutableFloatStateOf(1f) }
     var routes by remember { mutableStateOf<List<androidx.mediarouter.media.MediaRouter.RouteInfo>>(emptyList()) }
@@ -471,7 +472,8 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
     // Up next: when an episode (or track) ends, start the one the server says follows it.
     DisposableEffect(item.id) {
         val l = object : Player.Listener { override fun onPlaybackStateChanged(st: Int) {
-            if (st == Player.STATE_ENDED && !live && !webVideo && !nextCanceled) scope.launch { val n = queueNext(item) ?: runCatching { Api.next(item.id, owner) }.getOrNull(); if (n != null) onNext(n) else if (item.isAudioTrack) onExit() } // last track: the mini player goes away
+            if (st == Player.STATE_ENDED && SleepTimer.minutes == SleepTimer.THIS_TITLE) SleepTimer.clear()
+            else if (st == Player.STATE_ENDED && !live && !webVideo && !nextCanceled) scope.launch { val n = queueNext(item) ?: runCatching { Api.next(item.id, owner) }.getOrNull(); if (n != null) onNext(n) else if (item.isAudioTrack) onExit() } // last track: the mini player goes away
         } }
         player.addListener(l); onDispose { player.removeListener(l) }
     }
@@ -482,13 +484,29 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
         } }
         player.addListener(l); onDispose { player.removeListener(l) }
     }
+    fun stopPlaying() {
+        player.pause()
+        cast?.session?.remoteMediaClient?.pause()
+        tvConnect?.let { if (!it.paused && it.device.supports("pause")) sendToTv(it.device, "pause") }
+    }
+    LaunchedEffect(SleepTimer.minutes, SleepTimer.until) {
+        SleepTimer.left(android.os.SystemClock.elapsedRealtime())?.let { left ->
+            delay(left)
+            stopPlaying()
+            SleepTimer.clear()
+            flash = "Sleep timer: paused"
+        }
+    }
     LaunchedEffect(item.id) { load(item.progress?.takeIf { it.resumable }?.pos ?: 0.0) }
     LaunchedEffect(item.id) {
         while (!live && !webVideo) {
             delay(10_000)
             val total = item.duration ?: (player.duration / 1000.0)
             if (tvConnect == null && total > 0 && (cast != null || player.playbackState == Player.STATE_READY)) {
-                runCatching { Api.saveProgress(owner, item.id, absolutePos(), total) }
+                runCatching { Api.saveProgress(owner, item.id, absolutePos(), total) }.getOrNull()?.let { reason ->
+                    stopPlaying()
+                    error = reason.replaceFirstChar { it.uppercase() } + "."
+                }
             }
         }
     }
@@ -524,7 +542,6 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
     var infoOn by remember { mutableStateOf(false) }
     LaunchedEffect(item.id, infoTick, chans.isNotEmpty()) { if (live && chans.isNotEmpty()) { infoOn = true; delay(4000); infoOn = false } }
     // Colour keys: Green favourite, Yellow zap filter (All / Favourites / group), Blue audio and subtitles (the Menu panel); Red stays "record" in the guide.
-    var flash by remember { mutableStateOf("") }
     LaunchedEffect(flash) { if (flash.isNotEmpty()) { delay(2000); flash = "" } }
     var zapSeen by remember { mutableStateOf(zapMode) }
     LaunchedEffect(zapMode) { if (zapMode != zapSeen) { zapSeen = zapMode; flash = "CH+/CH-: $zapMode" } }
@@ -542,7 +559,7 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
     LaunchedEffect(noChan) { if (noChan.isNotEmpty()) { delay(1200); noChan = "" } } // its own effect: clearing `typed` above cancels the one that set it
     val upDur = item.duration ?: if (player.duration > 0) player.duration / 1000.0 else 0.0
     val upLeft = (upDur - now).toInt() + 1
-    val upShown = cast == null && tvConnect == null && !live && !nextCanceled && upNext != null && upDur > 60 && upLeft in 1..15 // the "Up next" card is on screen
+    val upShown = cast == null && tvConnect == null && !live && !nextCanceled && SleepTimer.minutes != SleepTimer.THIS_TITLE && upNext != null && upDur > 60 && upLeft in 1..15 // the "Up next" card is on screen
     val pillFocus = remember { androidx.compose.ui.focus.FocusRequester() }
     var showPlaybackShortcuts by remember { mutableStateOf(false) }
     LaunchedEffect(showPlaybackShortcuts) {
@@ -900,6 +917,10 @@ internal fun PlayerScreen(item: Item, onExit: () -> Unit, onZap: (Int) -> Unit =
                 speed = it
                 player.setPlaybackSpeed(it)
             }
+            Text("Sleep timer", fontSize = 16.sp, color = Color(0xFFAAAAAA))
+            PlayerOptions(listOf(0, 15, 30, 45, 60, 90).map { (if (it == 0) "Off" else "$it min") to it } +
+                if (live) emptyList() else listOf((if (item.season != null) "This episode" else "This title") to SleepTimer.THIS_TITLE),
+                SleepTimer.minutes) { SleepTimer.set(it, android.os.SystemClock.elapsedRealtime()) }
             Button(onClick = {
                 if (profileAutoSkip == null) {
                     localAuto = !auto

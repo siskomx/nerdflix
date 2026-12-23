@@ -88,6 +88,15 @@ pub(crate) fn link_of(signature: &str) -> Option<u64> {
 }
 
 /// Whether that device is still paired. Unlike a row number, this is never reused.
+pub(crate) fn link_profile(db: &Connection, link: u64) -> rusqlite::Result<Option<i64>> {
+    db.query_row(
+        "SELECT profile_id FROM devices WHERE token_hash >= ?1 AND token_hash < ?1 || 'g'",
+        [format!("{link:016x}")],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
 pub(crate) fn link_active(db: &Connection, link: u64) -> rusqlite::Result<bool> {
     db.query_row(
         "SELECT EXISTS(SELECT 1 FROM devices WHERE token_hash >= ?1 AND token_hash < ?1 || 'g')",

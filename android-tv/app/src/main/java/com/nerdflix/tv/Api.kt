@@ -56,10 +56,10 @@ internal fun Item.opensDetails() = type == "movie" && when (presentation?.action
 @Serializable data class Meta(val cast: List<Person> = emptyList(), val crew: List<Person> = emptyList(), val tagline: String? = null)
 @Serializable data class SeriesTarget(val id: Int, val action: String)
 @Serializable data class ShowDetail(val title: String, val overview: String? = null, val seasons: List<Season> = emptyList(), val meta: Meta? = null,
-    val backdrop: String? = null, val poster: String? = null, val genres: List<String> = emptyList(), val target: SeriesTarget? = null)
+    val backdrop: String? = null, val poster: String? = null, val genres: List<String> = emptyList(), val target: SeriesTarget? = null, val vote: Int = 0)
 @Serializable data class MediaVersion(val id: Int, val resolution: String? = null, val size: Long? = null)
 @Serializable data class MovieDetail(val id: Int, val title: String, val year: Int? = null, val overview: String? = null, val backdrop: String? = null, val meta: Meta? = null, val similar: List<Item> = emptyList(),
-    val versions: List<MediaVersion> = emptyList(), val genres: List<String> = emptyList(), val tagline: String? = null)
+    val versions: List<MediaVersion> = emptyList(), val genres: List<String> = emptyList(), val tagline: String? = null, val vote: Int = 0)
 @Serializable data class Because(val because: String, val items: List<Item> = emptyList())
 @Serializable data class Slot(val start: Long, val end: Long = 0, val stop: Long = 0, val title: String = "", val desc: String = "", val item: Item? = null)
 @Serializable data class LibNow(val start: Long, val end: Long, val item: Item, val offset: Double = 0.0)
@@ -792,9 +792,21 @@ object Api {
         throw failure ?: java.io.IOException("No playback server")
     }
 
-    internal suspend fun saveProgress(owner: PlaybackOwner, id: Int, pos: Double, duration: Double) {
-        playbackCall(owner, "PUT", "/api/media/$id/progress", """{"pos":$pos,"duration":$duration}""")
+    /** Returns why playback has to stop, when the profile's time is up. */
+    internal suspend fun saveProgress(owner: PlaybackOwner, id: Int, pos: Double, duration: Double): String? {
+        val reply = playbackCall(owner, "PUT", "/api/media/$id/progress", """{"pos":$pos,"duration":$duration}""")
+        return runCatching { (json.parseToJsonElement(reply).jsonObject["stop"] as? JsonPrimitive)?.contentOrNull }.getOrNull()
     }
+    internal suspend fun setWatched(owner: PlaybackOwner, id: Int, on: Boolean) {
+        playbackCall(owner, "POST", "/api/media/$id/watched", """{"watched":$on}""")
+    }
+    /** 1 likes, -1 dislikes, 0 removes the vote. A vote on an episode counts for its show. */
+    internal suspend fun vote(owner: PlaybackOwner, id: Int, vote: Int) {
+        playbackCall(owner, "PUT", "/api/media/$id/rating", """{"vote":$vote}""")
+    }
+    /** A title to play from where this profile left it. */
+    internal suspend fun resumeItem(owner: PlaybackOwner, id: Int): Item =
+        owner.item(json.decodeFromString<Item>(mediaCall(owner, "GET", "/api/media/$id")))
     internal suspend fun stopSession(owner: PlaybackOwner, sid: String) {
         playbackCall(owner, "DELETE", "/api/hls/$sid")
     }

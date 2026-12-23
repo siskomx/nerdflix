@@ -152,6 +152,9 @@ async fn me(State(state): State<Shared>, Extension(principal): Extension<Princip
         let mut result = json!(principal);
         result["profileName"] = json!(profile.as_ref().map_or("Profile", |row| &row.0));
         result["profileKids"] = json!(profile.as_ref().map(|row| row.2));
+        if let Some(today) = crate::screen_time::today(db, principal.profile)? {
+            result["screenTime"] = today;
+        }
         if state.capabilities.embedded() {
             result["canRecord"] =
                 json!(state.capabilities.dvr && crate::recordings::can_manage(state, principal));
@@ -333,6 +336,9 @@ fn profile_json(row: &Value) -> Value {
     if let Some(ids) = row["library_ids"].as_str() {
         profile["libraryIds"] = serde_json::from_str(ids).unwrap_or_else(|_| json!([]));
     }
+    if !row["daily_minutes"].is_null() {
+        profile["dailyMinutes"] = row["daily_minutes"].clone();
+    }
     profile
 }
 
@@ -344,8 +350,15 @@ async fn profiles(
     with_db(state, |db, _| {
         let profiles: Vec<_> = rows(db, "SELECT * FROM profiles ORDER BY id", [])?
             .iter()
-            .map(profile_json)
-            .collect();
+            .map(|row| {
+                let mut profile = profile_json(row);
+                if let Some(today) = crate::screen_time::today(db, row["id"].as_i64().unwrap_or(0))?
+                {
+                    profile["screenTime"] = today;
+                }
+                Ok(profile)
+            })
+            .collect::<ApiResult<_>>()?;
         Ok(Json(json!(profiles)))
     })
     .await
@@ -469,6 +482,14 @@ async fn update_profile(
         let height = limit("maxHeight", "max_height", 240.0, 4320.0)?;
         let from = limit("hoursFrom", "hours_from", 0.0, 23.0)?;
         let to = limit("hoursTo", "hours_to", 0.0, 23.0)?;
+        let daily = limit("dailyMinutes", "daily_minutes", 1.0, 1440.0)?;
+        if let Some(zone) = body["timezone"].as_str() {
+            zone.parse::<chrono_tz::Tz>().map_err(|_| ApiError::bad("bad timezone"))?;
+            crate::db::set_setting(db, "timezone", zone)?;
+        }
+        if let Some(minutes) = body["extraMinutes"].as_i64().filter(|minutes| (1..=1440).contains(minutes)) {
+            crate::screen_time::add(db, id, minutes as f64 * -60.0)?;
+        }
         if from.is_some() != to.is_some() || (from.is_some() && from == to) {
             return Err(ApiError::bad("set both allowed hours, with different start and end"));
         }
@@ -493,10 +514,10 @@ async fn update_profile(
         let string = |value: Option<Option<String>>, column: &str| value.unwrap_or_else(|| current[column].as_str().map(str::to_owned));
         db.execute(
             "UPDATE profiles SET name=?, kids=?, max_rating=?, libraries=?, avatar=?, max_streams=?, max_height=?,
-             hours_from=?, hours_to=?, library_ids=? WHERE id=?",
+             hours_from=?, hours_to=?, library_ids=?, daily_minutes=? WHERE id=?",
             params![patch.name.as_deref().or(current["name"].as_str()), patch.kids.unwrap_or(current["kids"] != 0),
                 string(patch.rating, "max_rating"), string(patch.libraries, "libraries"), string(patch.avatar, "avatar"),
-                streams, height, from, to, library_ids, id],
+                streams, height, from, to, library_ids, daily, id],
         )?;
         Ok(Json(profile_json(&profile_by_id(db, id)?)))
     }).await

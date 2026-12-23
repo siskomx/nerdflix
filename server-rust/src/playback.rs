@@ -19,7 +19,6 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
 };
-use chrono::Timelike;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -132,6 +131,8 @@ struct Session {
     _relay: Option<crate::relay::Relay>,
     web_profile: Option<i64>,
     device: OnceLock<i64>,
+    /// The profile that is playing this, and whether it is video.
+    viewer: OnceLock<(i64, bool)>,
 }
 
 impl Session {
@@ -320,6 +321,11 @@ impl Playback {
             Encoder::Software
         };
         encoder.init(&mut command, &self.vaapi_device);
+        if encoder != Encoder::Software && plan.heavy {
+            // Frames come back to memory, so every filter below still works.
+            // FFmpeg decodes in software when the card cannot.
+            command.args(["-hwaccel", "auto"]);
+        }
         if start > 0.0 {
             command.args(["-ss", &start.to_string()]);
         }
@@ -398,7 +404,7 @@ impl Playback {
                     &format!("{}k", bitrate * 2),
                 ]);
             }
-            command.args(["-g", "96", "-keyint_min", "96", "-sc_threshold", "0"]);
+            command.args(["-g", "48", "-keyint_min", "48", "-sc_threshold", "0"]);
             if !filters.is_empty() && plan.burn_sub.is_none() {
                 command.args(["-vf", &filters.join(",")]);
             }
@@ -418,7 +424,7 @@ impl Playback {
                 "-f",
                 "hls",
                 "-hls_time",
-                "4",
+                "2",
                 "-hls_list_size",
                 "0",
                 "-hls_playlist_type",
@@ -452,6 +458,7 @@ impl Playback {
                 _relay: None,
                 web_profile: None,
                 device: OnceLock::new(),
+                viewer: OnceLock::new(),
             }),
         );
         Ok(id)
@@ -498,10 +505,39 @@ impl Playback {
     }
 
     /// Remembers which device a conversion was started for.
-    fn assign(&self, id: &str, viewer: Principal) {
-        if let (Some(session), Some(device)) = (self.session(id, false), viewer.id) {
-            let _ = session.device.set(device);
+    fn assign(&self, id: &str, viewer: Principal, video: bool) {
+        if let Some(session) = self.session(id, false) {
+            let _ = session.viewer.set((viewer.profile, video));
+            if let Some(device) = viewer.id {
+                let _ = session.device.set(device);
+            }
         }
+    }
+
+    /// Profiles with an open conversion, and whether one of theirs is live TV or web video.
+    fn watching(&self) -> HashMap<i64, bool> {
+        let mut found = HashMap::new();
+        for session in self.sessions.lock().unwrap().values() {
+            if let Some((profile, video)) = session.viewer.get()
+                && session.touched.lock().unwrap().elapsed() < Duration::from_secs(20)
+            {
+                *found.entry(*profile).or_default() |= *video && session.source.is_some();
+            }
+        }
+        found
+    }
+
+    fn stop_profile(&self, profile: i64, audio: bool) {
+        self.sessions.lock().unwrap().retain(|_, session| {
+            let theirs = session
+                .viewer
+                .get()
+                .is_some_and(|(id, video)| *id == profile && (audio || *video));
+            if theirs {
+                session.cancel();
+            }
+            !theirs
+        });
     }
 
     pub(crate) fn stop_devices(&self, devices: &[i64]) {
@@ -718,9 +754,9 @@ impl Playback {
             }
             cmd.args([
                 "-g",
-                "96",
+                "48",
                 "-keyint_min",
-                "96",
+                "48",
                 "-sc_threshold",
                 "0",
                 "-c:a",
@@ -735,9 +771,9 @@ impl Playback {
             "-f",
             "hls",
             "-hls_time",
-            "4",
+            "2",
             "-hls_list_size",
-            if web.is_some() { "0" } else { "8" },
+            if web.is_some() { "0" } else { "16" },
             "-hls_flags",
             if web.is_some() {
                 "independent_segments+temp_file"
@@ -765,6 +801,7 @@ impl Playback {
             _relay: Some(relay),
             web_profile: web.map(|video| video.profile),
             device: OnceLock::new(),
+            viewer: OnceLock::new(),
         });
         sessions.insert(sid.clone(), session.clone());
         Ok((sid, session))
@@ -1055,10 +1092,17 @@ async fn signed_row(
         if let (Some(exp), Some(sig)) = (query.exp, query.sig)
             && state.auth.verify_stream(db, id, exp, &sig)?
         {
-            return rows(db, "SELECT * FROM media WHERE id = ? AND missing = 0", [id])?
+            let row = rows(db, "SELECT * FROM media WHERE id = ? AND missing = 0", [id])?
                 .pop()
-                .map(|row| (row, crate::auth::link_of(&sig)))
-                .ok_or_else(ApiError::missing);
+                .ok_or_else(ApiError::missing)?;
+            let link = crate::auth::link_of(&sig);
+            // A signed address outlives the check that playback started with.
+            if let Some(link) = link
+                && let Some(profile) = crate::auth::link_profile(db, link)?
+            {
+                crate::screen_time::check(db, profile, row["kind"] != "audio")?;
+            }
+            return Ok((row, link));
         }
         let p = state
             .auth
@@ -1069,8 +1113,63 @@ async fn signed_row(
     .await
 }
 
-/// Ends a long response soon after its device is revoked. One open request can carry a whole film.
-pub fn while_paired(state: Shared, device: Option<u64>, response: Response) -> Response {
+/// Counts live and web video, and ends the conversions of profiles whose time is up.
+/// A film from the library counts through the progress that its player saves.
+pub async fn watch_limits(state: &Shared) {
+    let watching = state.playback.watching();
+    if watching.is_empty() {
+        return;
+    }
+    let _ = with_db(state.clone(), move |db, state| {
+        for (profile, live) in watching {
+            if live {
+                crate::screen_time::note(db, state, profile)?;
+            }
+            if crate::screen_time::blocked(db, profile, false)?.is_some() {
+                state.playback.stop_profile(profile, true);
+            } else if crate::screen_time::blocked(db, profile, true)?.is_some() {
+                state.playback.stop_profile(profile, false);
+            }
+        }
+        Ok(())
+    })
+    .await;
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Watching {
+    /// It has no time limit.
+    Download,
+    /// Music and radio have allowed hours only.
+    Audio,
+    Film,
+    Live,
+}
+
+/// Whether this device may keep receiving: it is still paired and its profile has time left.
+fn may_continue(
+    db: &Connection,
+    state: &crate::http::AppState,
+    link: u64,
+    kind: Watching,
+) -> ApiResult<bool> {
+    let Some(profile) = crate::auth::link_profile(db, link)? else {
+        return Ok(false);
+    };
+    if kind == Watching::Live {
+        crate::screen_time::note(db, state, profile)?;
+    }
+    let video = kind != Watching::Audio;
+    Ok(kind == Watching::Download || crate::screen_time::blocked(db, profile, video)?.is_none())
+}
+
+/// Ends a long response soon after its device is revoked or its time is up. One open request can carry a whole film.
+pub fn while_paired(
+    state: Shared,
+    device: Option<u64>,
+    kind: Watching,
+    response: Response,
+) -> Response {
     let Some(link) = device else {
         return response;
     };
@@ -1079,9 +1178,9 @@ pub fn while_paired(state: Shared, device: Option<u64>, response: Response) -> R
         let mut checked = Instant::now();
         while let Some(frame) = std::future::poll_fn(|cx| axum::body::HttpBody::poll_frame(std::pin::Pin::new(&mut body), cx)).await {
             if checked.elapsed() >= Duration::from_secs(5) {
-                let paired = with_db(state.clone(), move |db, _| Ok(crate::auth::link_active(db, link)?));
+                let paired = with_db(state.clone(), move |db, state| may_continue(db, state, link, kind));
                 if !matches!(paired.await, Ok(true)) {
-                    yield Err(axum::Error::new(std::io::Error::other("this device was signed out")));
+                    yield Err(axum::Error::new(std::io::Error::other("this device can no longer play this")));
                     break;
                 }
                 checked = Instant::now();
@@ -1103,6 +1202,11 @@ async fn stream(
 ) -> ApiResult<Response> {
     let (row, device) = signed_row(state.clone(), id, query, &headers).await?;
     let watch = state.clone();
+    let watching = if row["kind"] == "audio" {
+        Watching::Audio
+    } else {
+        Watching::Film
+    };
     let path = PathBuf::from(row["path"].as_str().ok_or_else(ApiError::missing)?);
     let kind = match extension(&path).as_str() {
         "mp4" | "m4v" => "video/mp4",
@@ -1141,7 +1245,7 @@ async fn stream(
             }
         });
         return ranged_body(kind, start, end, size, partial, body)
-            .map(|response| while_paired(watch, device, response));
+            .map(|response| while_paired(watch, device, watching, response));
     }
     let opened = timeout(
         Duration::from_secs(5),
@@ -1155,7 +1259,7 @@ async fn stream(
         headers.get("range").and_then(|r| r.to_str().ok()),
     )
     .await
-    .map(|response| while_paired(watch, device, response))
+    .map(|response| while_paired(watch, device, watching, response))
 }
 
 async fn stream_mp4(
@@ -1166,6 +1270,11 @@ async fn stream_mp4(
 ) -> ApiResult<Response> {
     let (row, device) = signed_row(state.clone(), id, query, &headers).await?;
     let watch = state.clone();
+    let watching = if row["kind"] == "audio" {
+        Watching::Audio
+    } else {
+        Watching::Film
+    };
     let path = PathBuf::from(row["path"].as_str().ok_or_else(ApiError::missing)?);
     let opened = timeout(
         Duration::from_secs(5),
@@ -1179,7 +1288,7 @@ async fn stream_mp4(
         headers.get("range").and_then(|value| value.to_str().ok()),
     )
     .await
-    .map(|response| while_paired(watch, device, response))
+    .map(|response| while_paired(watch, device, watching, response))
 }
 
 pub async fn file_response(path: &Path, kind: &str, range: Option<&str>) -> ApiResult<Response> {
@@ -1269,11 +1378,16 @@ fn ranged_body(
 
 /// Ties a new conversion to its device. The device may have been revoked while the
 /// conversion was starting, so look again after `stop_devices` can already see it.
-pub(crate) async fn claim(state: &Shared, sid: &str, viewer: Principal) -> ApiResult<()> {
+pub(crate) async fn claim(
+    state: &Shared,
+    sid: &str,
+    viewer: Principal,
+    video: bool,
+) -> ApiResult<()> {
+    state.playback.assign(sid, viewer, video);
     let Some(link) = viewer.link else {
         return Ok(());
     };
-    state.playback.assign(sid, viewer);
     let paired = with_db(state.clone(), move |db, _| {
         Ok(crate::auth::link_active(db, link)?)
     })
@@ -1570,12 +1684,22 @@ async fn subtitle(
 ) -> ApiResult<Response> {
     let index = file
         .strip_suffix(".vtt")
-        .filter(|s| (1..=3).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_digit()))
+        .filter(|s| (1..=12).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_digit()))
         .and_then(|i| i.parse::<i64>().ok());
     let Some(index) = index else {
         return Ok(StatusCode::BAD_REQUEST.into_response());
     };
     let (row, _) = signed_row(state.clone(), id, query, &headers).await?;
+    let vtt = [
+        ("content-type", "text/vtt; charset=utf-8"),
+        ("access-control-allow-origin", "*"),
+    ];
+    if index >= crate::captions::FIRST {
+        let text = with_db(state, move |db, _| {
+            Ok(crate::captions::text(db, id, index)?)
+        });
+        return Ok((vtt, text.await?.ok_or_else(ApiError::missing)?).into_response());
+    }
     if !tracks(&row, "subs")
         .iter()
         .any(|track| track["text"] == true && track["index"] == index)
@@ -1594,14 +1718,7 @@ async fn subtitle(
         )
             .into_response());
     };
-    Ok((
-        [
-            ("content-type", "text/vtt; charset=utf-8"),
-            ("access-control-allow-origin", "*"),
-        ],
-        output,
-    )
-        .into_response())
+    Ok((vtt, output).into_response())
 }
 
 // Both servers use this stamp so a rollback can reuse the same cached WebVTT.
@@ -2132,6 +2249,8 @@ struct Plan {
     bitrate: u32,
     tonemap: bool,
     burn_sub: Option<i64>,
+    /// The source is heavy enough to decode on the graphics card.
+    heavy: bool,
     reasons: Vec<String>,
 }
 
@@ -2322,6 +2441,8 @@ fn plan_playback(
             bitrate,
             tonemap,
             burn_sub,
+            heavy: matches!(row["vcodec"].as_str(), Some("hevc" | "av1" | "vp9"))
+                || row["height"].as_i64().is_some_and(|height| height > 1200),
             reasons,
         },
         direct_audio,
@@ -2371,27 +2492,23 @@ pub(crate) async fn offer(
     headers: HeaderMap,
     mut opts: Value,
 ) -> ApiResult<Value> {
-    let (row, prefs, limits, pangolin) = with_db(state.clone(), move |db, _| {
+    let (row, prefs, limits, pangolin, captions) = with_db(state.clone(), move |db, _| {
         let limits = db
             .query_row(
-                "SELECT max_streams, max_height, hours_from, hours_to FROM profiles WHERE id = ?",
+                "SELECT max_streams, max_height FROM profiles WHERE id = ?",
                 [p.profile],
-                |row| {
-                    Ok((
-                        row.get::<_, Option<i64>>(0)?,
-                        row.get::<_, Option<i64>>(1)?,
-                        row.get::<_, Option<i64>>(2)?,
-                        row.get::<_, Option<i64>>(3)?,
-                    ))
-                },
+                |row| Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, Option<i64>>(1)?)),
             )
             .optional()?
             .unwrap_or_default();
+        let row = playback_row(db, id, p.profile)?;
+        crate::screen_time::check(db, p.profile, row["kind"] != "audio")?;
         Ok((
-            playback_row(db, id, p.profile)?,
+            row,
             prefs(db, p.profile)?,
             limits,
             crate::db::setting(db, "pangolin_url")?,
+            crate::captions::tracks(db, id)?,
         ))
     })
     .await?;
@@ -2405,19 +2522,6 @@ pub(crate) async fn offer(
         .is_ok_and(|outcome| outcome.is_ok())
     {
         return Err(ApiError::gone("file is not available (library offline?)"));
-    }
-    if let (Some(from), Some(to)) = (limits.2, limits.3) {
-        let hour = i64::from(chrono::Local::now().hour());
-        let allowed = if from < to {
-            from <= hour && hour < to
-        } else {
-            hour >= from || hour < to
-        };
-        if from != to && !allowed {
-            return Err(ApiError::forbidden(format!(
-                "this profile can play between {from}:00 and {to}:00"
-            )));
-        }
     }
     // Network documents and recordings on a desktop host have their own conversion below.
     let transcode = state.capabilities.transcode
@@ -2544,7 +2648,8 @@ pub(crate) async fn offer(
         String::new()
     };
     let audio = tracks(&row, "audio");
-    let subs = tracks(&row, "subs");
+    let mut subs = tracks(&row, "subs");
+    subs.extend(captions);
     let heard = audio
         .iter()
         .find(|track| track["index"].as_i64() == audio_index && audio_index.is_some());
@@ -2601,7 +2706,7 @@ pub(crate) async fn offer(
             .await
             .map_err(ApiError::internal)?;
         response["mode"] = json!("hls");
-        claim(&state, &sid, p).await?;
+        claim(&state, &sid, p, row["kind"] != "audio").await?;
         response["url"] = json!(format!("{base}/api/hls/{sid}/index.m3u8"));
         response["sid"] = json!(sid);
         response["start"] = json!(start);
@@ -2628,7 +2733,10 @@ mod revoke_tests {
                 yield Ok("second");
             };
             let response = Response::new(Body::from_stream(chunks));
-            (device, while_paired(state.clone(), device.link, response))
+            (
+                device,
+                while_paired(state.clone(), device.link, Watching::Film, response),
+            )
         };
         let read = |response: Response| axum::body::to_bytes(response.into_body(), 99);
         let (_, kept) = watch("kept");
@@ -2661,13 +2769,14 @@ mod revoke_tests {
                 _relay: None,
                 web_profile: None,
                 device: OnceLock::new(),
+                viewer: OnceLock::new(),
             };
             let mut sessions = state.playback.sessions.lock().unwrap();
             sessions.insert(sid.into(), Arc::new(session));
         };
         let old = crate::tests::paired_device(&state, "old");
         start("kept");
-        assert!(claim(&state, "kept", old).await.is_ok());
+        assert!(claim(&state, "kept", old, true).await.is_ok());
 
         start("late");
         // Revoked before the conversion was tied to it, and its row number is already reused.
@@ -2680,7 +2789,7 @@ mod revoke_tests {
         state.playback.stop_devices(&[old.id.unwrap()]);
         let new = crate::tests::paired_device(&state, "new");
         assert_eq!(new.id, old.id);
-        assert!(claim(&state, "late", old).await.is_err());
+        assert!(claim(&state, "late", old, true).await.is_err());
         assert!(state.playback.sessions.lock().unwrap().is_empty());
     }
 }

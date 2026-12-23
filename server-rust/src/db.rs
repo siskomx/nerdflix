@@ -99,6 +99,7 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
             ("hours_from", "INTEGER"),
             ("hours_to", "INTEGER"),
             ("library_ids", "TEXT"),
+            ("daily_minutes", "INTEGER"),
         ],
     )?;
     add_columns(
@@ -171,7 +172,8 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     }
     tx.execute_batch(
         "CREATE INDEX IF NOT EXISTS media_show ON media(show_key, season, episode);
-         CREATE INDEX IF NOT EXISTS media_title ON media(title);",
+         CREATE INDEX IF NOT EXISTS media_title ON media(title);
+         CREATE INDEX IF NOT EXISTS media_added ON media(added_at);",
     )?;
     if setting(&tx, "devices_admin_migrated")?.is_none_or(|value| value.is_empty()) {
         tx.execute(

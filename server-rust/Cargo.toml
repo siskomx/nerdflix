@@ -11,6 +11,7 @@ async-stream = "0.3"
 axum = "0.8"
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+chrono-tz = { version = "0.10", default-features = false }
 crc32fast = "1"
 dunce = "1"
 fs2 = "0.4"

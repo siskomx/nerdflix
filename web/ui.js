@@ -29,7 +29,8 @@ const ICONS = {
   home: "M3 11l9-8 9 8v9h-6v-6H9v6H3z", back: "M20 12H4m7-7-7 7 7 7", info: "M12 11v6m0-10h.01M12 22a10 10 0 1 1 0-20 10 10 0 0 1 0 20Z",
   library: "M4 4v16M9 4v16m5-16 6 16", server: "M3 4h18v6H3zM3 14h18v6H3zM7 7h.01M7 17h.01",
   film: "M4 4h16v16H4zM4 8h16M4 16h16M8 4v16M16 4v16", tv: "M3 6h18v12H3zM8 21h8", music: "M9 18V5l12-2v13M9 18a3 3 0 11-3-3 3 3 0 013 3zm12-2a3 3 0 11-3-3 3 3 0 013 3z",
-  list: "M4 6h16M4 12h16M4 18h10", clock: "M12 7v5l3 2M12 21a9 9 0 110-18 9 9 0 010 18z", gearline: "M12 15a3 3 0 100-6 3 3 0 000 6z", expand: "M4 14v6h6M20 10V4h-6M4 20l7-7M20 4l-7 7",
+  up: "M7 11v9H3v-9zM7 11l4-8c2 0 3 1 3 3l-1 4h6a2 2 0 012 2l-2 6a2 2 0 01-2 2H7", down: "M7 13V4H3v9zM7 13l4 8c2 0 3-1 3-3l-1-4h6a2 2 0 002-2l-2-6a2 2 0 00-2-2H7",
+  bell: "M6 16V10a6 6 0 0112 0v6l2 2H4zM10 21h4", list: "M4 6h16M4 12h16M4 18h10", clock: "M12 7v5l3 2M12 21a9 9 0 110-18 9 9 0 010 18z", gearline: "M12 15a3 3 0 100-6 3 3 0 000 6z", expand: "M4 14v6h6M20 10V4h-6M4 20l7-7M20 4l-7 7",
 };
 const FILLED = new Set(["play", "pause", "vol", "mute", "gear", "full", "cast", "pip", "back10", "fwd10"]);
 

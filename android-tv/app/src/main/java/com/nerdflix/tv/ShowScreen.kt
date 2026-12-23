@@ -37,12 +37,13 @@ import androidx.tv.material3.Text
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 fun ShowScreen(key: String, onPlay: (Item) -> Unit, onPerson: (Person) -> Unit, onBack: () -> Unit = {}) {
-    var detail by remember(key) { mutableStateOf<ShowDetail?>(null) }
+    val profile = remember(key) { Api.token }
+    var detail by remember(key) { mutableStateOf(ScreenCache.get<ShowDetail>("show/$key")) }
     var failed by remember(key) { mutableStateOf(false) }
     var retry by remember(key) { mutableIntStateOf(0) }
     LaunchedEffect(key, retry) {
         failed = false
-        try { detail = Api.show(key) }
+        try { detail = Api.show(key).also { ScreenCache.put("show/$key", it, profile) } }
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { failed = true }
     }
@@ -58,6 +59,16 @@ fun ShowScreen(key: String, onPlay: (Item) -> Unit, onPerson: (Person) -> Unit, 
     val target = remember(d) { showTarget(d) }
     val episode = target?.episode
     val owner = remember(episode) { episode?.let { Api.playbackOwner(it) } }
+    val scope = rememberCoroutineScope()
+    var note by remember(key) { mutableStateOf("") }
+    fun toggleWatched(e: Item) {
+        val on = e.progress?.watched != true
+        scope.launch {
+            try { Api.setWatched(Api.playbackOwner(e), e.id, on); note = if (on) "Marked watched" else "Marked unwatched"; retry++ }
+            catch (error: CancellationException) { throw error }
+            catch (_: Exception) { note = "Couldn't change this. Check the connection and try again." }
+        }
+    }
     var season by rememberSaveable(key) { mutableStateOf(episode?.season ?: d.seasons.firstOrNull()?.season) }
     var cast by rememberSaveable(key) { mutableStateOf(false) }
     var about by rememberSaveable(key) { mutableStateOf(false) }
@@ -72,7 +83,7 @@ fun ShowScreen(key: String, onPlay: (Item) -> Unit, onPerson: (Person) -> Unit, 
         HeroFacts(listOfNotNull(episode?.season?.let(::seasonLabel), episode?.episode?.let { "Episode $it" },
             episode?.title?.takeIf { it != d.title }), episode?.certification)
         DetailSynopsis(episode?.overview ?: d.overview)
-        EpisodeActions(episode, target?.action, owner, onPlay, { about = true })
+        EpisodeActions(episode, target?.action, owner, onPlay, { about = true }, key)
     }) {
         LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             items(d.seasons, key = { it.season }) { s ->
@@ -97,10 +108,14 @@ fun ShowScreen(key: String, onPlay: (Item) -> Unit, onPerson: (Person) -> Unit, 
                             if (focused) focusedEpisode = e
                             else if (focusedEpisode == e) focusedEpisode = null
                         },
+                        onHold = { toggleWatched(e) },
                     ) { onPlay(e) }
                 }
             }
             focusedEpisode?.let { focused ->
+                val watched = episodes.firstOrNull { it.id == focused.id }?.progress?.watched == true
+                Text(note.ifEmpty { "Hold OK to mark " + if (watched) "unwatched" else "watched" }, color = TvMuted, fontSize = 12.sp)
+                LaunchedEffect(note) { if (note.isNotEmpty()) { delay(2500); note = "" } }
                 focused.overview?.takeIf { it.isNotBlank() && focused.id != episode?.id }?.let { synopsis ->
                     Text(listOfNotNull(focused.episode?.let { "Episode $it" }, synopsis).joinToString("  ·  "),
                         Modifier.widthIn(max = 650.dp), color = TvMuted, fontSize = TvDesign.caption, maxLines = 2,
@@ -109,7 +124,7 @@ fun ShowScreen(key: String, onPlay: (Item) -> Unit, onPerson: (Person) -> Unit, 
             }
         }
     }
-    if (about) DetailMore(d.title, d.overview ?: episode?.overview, episode, { about = false }, onPlay)
+    if (about) DetailMore(d.title, d.overview ?: episode?.overview, episode, owner, d.vote, { about = false }, onPlay) { retry++ }
 }
 
 private fun seasonLabel(number: Int) = if (number == 0) "Specials" else "Season $number"
@@ -160,6 +175,12 @@ fun MovieScreen(
         catch (_: Exception) { /* The playable item already carries the basic metadata. */ }
     }
     val d = detail
+    var changed by remember(item) { mutableStateOf<Boolean?>(null) } // marked watched or unwatched on this page
+    val shown = changed?.let { item.copy(progress = Progress(watched = it), presentation = null) } ?: item
+    var reload by remember(owner, item.id) { mutableIntStateOf(0) }
+    LaunchedEffect(reload) {
+        if (reload > 0) runCatching { detail = Api.movie(item.id, owner.takeIf { item.source != null }) }
+    }
     val overview = d?.overview ?: item.overview
     val genres = d?.genres.orEmpty().ifEmpty { item.genres }
     val tagline = (d?.tagline ?: d?.meta?.tagline)?.takeIf { it.isNotBlank() }
@@ -181,7 +202,7 @@ fun MovieScreen(
         d?.meta?.cast?.takeIf { it.isNotEmpty() }?.let { people ->
             Text("Starring   " + people.take(3).joinToString { it.name }, color = TvMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        EpisodeActions(item, if (item.canResume()) "Resume" else "Play", owner, onPlay, { more = true })
+        EpisodeActions(shown, if (shown.canResume()) "Resume" else "Play", owner, onPlay, { more = true }, item.id)
     }) {
         if (tabs.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 5.dp)) {
             items(tabs, key = { it }) { name -> DetailTab(name, name == tab) { selection = name } }
@@ -223,7 +244,7 @@ fun MovieScreen(
             null -> Unit
         }
     }
-    if (more) DetailMore(item.title, overview, item, { more = false }, onPlay)
+    if (more) DetailMore(item.title, overview, shown, owner, d?.vote ?: 0, { more = false }, onPlay) { on -> on?.let { changed = it }; reload++ }
 }
 
 private fun Meta?.hasPeople() = this != null && (cast.isNotEmpty() || crew.isNotEmpty())
@@ -324,15 +345,17 @@ private fun DetailSynopsis(overview: String?) {
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 private fun EpisodeActions(
-    item: Item?, action: String?, owner: Api.PlaybackOwner?, onPlay: (Item) -> Unit, onMore: () -> Unit,
+    item: Item?, action: String?, owner: Api.PlaybackOwner?, onPlay: (Item) -> Unit, onMore: () -> Unit, page: Any,
 ) {
     val scope = rememberCoroutineScope()
     var listed by remember(owner, item?.id) { mutableStateOf<Boolean?>(null) }
     var saving by remember(owner, item?.id) { mutableStateOf(false) }
-    val playFocus = remember(owner, item?.id) { FocusRequester() }
-    LaunchedEffect(owner, item?.id) {
+    val playFocus = remember { FocusRequester() }
+    // Once per page: marking an episode watched changes the item here, and must not take the focus from the list.
+    var placed by remember(page) { mutableStateOf(false) }
+    LaunchedEffect(owner, item?.id, page) {
         if (item != null && owner != null) {
-            runCatching { playFocus.requestFocus() }
+            if (!placed) { placed = true; runCatching { playFocus.requestFocus() } }
             try { listed = Api.inWatchlist(owner, item.id) }
             catch (e: CancellationException) { throw e }
             catch (_: Exception) { listed = null }
@@ -396,10 +419,10 @@ private fun DetailTab(label: String, selected: Boolean, onSelect: () -> Unit) {
 @Composable
 private fun DetailCard(
     label: String, image: String?, subtitle: String = "", progress: Float = 0f,
-    onFocus: (Boolean) -> Unit = {}, onClick: () -> Unit,
+    onFocus: (Boolean) -> Unit = {}, onHold: (() -> Unit)? = null, onClick: () -> Unit,
 ) {
     Column(Modifier.width(200.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Card(onClick, Modifier.fillMaxWidth().height(104.dp).onFocusChanged { onFocus(it.isFocused) }) {
+        Card(onClick, Modifier.fillMaxWidth().height(104.dp).onFocusChanged { onFocus(it.isFocused) }, onLongClick = onHold) {
             Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
                 Text(label, Modifier.padding(10.dp), fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 AsyncImage(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
@@ -415,7 +438,19 @@ private fun DetailCard(
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun DetailMore(title: String, overview: String?, item: Item?, onClose: () -> Unit, onPlay: (Item) -> Unit) {
+private fun DetailMore(
+    title: String, overview: String?, item: Item?, owner: Api.PlaybackOwner?, vote: Int,
+    onClose: () -> Unit, onPlay: (Item) -> Unit, onChanged: (watched: Boolean?) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var failure by remember { mutableStateOf("") }
+    fun change(watched: Boolean? = null, call: suspend () -> Unit) {
+        scope.launch {
+            try { call(); onChanged(watched); onClose() }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { failure = "Couldn't save this. Check the connection and that the server is up to date." }
+        }
+    }
     val focus = remember { FocusRequester() }
     Dialog(onDismissRequest = onClose) {
         Column(Modifier.width(460.dp).background(MaterialTheme.colorScheme.surface, RoundedCornerShape(TvDesign.radius)).padding(22.dp),
@@ -426,6 +461,17 @@ private fun DetailMore(title: String, overview: String?, item: Item?, onClose: (
                 onClose()
                 onPlay(item.copy(progress = null, presentation = null))
             }, Modifier.focusRequester(focus))
+            if (item != null && owner != null) {
+                val on = item.progress?.watched != true
+                val name = if (item.season == null) "" else " S${item.season}·E${item.episode ?: 0}"
+                DetailButton("Mark$name " + if (on) "watched" else "unwatched", { change(on) { Api.setWatched(owner, item.id, on) } })
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    for ((value, label) in listOf(1 to "Like", -1 to "Not for me")) DetailButton((if (vote == value) "✓  " else "") + label, {
+                        change { Api.vote(owner, item.id, if (vote == value) 0 else value) }
+                    })
+                }
+            }
+            if (failure.isNotEmpty()) Text(failure, color = TvMuted, fontSize = 13.sp)
             DetailButton("Close", onClose, if (item?.canResume() == true) Modifier else Modifier.focusRequester(focus))
         }
         LaunchedEffect(Unit) { focus.requestFocus() }

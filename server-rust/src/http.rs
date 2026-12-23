@@ -50,6 +50,10 @@ pub struct AppState {
     pub tv_open: crate::profile_preferences::TvOpen,
     pub vpn: crate::vpn::Vpn,
     pub(crate) live_health: crate::live::HealthScans,
+    /// Set while air dates are being fetched.
+    pub(crate) air_dates: AtomicBool,
+    pub(crate) screen: crate::screen_time::Clock,
+    pub(crate) together: crate::together::Rooms,
     pub capabilities: crate::HostCapabilities,
     pub media_root: String,
     pub recording_dir: Option<PathBuf>,
@@ -205,6 +209,9 @@ impl ApiError {
 
     pub fn upstream(message: impl Into<String>) -> Self {
         Self(StatusCode::BAD_GATEWAY, Some(message.into()))
+    }
+    pub fn message(&self) -> &str {
+        self.1.as_deref().unwrap_or("")
     }
     pub fn internal(error: impl std::fmt::Display) -> Self {
         eprintln!("Nerdflix request failed: {error}");
@@ -382,6 +389,7 @@ pub fn start_background(
     let mut workers = crate::admin::start_backups(state);
     workers.push(crate::live::start_refresh(state));
     workers.push(crate::trash::worker(state));
+    workers.push(crate::app_files::worker(state));
     let recorder = crate::recordings::start(state);
     workers.extend(crate::remotes::start(state));
     workers.push(crate::remote_access::start(state));
@@ -403,6 +411,7 @@ pub fn sweep_playback(state: &Shared) -> tokio::task::JoinHandle<()> {
                 break;
             };
             state.playback.sweep();
+            playback::watch_limits(&state).await;
             crate::webhooks::expired(&state).await;
         }
     })
@@ -495,6 +504,7 @@ pub fn router(state: Shared, web: PathBuf) -> Router {
     crate::vpn::routes(&mut api);
     crate::agents::routes(&mut api);
     crate::books::routes(&mut api);
+    crate::captions::routes(&mut api);
     crate::admin::routes(&mut api);
     crate::assets::routes(&mut api);
     crate::backup::routes(&mut api);
@@ -515,8 +525,11 @@ pub fn router(state: Shared, web: PathBuf) -> Router {
     crate::ripping::routes(&mut api);
     crate::remote_access::routes(&mut api);
     crate::scanner::routes(&mut api);
+    crate::taste::routes(&mut api);
+    crate::together::routes(&mut api);
     crate::trash::routes(&mut api);
     crate::tv::routes(&mut api);
+    crate::upcoming::routes(&mut api);
     crate::webhooks::routes(&mut api);
     let policy = Policy {
         spec: Arc::new(api.spec()),

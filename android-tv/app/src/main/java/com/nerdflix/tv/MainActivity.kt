@@ -54,6 +54,13 @@ import androidx.tv.material3.lightColorScheme
 
 class MainActivity : ComponentActivity() {
     private var hostSelection by mutableStateOf<HostEntry.Selection?>(null)
+    internal var homePress by mutableStateOf<WatchNext.Request?>(null) // a title pressed on the TV's home screen
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        WatchNext.request(intent)?.let { homePress = it }
+    }
+
 
     @Deprecated("Activity compatibility bridge")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -73,6 +80,7 @@ class MainActivity : ComponentActivity() {
         }
         HostEntry.track(this)
         Api.load(this)
+        if (savedInstanceState == null) homePress = WatchNext.request(intent)
         if (Api.token.isNotEmpty()) lifecycleScope.launch { Api.refreshEndpoints() }
         setContent {
             var look by remember { mutableStateOf(TvLook()) }
@@ -285,6 +293,7 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
         if (playing === cur) channels.firstOrNull { it.id == target }?.let { continueLive(cur, it) }
     }
     fun stopPlayback() {
+        SleepTimer.clear()
         playing = null
         mini = false
         queue = emptyList()
@@ -607,6 +616,23 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
         } catch (error: kotlinx.coroutines.CancellationException) { throw error }
         catch (_: Exception) {}
     }
+    // Titles behind a PIN stay off the TV's home screen.
+    val publish = paired && viewer?.locked == false
+    LaunchedEffect(featureOwner, viewer) { if (!paired || viewer?.locked == true) WatchNext.show(ctx, featureOwner, emptyList()) }
+    val press = activity?.homePress
+    LaunchedEffect(press, featureOwner, viewer, picking) {
+        if (press == null || viewer == null || picking || adding || pinFor != null) return@LaunchedEffect
+        activity.homePress = null
+        val owner = featureOwner.connection?.owner
+        if (owner?.serverId != press.server || owner.profileId != press.profile || viewer?.locked == true) return@LaunchedEffect
+        try {
+            val next = Api.resumeItem(Api.mediaOwner("media", press.id.toString()), press.id)
+            webv = null
+            yt = null
+            startPlayback(next)
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { /* The title is gone or the server is off: stay on Home. */ }
+    }
     val goTab: (String) -> Unit = { destination ->
         if (destination == "Books" || destination == "Photos") {
             readingSection = destination
@@ -775,7 +801,7 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
         }
         languagePrompt != null -> TvLanguageOnboarding(languagePrompt)
         childProfile && tab == "Home" -> KidsScreen(onPlay = playSingle, onShow = { show = it },
-            onProfile = { picking = true }, onSignedOut = signOut, onTab = goTab)
+            onProfile = { picking = true }, onSignedOut = signOut, onTab = goTab, publish = publish)
         else -> Column {
             val topSelection = remember { FocusRequester() }
             val subSelection = remember { FocusRequester() }
@@ -882,7 +908,7 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
                 "Browser" -> androidx.compose.runtime.key(browserPage.remoteNavigation) {
                     BrowserTab(featureOwner, browserPage, bookmarks, activity?.lifecycle?.takeIf { canReceive && selectedTab == "Browser" }, { u, r, t -> webv = Triple(u, r, t) }, { browserFs = it })
                 }
-                else -> HomeScreen(onMovie = { movie = it }, coverflow = presentation.coverflow, onPlay = playSingle, onShow = { show = it }, onExtra = { extra, owner ->
+                else -> HomeScreen(publish = publish, onMovie = { movie = it }, coverflow = presentation.coverflow, onPlay = playSingle, onShow = { show = it }, onExtra = { extra, owner ->
                     extra.destination?.let { id ->
                         val mediaOwner = owner.forMedia(extra.type, id.toString())
                         if (extra.type == "book") read = ReaderSelection("book", id.toString(), mediaOwner)

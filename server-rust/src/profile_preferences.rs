@@ -65,18 +65,19 @@ pub fn routes(api: &mut Api) {
     api.route("/profile/tv-open", Method::GET, Adults, get(take_tv_open));
 }
 
-fn key(profile: i64, name: &str) -> String {
+pub fn key(profile: i64, name: &str) -> String {
     format!("pref_{profile}_{name}")
 }
 
 pub fn remove(db: &Connection, profile: i64) -> rusqlite::Result<()> {
     db.execute(
-        "DELETE FROM settings WHERE k IN (?1, ?2, ?3, ?4)",
+        "DELETE FROM settings WHERE k IN (?1, ?2, ?3, ?4, ?5)",
         [
             key(profile, "contentLangs"),
             key(profile, "look"),
             key(profile, "bookmarks"),
             key(profile, "navigation"),
+            key(profile, "alerts"),
         ],
     )?;
     Ok(())

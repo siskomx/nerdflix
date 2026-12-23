@@ -1,5 +1,6 @@
 [
   { "source": "continueWatching", "featured": true, "title": "Continue", "preference": "continue" },
+  { "source": "newEpisodes", "title": "New episodes", "preference": "continue" },
   { "source": "because", "title": "Because you watched {title}", "preference": "recent" },
   { "source": "recentlyAdded", "featured": true, "title": "Recently added", "preference": "recent" },
   { "source": "movies", "featured": true, "title": "Movies", "preference": "movies" },

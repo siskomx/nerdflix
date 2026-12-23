@@ -151,7 +151,7 @@ internal class TvUpdate(
         scope.launch {
             try {
                 release = Updater.available(context, owner)
-                if (manual && release == null) note = "You're up to date."
+                if (manual && release == null) note = "You have the newest version that this server offers."
             } catch (error: CancellationException) {
                 throw error
             } catch (_: NoTvRelease) {

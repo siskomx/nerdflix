@@ -48,6 +48,9 @@ pub(crate) fn app_state(work: &TempDir) -> http::Shared {
         receivers: Default::default(),
         vpn: Default::default(),
         live_health: Default::default(),
+        air_dates: Default::default(),
+        screen: Default::default(),
+        together: Default::default(),
         capabilities: crate::HostCapabilities::standalone(),
         public_url: None,
         port: 8080,
@@ -1286,4 +1289,314 @@ async fn last_seen_is_saved_at_most_once_a_minute() {
             .unwrap();
         assert_eq!(after != seen, saved, "{seen:?}");
     }
+}
+
+fn add_video(db: &Connection, id: i64, title: &str, show: Option<(i64, i64)>, added: i64) {
+    db.execute(
+        "INSERT INTO media (id, path, title, kind, size, duration, probed, season, episode, show_key, added_at, genres, year)
+         VALUES (?1, 'x' || ?1, ?2, 'video', 1, 100, 1, ?3, ?4, CASE WHEN ?3 IS NOT NULL THEN lower(?2) END, ?5, '[\"Drama\"]', 2000)",
+        params![id, title, show.map(|at| at.0), show.map(|at| at.1), added],
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_daily_limit_and_allowed_hours_stop_playback() {
+    let work = TempDir::new().unwrap();
+    let state = app_state(&work);
+    let router = http::router(state.clone(), work.path().into());
+    let admin = "test-admin";
+    let profile = new_profile(&router).await;
+    let (token, _) = pair(&router, profile).await;
+    let limits = format!("/api/profiles/{profile}");
+    let play = json!({"caps": {"containers": ["mp4"], "video": ["h264"], "audio": ["aac"]}});
+    let start = async || {
+        request(
+            &router,
+            "POST",
+            "/api/media/1/playback",
+            Some(&token),
+            Some(play.clone()),
+        )
+        .await
+        .status()
+    };
+    let save = async || {
+        call(
+            &router,
+            &token,
+            "PUT",
+            "/api/media/1/progress",
+            json!({ "pos": 20, "duration": 100 }),
+        )
+        .await
+    };
+    assert_eq!(start().await, StatusCode::OK);
+    assert!(call(&router, &token, "GET", "/api/me", Value::Null).await["screenTime"].is_null());
+
+    let body = json!({ "dailyMinutes": 1, "timezone": "America/Los_Angeles" });
+    call(&router, admin, "PUT", &limits, body).await;
+    assert!(save().await["stop"].is_null());
+    // Pretend that the last report was half a minute ago, twice.
+    for (stopped, left) in [(false, 1), (true, 0)] {
+        let earlier = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_secs(31))
+            .unwrap();
+        state.screen.lock().unwrap().insert(profile, earlier);
+        assert_eq!(save().await["stop"].is_string(), stopped);
+        let me = call(&router, &token, "GET", "/api/me", Value::Null).await;
+        assert_eq!(me["screenTime"]["leftMinutes"], left);
+    }
+    assert_eq!(start().await, StatusCode::FORBIDDEN);
+    call(
+        &router,
+        admin,
+        "PUT",
+        &limits,
+        json!({ "extraMinutes": 10 }),
+    )
+    .await;
+    assert_eq!(start().await, StatusCode::OK);
+    // A long silence is not watching.
+    let earlier = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(300));
+    state
+        .screen
+        .lock()
+        .unwrap()
+        .insert(profile, earlier.unwrap());
+    save().await;
+    let me = call(&router, &token, "GET", "/api/me", Value::Null).await;
+    assert_eq!(me["screenTime"]["leftMinutes"], 10);
+
+    // An hour that has just passed is outside the allowed time in every zone.
+    use chrono::Timelike;
+    let hour = i64::from(chrono::Utc::now().hour());
+    let body = json!({ "dailyMinutes": null, "timezone": "UTC", "hoursFrom": (hour + 2) % 24, "hoursTo": (hour + 3) % 24 });
+    call(&router, admin, "PUT", &limits, body).await;
+    assert!(save().await["stop"].as_str().unwrap().contains(":00"));
+    assert_eq!(start().await, StatusCode::FORBIDDEN);
+    let refused = request(
+        &router,
+        "PUT",
+        &limits,
+        Some(admin),
+        Some(json!({ "timezone": "Mars" })),
+    )
+    .await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn a_thumbs_down_removes_a_title_from_suggestions() {
+    let work = TempDir::new().unwrap();
+    let state = app_state(&work);
+    let router = http::router(state.clone(), work.path().into());
+    let admin = "test-admin";
+    {
+        let db = state.db.lock().unwrap();
+        for id in 10..16 {
+            add_video(&db, id, &format!("Film {id}"), None, 1);
+        }
+    }
+    let similar = async || {
+        let detail = call(&router, admin, "GET", "/api/media/10", Value::Null).await;
+        let ids = detail["similar"].as_array().unwrap().iter();
+        (
+            ids.map(|item| item["id"].as_i64().unwrap())
+                .collect::<Vec<_>>(),
+            detail["vote"].clone(),
+        )
+    };
+    assert_eq!(similar().await, (vec![11, 12, 13, 14, 15], Value::Null));
+    let vote = json!({ "vote": -1 });
+    call(&router, admin, "PUT", "/api/media/12/rating", vote).await;
+    assert_eq!(similar().await.0, [11, 13, 14, 15]);
+    call(&router, admin, "POST", "/api/media/10/watched", json!({})).await;
+    call(&router, admin, "POST", "/api/media/11/watched", json!({})).await;
+    let liked = json!({ "vote": 1 });
+    call(&router, admin, "PUT", "/api/media/10/rating", liked).await;
+    assert_eq!(similar().await.1, 1);
+    let home = call(&router, admin, "GET", "/api/home", Value::Null).await;
+    // Film 11 was watched last, but Film 10 has the thumbs up.
+    assert_eq!(home["because"][0]["because"], "Film 10");
+    let ids: Vec<_> = home["because"][0]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(ids, [13, 14, 15]);
+    let bad = request(
+        &router,
+        "PUT",
+        "/api/media/10/rating",
+        Some(admin),
+        Some(json!({ "vote": 5 })),
+    );
+    assert_eq!(bad.await.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn new_episodes_of_started_shows_are_announced_once() {
+    let work = TempDir::new().unwrap();
+    let state = app_state(&work);
+    let router = http::router(state.clone(), work.path().into());
+    let admin = "test-admin";
+    let now = crate::auth::now_ms();
+    {
+        let db = state.db.lock().unwrap();
+        for (id, show, episode, added) in [
+            (20, "Followed", 1, now - 9_000),
+            (21, "Followed", 2, now - 9_000),
+            (22, "Other", 1, now - 9_000),
+        ] {
+            add_video(&db, id, show, Some((1, episode)), added);
+        }
+    }
+    call(&router, admin, "POST", "/api/media/20/watched", json!({})).await;
+    let alerts = async || {
+        let found = call(&router, admin, "GET", "/api/alerts", Value::Null).await;
+        let ids = found["items"].as_array().unwrap().iter();
+        (
+            ids.map(|item| item["id"].as_i64().unwrap())
+                .collect::<Vec<_>>(),
+            found["now"].clone(),
+        )
+    };
+    // Episodes that were there from the start are not news.
+    assert!(alerts().await.0.is_empty());
+    {
+        let db = state.db.lock().unwrap();
+        db.execute(
+            "UPDATE progress SET updated = ? WHERE media_id = 20",
+            [now - 5_000],
+        )
+        .unwrap();
+        add_video(&db, 23, "Followed", Some((1, 3)), now - 1_000);
+        add_video(&db, 24, "Other", Some((1, 2)), now - 1_000);
+        db.execute_batch(&format!(
+            "UPDATE media SET tmdb_id = 77 WHERE show_key = 'followed';
+             INSERT INTO show_air VALUES (77, {now}, NULL, '{{\"date\":\"2027-01-05\",\"season\":1,\"episode\":4,\"name\":\"Next\"}}')"
+        ))
+        .unwrap();
+    }
+    let (ids, read) = alerts().await;
+    assert_eq!(ids, [23]);
+    let home = call(&router, admin, "GET", "/api/home", Value::Null).await;
+    assert_eq!(home["newEpisodes"][0]["id"], 23);
+    call(
+        &router,
+        admin,
+        "POST",
+        "/api/alerts/seen",
+        json!({ "now": read }),
+    )
+    .await;
+    assert!(alerts().await.0.is_empty());
+    let calendar = call(&router, admin, "GET", "/api/upcoming", Value::Null).await;
+    assert_eq!(calendar["items"][0]["title"], "Followed");
+    assert_eq!(calendar["items"][0]["episode"], 4);
+    assert_eq!(calendar["items"][0]["have"], false);
+}
+
+#[tokio::test]
+async fn added_subtitles_play_like_the_ones_in_the_file() {
+    let work = TempDir::new().unwrap();
+    let router = app(&work);
+    let admin = "test-admin";
+    let text = "1\n00:00:01,000 --> 00:00:02,000\nHola\n";
+    let body = json!({ "lang": "es", "name": "Mine", "text": text });
+    let added = call(
+        &router,
+        admin,
+        "POST",
+        "/api/media/1/captions",
+        body.clone(),
+    )
+    .await;
+    let play = json!({"caps": {"containers": ["mp4"], "video": ["h264"], "audio": ["aac"]}});
+    let offer = call(&router, admin, "POST", "/api/media/1/playback", play).await;
+    let track = &offer["subtitles"][0];
+    assert_eq!(
+        (&track["index"], &track["lang"]),
+        (&added["index"], &json!("es"))
+    );
+    let file = request(&router, "GET", track["url"].as_str().unwrap(), None, None).await;
+    assert_eq!(file.status(), StatusCode::OK);
+    let file = to_bytes(file.into_body(), 9999).await.unwrap();
+    assert!(String::from_utf8_lossy(&file).contains("Hola"));
+
+    let (viewer, _) = pair(&router, new_profile(&router).await).await;
+    let refused = request(
+        &router,
+        "POST",
+        "/api/media/1/captions",
+        Some(&viewer),
+        Some(body),
+    );
+    assert_eq!(refused.await.status(), StatusCode::FORBIDDEN);
+    let path = format!("/api/media/1/captions/{}", added["index"]);
+    call(&router, admin, "DELETE", &path, Value::Null).await;
+    let detail = call(&router, admin, "GET", "/api/media/1", Value::Null).await;
+    assert_eq!(detail["subtitles"], json!([]));
+    // The account's password never comes back.
+    let account = json!({ "apiKey": "k", "username": "me", "password": "hidden" });
+    call(&router, admin, "PUT", "/api/captions/provider", account).await;
+    let saved = call(&router, admin, "GET", "/api/captions/provider", Value::Null).await;
+    assert_eq!(saved, json!({ "ready": true, "username": "me" }));
+}
+
+#[tokio::test]
+async fn a_room_keeps_everyone_at_the_same_place() {
+    let work = TempDir::new().unwrap();
+    let state = app_state(&work);
+    let router = http::router(state.clone(), work.path().into());
+    let admin = "test-admin";
+    let guest_profile = new_profile(&router).await;
+    let (guest, _) = pair(&router, guest_profile).await;
+    let body = json!({ "mediaId": 1, "pos": 30, "paused": true });
+    let room = call(&router, admin, "POST", "/api/together", body).await;
+    let path = format!("/api/together/{}", room["code"].as_str().unwrap());
+    let seen = call(
+        &router,
+        &guest,
+        "GET",
+        &format!("{path}?me=guest-player"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(
+        (&seen["pos"], &seen["paused"]),
+        (&json!(30.0), &json!(true))
+    );
+    assert_eq!(seen["members"].as_array().unwrap().len(), 1);
+    let body = json!({ "pos": 50, "paused": false });
+    call(&router, &guest, "PUT", &path, body).await;
+    let seen = call(
+        &router,
+        admin,
+        "GET",
+        &format!("{path}?me=admin-player"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(seen["revision"], 2);
+    assert!((50.0..52.0).contains(&seen["pos"].as_f64().unwrap()));
+    assert_eq!(seen["members"].as_array().unwrap().len(), 2);
+    // A profile that may not see the title cannot follow or steer the room.
+    let hidden = json!({ "libraryIds": [] });
+    call(
+        &router,
+        admin,
+        "PUT",
+        &format!("/api/profiles/{guest_profile}"),
+        hidden,
+    )
+    .await;
+    for (method, body) in [("GET", None), ("PUT", Some(json!({ "pos": 1 })))] {
+        let refused = request(&router, method, &path, Some(&guest), body).await;
+        assert_eq!(refused.status(), StatusCode::NOT_FOUND);
+    }
+    let gone = request(&router, "GET", "/api/together/NOPE", Some(admin), None).await;
+    assert_eq!(gone.status(), StatusCode::NOT_FOUND);
 }
