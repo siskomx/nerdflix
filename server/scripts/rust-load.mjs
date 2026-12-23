@@ -544,7 +544,13 @@ try {
               const bytes = Buffer.from(await response.arrayBuffer());
               const elapsed = Math.round(performance.now() - since);
               const first = subtitlePixel(bytes, "0.5");
-              const after = subtitlePixel(bytes, "3");
+              // The third second is in a later, shorter segment.
+              let after = subtitlePixel(bytes, "3");
+              for (let next = Number(segment.match(/\d+/)[0]) + 1, joined = bytes; after.length === 0 && next < 100000 && joined.length < 64 << 20; next++) {
+                const more = await request("/api/hls/" + playback.sid + "/" + segment.replace(/\d+/, digits => String(next).padStart(digits.length, "0")));
+                joined = Buffer.concat([joined, Buffer.from(await more.arrayBuffer())]);
+                after = subtitlePixel(joined, "3");
+              }
               assert.equal(first.length, 3);
               assert.equal(after.length, 3);
               assert.ok(burn ? [...first].every(channel => channel > 220) : first[2] > 220 && first[0] < 30);

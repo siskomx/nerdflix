@@ -1533,7 +1533,14 @@ try {
         const elapsed = Math.round(performance.now() - before);
         const read = ffmpegReadBytes(parent);
         const first = subtitlePixel(bytes, "0.5");
-        const after = subtitlePixel(bytes, "3");
+        // The servers cut segments of different lengths, so read until the third second is there.
+        let after: ReturnType<typeof subtitlePixel> = subtitlePixel(bytes, "3");
+        for (let next = Number(segment.match(/\d+/)![0]) + 1, joined = bytes; after.length === 0 && joined.length < 64 << 20; next++) {
+          const more = await call(base, "/api/hls/" + playback.sid + "/" + segment.replace(/\d+/, digits => String(next).padStart(digits.length, "0")));
+          if (more.status !== 200) break;
+          joined = Buffer.concat([joined, Buffer.from(await more.arrayBuffer())]);
+          after = subtitlePixel(joined, "3");
+        }
         assert.equal(first.length, 3);
         assert.equal(after.length, 3);
         assert.ok(burn ? [...first].every(channel => channel > 220) : first[2] > 220 && first[0] < 30);

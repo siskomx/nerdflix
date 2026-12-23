@@ -364,6 +364,7 @@ async fn remove(
 ) -> ApiResult {
     library_only(p)?;
     with_db(state, move |db, _| {
+        playback_row(db, id, p.profile)?;
         match db.execute(
             "DELETE FROM captions WHERE media_id = ? AND id = ?",
             [id, track - FIRST],

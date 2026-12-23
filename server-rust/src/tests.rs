@@ -1536,6 +1536,16 @@ async fn added_subtitles_play_like_the_ones_in_the_file() {
     );
     assert_eq!(refused.await.status(), StatusCode::FORBIDDEN);
     let path = format!("/api/media/1/captions/{}", added["index"]);
+    // Another person's private library keeps its subtitles.
+    let db = rusqlite::Connection::open(work.path().join("library.db")).unwrap();
+    db.execute(
+        "INSERT INTO libraries (name, path, owner_profile) VALUES ('Private', ?, 2)",
+        [work.path().to_str().unwrap()],
+    )
+    .unwrap();
+    let hidden = request(&router, "DELETE", &path, Some(admin), None).await;
+    assert_eq!(hidden.status(), StatusCode::NOT_FOUND);
+    db.execute("DELETE FROM libraries", []).unwrap();
     call(&router, admin, "DELETE", &path, Value::Null).await;
     let detail = call(&router, admin, "GET", "/api/media/1", Value::Null).await;
     assert_eq!(detail["subtitles"], json!([]));
