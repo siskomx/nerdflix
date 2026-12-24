@@ -1,7 +1,7 @@
 {
   "productName": "Nerdflix",
   "identifier": "local.nerdflix.desktop.hybrid",
-  "version": "0.2.10",
+  "version": "0.2.11",
   "bundle": {
     "active": true,
     "resources": { "../web/": "web/" }
