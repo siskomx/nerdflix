@@ -28,6 +28,7 @@ pub const ARCHIVE_ROOT: &str = "https://archive.org/";
 /// Clients ask for the next page only after a full one.
 const PAGE: usize = 200;
 const MAX_SAVE: u64 = 200 << 30;
+const FULL: &str = "There is not enough free space in that library";
 const SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
     .remove(b'_')
@@ -179,7 +180,10 @@ async fn fetch(url: Url, seconds: u64) -> ApiResult<Value> {
 
 /// Metadata fields are a string, a number, or a list of strings.
 fn first(value: &Value) -> Option<String> {
-    let value = value.as_array().map_or(value, |list| &list[0]);
+    let value = match value.as_array() {
+        Some(list) => list.first()?,
+        None => value,
+    };
     value
         .as_str()
         .map(|text| text.trim().to_owned())
@@ -820,6 +824,8 @@ async fn download(
     } = staged;
     let write = |error: std::io::Error| format!("Could not write the file: {error}");
     let (mut done, mut total, mut failures) = (0_u64, 0_u64, 0_u32);
+    // The furthest point of any attempt, and how much this disk can take.
+    let (mut best, mut budget) = (0_u64, MAX_SAVE);
     let mut problem = String::new();
     while failures < 5 {
         if failures > 0 {
@@ -879,20 +885,21 @@ async fn download(
                     .and_then(Result::ok)
             };
             // Leaves 1 GB for everything else on the disk.
-            if total > MAX_SAVE || free.is_some_and(|free| total.saturating_add(1 << 30) > free) {
-                return Err("There is not enough free space in that library".into());
+            budget = free.map_or(MAX_SAVE, |free| MAX_SAVE.min(free.saturating_sub(1 << 30)));
+            if total > budget {
+                return Err(FULL.into());
             }
         }
-        let started = done;
         loop {
             match response.chunk().await {
                 Ok(Some(chunk)) => {
-                    file.write_all(&chunk).await.map_err(write)?;
                     done += chunk.len() as u64;
-                    progress.done.store(done, Relaxed);
-                    if done > MAX_SAVE {
-                        return Err("The file is too large".into());
+                    // Not every site says how long its file is.
+                    if done > budget {
+                        return Err(FULL.into());
                     }
+                    file.write_all(&chunk).await.map_err(write)?;
+                    progress.done.store(done, Relaxed);
                 }
                 Ok(None) if done > 0 && (total == 0 || done == total) => {
                     file.sync_all().await.map_err(write)?;
@@ -908,8 +915,9 @@ async fn download(
                 }
             }
         }
-        // A server that stops now and then still gets there.
-        if done > started + (8 << 20) {
+        // A server that stops now and then still gets there. One that always starts over does not.
+        if done > best + (8 << 20) {
+            best = done;
             failures = 1;
         }
     }
@@ -939,6 +947,55 @@ mod tests {
         assert!(archive_query("", None).contains("feature_films"));
         assert!(!archive_query("", None).contains("prelinger"));
         assert!(archive_query("", Some("x")).contains("prelinger"));
+    }
+
+    #[test]
+    fn empty_lists_and_odd_types_are_no_value() {
+        for value in [json!([]), json!({}), json!(null), json!([[]]), json!(" ")] {
+            assert_eq!(first(&value), None);
+        }
+        assert_eq!(first(&json!(["a", "b"])).as_deref(), Some("a"));
+        let odd = json!({"metadata": {"description": [], "licenseurl": []}, "files": [{"name": "a.mp4", "size": []}]});
+        let root = Url::parse(ARCHIVE_ROOT).unwrap();
+        assert!(archive_detail(&root, "x", &odd).streams.is_empty());
+    }
+
+    /// The site always sends the whole file again and always breaks after 9 MB.
+    #[tokio::test]
+    async fn a_site_that_never_finishes_is_given_up_on() {
+        use axum::{Router, body::Body, response::Response, routing::get};
+        let hits = Arc::new(AtomicU64::new(0));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/a.mp4", listener.local_addr().unwrap());
+        let router = Router::new().route(
+            "/a.mp4",
+            get({
+                let hits = hits.clone();
+                move || async move {
+                    hits.fetch_add(1, Relaxed);
+                    let stream = async_stream::stream! {
+                        for _ in 0..9 { yield Ok(vec![0_u8; 1 << 20]); }
+                        yield Err(std::io::Error::other("cut"));
+                    };
+                    Response::new(Body::from_stream(stream))
+                }
+            }),
+        );
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let folder = tempfile::tempdir().unwrap();
+        let (file, path) = tempfile::NamedTempFile::new_in(folder.path())
+            .unwrap()
+            .into_parts();
+        let staged = scanner::Staged {
+            file: tokio::fs::File::from_std(file),
+            path,
+            folder: folder.path().into(),
+        };
+        let url = Url::parse(&url).unwrap();
+        let result = download(url, "a.mp4".into(), staged, &Progress::default()).await;
+        assert!(result.unwrap_err().contains("interrupted"));
+        assert_eq!(hits.load(Relaxed), 5);
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
     }
 
     #[test]
