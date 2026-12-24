@@ -51,6 +51,7 @@ pub(crate) fn app_state(work: &TempDir) -> http::Shared {
         air_dates: Default::default(),
         screen: Default::default(),
         together: Default::default(),
+        saves: Default::default(),
         capabilities: crate::HostCapabilities::standalone(),
         public_url: None,
         port: 8080,
@@ -1609,4 +1610,233 @@ async fn a_room_keeps_everyone_at_the_same_place() {
     }
     let gone = request(&router, "GET", "/api/together/NOPE", Some(admin), None).await;
     assert_eq!(gone.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn addons_list_describe_and_save_without_revealing_their_links() {
+    use axum::{extract::Path, http::HeaderMap, response::IntoResponse, routing::get};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let film: Vec<u8> = (0..60_000_u32).map(|n| n as u8).collect();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let serve = {
+        let (film, hits) = (film.clone(), hits.clone());
+        move |headers: HeaderMap| {
+            let (film, hits) = (film.clone(), hits.clone());
+            async move {
+                let hit = hits.fetch_add(1, Ordering::SeqCst);
+                let from: usize = headers
+                    .get("range")
+                    .and_then(|range| {
+                        range
+                            .to_str()
+                            .ok()?
+                            .strip_prefix("bytes=")?
+                            .strip_suffix('-')?
+                            .parse()
+                            .ok()
+                    })
+                    .unwrap_or(0);
+                // The first connection breaks partway through.
+                let until = if hit == 0 { 20_000 } else { film.len() };
+                let body = film[from..until].to_vec();
+                let stream = async_stream::stream! {
+                    yield Ok(body);
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    if until < 60_000 { yield Err(std::io::Error::other("cut")); }
+                };
+                let mut response = Response::builder()
+                    .header("content-type", "video/mp4")
+                    .header("content-length", film.len() - from);
+                if from > 0 {
+                    response = response.status(206).header(
+                        "content-range",
+                        format!("bytes {from}-{}/{}", film.len() - 1, film.len()),
+                    );
+                }
+                response.body(Body::from_stream(stream)).unwrap()
+            }
+        }
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let site = format!("http://{}", listener.local_addr().unwrap());
+    let upstream = Router::new()
+        .route("/advancedsearch.php", get(|| async {
+            axum::Json(json!({"response": {"docs": [{"identifier": "old_film", "title": "Old Film", "year": 1940}]}}))
+        }))
+        .route("/metadata/old_film", get(|| async {
+            axum::Json(json!({"metadata": {"licenseurl": "http://creativecommons.org/publicdomain/mark/1.0/"},
+                "files": [{"name": "old film.mp4", "size": "60000", "height": "480"}]}))
+        }))
+        .route("/download/old_film/{file}", get(serve))
+        .route("/k=secret/{*path}", get({
+            let site = site.clone();
+            move |Path(path): Path<String>| async move {
+                match path.as_str() {
+                    "manifest.json" => axum::Json(json!({"id": "org.test", "name": "Test Films", "types": ["series"],
+                        "resources": ["catalog", "meta", "stream"],
+                        "catalogs": [{"type": "series", "id": "top", "name": "Top", "extra": [{"name": "search"}]}]})),
+                    "catalog/series/top.json" | "catalog/series/top/search=a%2Fb.json" | "catalog/series/top/search=a/b.json" =>
+                        axum::Json(json!({"metas": [{"id": "x:1", "type": "series", "name": "Show", "releaseInfo": "1999-2001"}]})),
+                    "meta/series/x:1.json" => axum::Json(json!({"meta": {"name": "Show",
+                        "videos": [{"id": "x:1:1:1", "season": 1, "episode": 1, "title": "Pilot"}]}})),
+                    "stream/series/x:1:1:1.json" => axum::Json(json!({"streams": [{"infoHash": "aa"},
+                        {"url": format!("{site}/private-key/pilot.mp4"), "title": "720p"}]})),
+                    _ => return StatusCode::NOT_FOUND.into_response(),
+                }
+                .into_response()
+            }
+        }));
+    tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+
+    let work = TempDir::new().unwrap();
+    let films = work.path().join("films");
+    std::fs::create_dir(&films).unwrap();
+    let state = app_state(&work);
+    {
+        let db = state.db.lock().unwrap();
+        db.execute(
+            "INSERT INTO libraries(id, name, path) VALUES (7, 'Films', ?)",
+            [films.to_str().unwrap()],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO devices (name, token_hash, created_at, profile_id) VALUES ('TV', ?, 1, 1)",
+            [hex::encode(crate::auth::sha("tv-token"))],
+        )
+        .unwrap();
+    }
+    let router = http::router(state.clone(), work.path().into());
+    let admin = Some("test-admin");
+    let call = async |method: &str, path: &str, body: Option<Value>| {
+        json_body(
+            request(&router, method, path, admin, body).await,
+            StatusCode::OK,
+        )
+        .await
+    };
+    let added = call(
+        "POST",
+        "/api/web/sources",
+        Some(json!({"addon": "archive"})),
+    )
+    .await;
+    let archive = added["id"].as_i64().unwrap();
+    let again = request(
+        &router,
+        "POST",
+        "/api/web/sources",
+        admin,
+        Some(json!({"addon": "archive"})),
+    )
+    .await;
+    assert_eq!(again.status(), StatusCode::CONFLICT);
+    state
+        .db
+        .lock()
+        .unwrap()
+        .execute("UPDATE webvideo_sources SET api = ?", [format!("{site}/")])
+        .unwrap();
+    let link = format!("{site}/k=secret/manifest.json");
+    let addon = call("POST", "/api/web/sources", Some(json!({"addon": link}))).await["id"]
+        .as_i64()
+        .unwrap();
+
+    let sources = call("GET", "/api/web/sources", None).await;
+    assert_eq!(sources[0]["kind"], "archive");
+    assert_eq!(sources[1]["kind"], "addon");
+    assert!(sources[1].get("manifest").is_none() && sources[1].get("file").is_none());
+    let seen = request(&router, "GET", "/api/web/sources", Some("tv-token"), None).await;
+    let seen = json_body(seen, StatusCode::OK).await.to_string();
+    assert!(seen.contains("Test Films") && !seen.contains("secret"));
+    let refused = request(
+        &router,
+        "POST",
+        "/api/web/sources",
+        Some("tv-token"),
+        Some(json!({"addon": "archive"})),
+    );
+    assert_eq!(refused.await.status(), StatusCode::FORBIDDEN);
+    let refused = request(&router, "GET", "/api/web/saves", Some("tv-token"), None).await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+
+    // A remote add-on: catalog, search, episodes and a video whose address stays on the server.
+    assert_eq!(
+        call("GET", &format!("/api/web/sources/{addon}/kinds"), None).await,
+        json!(["Top · series"])
+    );
+    let shows = call(
+        "GET",
+        &format!("/api/web/sources/{addon}/items?page=0&cat="),
+        None,
+    )
+    .await;
+    assert_eq!(shows[0]["year"], 1999);
+    let found = call(
+        "GET",
+        &format!("/api/web/search?q=a%2Fb&source={addon}"),
+        None,
+    )
+    .await;
+    assert_eq!(found[0]["id"], shows[0]["id"]);
+    let show = call(
+        "GET",
+        &format!("/api/web/{}", shows[0]["id"].as_str().unwrap()),
+        None,
+    )
+    .await;
+    let pilot = &show["seasons"][0]["episodes"][0];
+    assert_eq!(pilot["title"], "Show S01E01 Pilot");
+    let pilot = call(
+        "GET",
+        &format!("/api/web/{}", pilot["id"].as_str().unwrap()),
+        None,
+    )
+    .await;
+    assert_eq!(
+        (&pilot["skipped"], &pilot["servers"][0]["quality"]),
+        (&json!(1), &json!("720p"))
+    );
+    assert!(!pilot.to_string().contains("private-key"));
+
+    // The Internet Archive: save a film to a library through a broken connection.
+    let films_found = call(
+        "GET",
+        &format!("/api/web/sources/{archive}/items?page=0&cat=Comedy"),
+        None,
+    )
+    .await;
+    let id = films_found[0]["id"].as_str().unwrap().to_owned();
+    let film_page = call("GET", &format!("/api/web/{id}"), None).await;
+    assert_eq!(film_page["license"], "Public domain");
+    assert_eq!(film_page["servers"][0]["canSave"], true);
+    let save = Some(json!({"server": 0, "library": 7}));
+    call("POST", &format!("/api/web/{id}/save"), save.clone()).await;
+    let target = films.join("Old Film (1940).mp4");
+    let mut saves = Value::Null;
+    for _ in 0..100 {
+        saves = call("GET", "/api/web/saves", None).await;
+        if saves[0]["state"] == "saved" || saves[0]["state"] == "failed" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(saves[0]["state"], "saved", "{saves}");
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+    assert_eq!(std::fs::read(&target).unwrap(), film);
+    assert_eq!(std::fs::read_dir(&films).unwrap().count(), 1);
+    let movies = call("GET", "/api/movies", None).await;
+    assert!(movies.to_string().contains("Old Film"));
+    let repeat = request(&router, "POST", &format!("/api/web/{id}/save"), admin, save).await;
+    assert_eq!(repeat.status(), StatusCode::BAD_REQUEST);
+    call(
+        "DELETE",
+        &format!("/api/web/saves/{}", saves[0]["id"]),
+        None,
+    )
+    .await;
+    assert_eq!(call("GET", "/api/web/saves", None).await, json!([]));
 }

@@ -120,6 +120,16 @@ Choose **Connect to TV → TVs on the local network → Scan for TVs** on the we
 
 Scanning uses the Rust server's private IPv4 network. Enable multicast between the server and TV (SSDP and mDNS). A Docker bridge, guest Wi-Fi or client isolation can block discovery. The receiver must be able to fetch the playback URL. Use H.264/AAC MP4 for broad compatibility. Transcoding requires a host that supports it and a receiver that accepts HLS. Website links, Live TV and web video still need a full Nerdflix receiver.
 
+## Add-ons
+
+Open **Video → Add-ons**. An admin turns on the **Internet Archive** with one click, or adds other add-ons in **Settings → My libraries → Add-ons**.
+
+- **Internet Archive:** curated film, TV and cartoon collections, limited to items that their uploader marked as public domain or Creative Commons. The uploader sets that label, so check the item page if it matters.
+- **Other add-ons:** paste a link in the open Stremio add-on format (`https://…/manifest.json`). Only direct http(s) video links play. Torrents, and add-ons on private network addresses, are not supported. Add-ons run no code on the server.
+- **Save to library:** admins and managers can download a video into a writable library folder. Downloads run one at a time and resume after a dropped connection, but not after a server restart.
+
+Playing add-on videos needs a server that can convert video, such as the Docker image.
+
 ## Google Cast
 
 The Android phone and TV apps can send library media to Google Cast receivers. Compatible browsers offer their own remote playback picker. For Live TV, web video and remote search, use a Nerdflix receiver. Offline downloads and titles from another server are excluded from transfer.

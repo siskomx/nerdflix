@@ -81,7 +81,7 @@ pub fn routes(api: &mut Api) {
     );
 }
 
-fn upload_name(raw: &str) -> Option<String> {
+pub fn upload_name(raw: &str) -> Option<String> {
     let name = raw.rsplit(['/', '\\']).next()?.trim_end_matches([' ', '.']);
     let mut name: String = name
         .chars()
@@ -113,39 +113,33 @@ fn upload_name(raw: &str) -> Option<String> {
     Some(name)
 }
 
-async fn upload(
-    State(state): State<Shared>,
-    Extension(p): Extension<Principal>,
-    Query(query): Query<HashMap<String, String>>,
-    mut body: Body,
-) -> ApiResult<Response> {
-    use axum::body::HttpBody;
-    library_only(p)?;
-    let lib = query
-        .get("library")
-        .and_then(|id| id.parse::<i64>().ok())
-        .ok_or_else(|| ApiError::not_found("unknown library"))?;
-    let library: String = with_db(state.clone(), move |db, _| {
-        db.query_row("SELECT path FROM libraries WHERE id = ?", [lib], |row| {
-            row.get(0)
-        })
+/// A new file inside a library folder. Dropping `path` removes it.
+pub struct Staged {
+    pub file: tokio::fs::File,
+    pub path: tempfile::TempPath,
+    pub folder: PathBuf,
+}
+
+pub async fn stage(state: &Shared, library: i64) -> ApiResult<Staged> {
+    let requested: String = with_db(state.clone(), move |db, _| {
+        db.query_row(
+            "SELECT path FROM libraries WHERE id = ?",
+            [library],
+            |row| row.get(0),
+        )
         .optional()?
         .ok_or_else(|| ApiError::not_found("unknown library"))
     })
     .await?;
-    let name = query
-        .get("name")
-        .and_then(|name| upload_name(name))
-        .ok_or_else(|| ApiError::bad("bad file name"))?;
     let deny = || {
         ApiError::forbidden(
             "that library folder is read-only: pick a writable one (see docs/unraid.md, Uploads)",
         )
     };
-    let (_, root) = contained_dir(&state.media_root, &library)
+    let (_, folder) = contained_dir(&state.media_root, &requested)
         .await
         .ok_or_else(deny)?;
-    let temp_dir = root.clone();
+    let temp_dir = folder.clone();
     let temp = tokio::task::spawn_blocking(move || {
         tempfile::Builder::new()
             .prefix(".upload-")
@@ -155,28 +149,21 @@ async fn upload(
     .await
     .map_err(ApiError::internal)?
     .map_err(|_| deny())?;
-    let (file, mut staging) = temp.into_parts();
-    let mut file = tokio::fs::File::from_std(file);
-    let mut count = 0_u64;
-    while let Some(frame) =
-        std::future::poll_fn(|cx| std::pin::Pin::new(&mut body).poll_frame(cx)).await
-    {
-        let frame = frame.map_err(ApiError::internal)?;
-        if let Ok(data) = frame.into_data() {
-            count += data.len() as u64;
-            if count > 200 * 1024_u64.pow(3) {
-                return Ok((
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    Json(json!({ "error": "upload exceeds 200 GiB" })),
-                )
-                    .into_response());
-            }
-            file.write_all(&data).await.map_err(ApiError::internal)?;
-        }
-    }
-    file.sync_all().await.map_err(ApiError::internal)?;
-    drop(file);
-    let final_name = tokio::task::spawn_blocking(move || {
+    let (file, path) = temp.into_parts();
+    Ok(Staged {
+        file: tokio::fs::File::from_std(file),
+        path,
+        folder,
+    })
+}
+
+/// Gives a finished file its name, or the next free one like it.
+pub async fn place(
+    mut staging: tempfile::TempPath,
+    root: PathBuf,
+    name: String,
+) -> ApiResult<String> {
+    tokio::task::spawn_blocking(move || {
         let (stem, ext) = name
             .rsplit_once('.')
             .map_or((name.as_str(), String::new()), |(stem, ext)| {
@@ -199,7 +186,50 @@ async fn upload(
         Err(ApiError::bad("too many files with this name"))
     })
     .await
-    .map_err(ApiError::internal)??;
+    .map_err(ApiError::internal)?
+}
+
+async fn upload(
+    State(state): State<Shared>,
+    Extension(p): Extension<Principal>,
+    Query(query): Query<HashMap<String, String>>,
+    mut body: Body,
+) -> ApiResult<Response> {
+    use axum::body::HttpBody;
+    library_only(p)?;
+    let lib = query
+        .get("library")
+        .and_then(|id| id.parse::<i64>().ok())
+        .ok_or_else(|| ApiError::not_found("unknown library"))?;
+    let name = query
+        .get("name")
+        .and_then(|name| upload_name(name))
+        .ok_or_else(|| ApiError::bad("bad file name"))?;
+    let Staged {
+        mut file,
+        path,
+        folder,
+    } = stage(&state, lib).await?;
+    let mut count = 0_u64;
+    while let Some(frame) =
+        std::future::poll_fn(|cx| std::pin::Pin::new(&mut body).poll_frame(cx)).await
+    {
+        let frame = frame.map_err(ApiError::internal)?;
+        if let Ok(data) = frame.into_data() {
+            count += data.len() as u64;
+            if count > 200 * 1024_u64.pow(3) {
+                return Ok((
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    Json(json!({ "error": "upload exceeds 200 GiB" })),
+                )
+                    .into_response());
+            }
+            file.write_all(&data).await.map_err(ApiError::internal)?;
+        }
+    }
+    file.sync_all().await.map_err(ApiError::internal)?;
+    drop(file);
+    let final_name = place(path, folder, name).await?;
     Ok(Json(json!({ "ok": true, "name": final_name })).into_response())
 }
 

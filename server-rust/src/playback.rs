@@ -150,6 +150,7 @@ impl Session {
 struct LiveInfo {
     tracks: Vec<Value>,
     subtitles: Vec<Value>,
+    duration: Option<f64>,
     busy: bool,
 }
 
@@ -644,11 +645,16 @@ impl Playback {
                     info.tracks.clone()
                 };
                 pending.ready = true;
-                return Ok(json!({
+                let mut answer = json!({
                     "mode":"hls","live":web.is_none(),"url":format!("/api/hls/{sid}/index.m3u8"),"sid":sid,
                     "start":web.map_or(0.0, |video| video.start),"audioTracks":tracks,
                     "subTracks":info.subtitles,"audioSel":audio,"subSel":opts.subtitle
-                }));
+                });
+                // The playlist of a film only grows, so the player cannot tell how long it is.
+                if web.is_some() {
+                    answer["duration"] = json!(info.duration);
+                }
+                return Ok(answer);
             }
             if session
                 .child
@@ -970,6 +976,23 @@ fn viewers(sessions: &HashMap<String, Arc<Session>>, source: i64) -> usize {
         .count()
 }
 
+/// The first "Duration: 01:31:44.57" that ffmpeg prints. Endless streams say N/A.
+fn input_length(log: &str) -> Option<f64> {
+    let text = log.split("Duration: ").nth(1)?.split(',').next()?;
+    let seconds = text.split(':').try_fold(0.0, |total, part| {
+        Some(total * 60.0 + part.trim().parse::<f64>().ok()?)
+    })?;
+    (seconds > 0.0).then_some(seconds)
+}
+
+#[test]
+fn reads_the_length_of_an_input() {
+    let log = |text| format!("Input #0\n  Duration: {text}, start: 0.0, bitrate: 1 kb/s");
+    assert_eq!(input_length(&log("01:31:44.50")), Some(5504.5));
+    assert_eq!(input_length(&log("N/A")), None);
+    assert_eq!(input_length("nothing"), None);
+}
+
 async fn track_log(mut pipe: tokio::process::ChildStderr, info: Arc<Mutex<LiveInfo>>) {
     use regex::Regex;
     use std::sync::LazyLock;
@@ -991,6 +1014,7 @@ async fn track_log(mut pipe: tokio::process::ChildStderr, info: Arc<Mutex<LiveIn
             let text = String::from_utf8_lossy(&head);
             if text.contains("Output #0") || head.len() > 64_000 {
                 let mut info = info.lock().unwrap();
+                info.duration = input_length(&text);
                 for track in TRACK.captures_iter(text.split("Output #0").next().unwrap_or("")) {
                     let index = track[1].parse::<i64>().unwrap_or(0);
                     let language = track

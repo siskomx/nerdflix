@@ -97,7 +97,8 @@ CREATE TABLE IF NOT EXISTS webvideo_sources (
     name TEXT NOT NULL UNIQUE COLLATE NOCASE,
     api TEXT NOT NULL,
     file TEXT NOT NULL,
-    refreshed_at INTEGER
+    refreshed_at INTEGER,
+    manifest TEXT
 );
 CREATE TABLE IF NOT EXISTS webvideo_items (
     id INTEGER PRIMARY KEY,

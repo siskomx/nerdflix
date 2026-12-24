@@ -418,6 +418,7 @@ pub async fn start(mut config: ServerConfig) -> Result<ServerHandle> {
         air_dates: Default::default(),
         screen: Default::default(),
         together: Default::default(),
+        saves: Default::default(),
         capabilities: config.capabilities,
         media_root: config.media_root,
         recording_dir: config.recording_dir,

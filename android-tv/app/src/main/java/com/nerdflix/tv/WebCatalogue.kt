@@ -19,7 +19,7 @@ import kotlinx.serialization.Serializable
 @Serializable internal data class WebCard(val id: String, val title: String, val year: Int? = null, val poster: String? = null) {
     val number get() = id.takeIf { it.startsWith("w") }?.drop(1)?.toIntOrNull()?.takeIf { it > 0 }
 }
-@Serializable internal data class WebMirror(val name: String, val lang: String? = null, val quality: String? = null)
+@Serializable internal data class WebMirror(val name: String, val lang: String? = null, val quality: String? = null, val duration: Double? = null)
 @Serializable internal data class WebSeason(val season: Int, val episodes: List<WebCard>)
 @Serializable internal data class WebDoc(
     val title: String, val overview: String? = null, val canPlay: Boolean = true,
@@ -29,7 +29,7 @@ import kotlinx.serialization.Serializable
 @Composable
 internal fun WebCatalogue(owner: Api.PlaybackOwner, open: (WebCard) -> Unit) = Load("web-catalogue", { Api.webSources(owner) }) { sources ->
     if (sources.isEmpty()) {
-        Text("Add web sources in Settings, Library.", Modifier.padding(32.dp))
+        Text("No add-ons yet. In Nerdflix on a computer or phone, open Video, then Add-ons.", Modifier.padding(32.dp))
         return@Load
     }
     var source by rememberSaveable { mutableIntStateOf(sources.first().id) }
@@ -61,7 +61,7 @@ internal fun WebCatalogue(owner: Api.PlaybackOwner, open: (WebCard) -> Unit) = L
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             TvTextField(query, { query = it.take(120) }, Modifier.weight(1f), singleLine = true,
                 textStyle = TextStyle(color = Color.White), decorationBox = { inner ->
-                    if (query.isEmpty()) Text("Search web video")
+                    if (query.isEmpty()) Text("Search add-ons")
                     inner()
                 })
             Pill("Search") { term = libraryQuery(query).take(120); page = 0; retry++ }
@@ -88,8 +88,8 @@ internal fun WebCatalogue(owner: Api.PlaybackOwner, open: (WebCard) -> Unit) = L
 @Composable
 internal fun WebTitle(card: WebCard, owner: Api.PlaybackOwner, play: (Item) -> Unit) =
     Load(card.id, { Api.webDoc(owner, card.id) }) { doc ->
-        fun playItem(entry: WebCard, mirror: Int) {
-            entry.number?.let { play(owner.item(Item(it, "web", entry.title, webMirror = mirror))) }
+        fun playItem(entry: WebCard, mirror: Int, duration: Double? = null) {
+            entry.number?.let { play(owner.item(Item(it, "web", entry.title, webMirror = mirror, duration = duration))) }
         }
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
@@ -100,7 +100,7 @@ internal fun WebTitle(card: WebCard, owner: Api.PlaybackOwner, play: (Item) -> U
             }
             if (doc.canPlay) {
                 itemsIndexed(doc.servers) { index, mirror ->
-                    Pill(listOfNotNull(mirror.name, mirror.lang, mirror.quality).joinToString(" · ")) { playItem(card, index) }
+                    Pill(listOfNotNull(mirror.name, mirror.lang, mirror.quality).joinToString(" · ")) { playItem(card, index, mirror.duration) }
                 }
                 doc.seasons.orEmpty().forEach { season ->
                     item { Text("Season ${season.season}") }

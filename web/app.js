@@ -81,7 +81,7 @@ window.addEventListener("nerdflix:library-play", event => {
 // Sub-sections of Music (keeps the top menu short).
 const subTabs = (list, on) => h("div", { class: "subtabs" }, list.map(([k, t]) => h("a", { href: "#/" + k, class: k === on ? "on" : "" }, t)));
 const musicTabs = (on) => subTabs([["music", "Albums"], ["radio", "Live radio"], ["musicvideos", "Music videos"], ["homevideos", "Home videos"], ["podcasts", "Podcasts"]], on);
-const videoTabs = (on) => subTabs([["movies", "Movies"], ["shows", "Shows"], ["web", "Web"]], on);
+const videoTabs = (on) => subTabs([["movies", "Movies"], ["shows", "Shows"], ["web", "Add-ons"]], on);
 const libraryTabs = (on) => subTabs([["photos", "Photos"], ["comics", "Comics"], ["games", "Games"]], on);
 async function sideVideos(kind, title, catType, emptyText) {
   const cat = sessionStorage.getItem("hmp_cat_" + catType) || "";
@@ -627,7 +627,7 @@ const views = {
   },
 
   more() {
-    const links = [["tv", "Live TV"], ["libraries", "My Library"], ["web", "Web"], ["radio", "Radio"], ["podcasts", "Podcasts"], ["movies", "Movies"], ["shows", "Series"], ["upcoming", "Upcoming"], ["music", "Music"], ["watchlist", "Watchlist"],
+    const links = [["tv", "Live TV"], ["libraries", "My Library"], ["web", "Add-ons"], ["radio", "Radio"], ["podcasts", "Podcasts"], ["movies", "Movies"], ["shows", "Series"], ["upcoming", "Upcoming"], ["music", "Music"], ["watchlist", "Watchlist"],
       ["playlists", "Playlists"], ["books", "Books"], ["photos", "Photos & more"], ["downloads", "Downloads"],
       ["youtube", "YouTube"], ["recordings", "Recordings"], ["history", "History"], ["requests", "Requests"], ["device", "On this device"],
       ["browser", "Browser"], ["settings", "Settings"], ["settings/servers", "Servers & devices"]];
@@ -1494,7 +1494,7 @@ const views = {
         mgr && h("div", { class: "actions" }, !embedded && run("Scan library", "/api/scan"), can("admin") && run("Refresh metadata", "/api/metadata/refresh"), !embedded && run("Detect intros", "/api/library/detect-markers")), out),
       mgr && !embedded ? await optional(() => librariesPanel(arg === "add-library")) : null,
       mgr && can("writableMedia") ? await optional(uploadPanel) : null,
-      admin && can("platformHelpers") ? await optional(() => webSourcesPanel(session)) : null,
+      admin ? await optional(() => webSourcesPanel(session, can("platformHelpers"))) : null,
       admin && !embedded ? await optional(() => trashPanel(session)) : null,
       issues && issuesPanel(issues), mgr && can("admin") ? duplicatesPanel() : null),
     tab("Servers & devices", pairPanel, serverSettings(allowed, host, session, setLeave),
@@ -2375,7 +2375,7 @@ async function route() {
   const fn = views[name || "home"] || views.home;
   document.body.classList.toggle("home", !name || name === "home");
   document.body.dataset.route = name || "home";
-  const title = { libraries: "My Library", tv: "Live TV", shows: "Series" }[name] || (name && name[0].toUpperCase() + name.slice(1));
+  const title = { web: "Add-ons", libraries: "My Library", tv: "Live TV", shows: "Series" }[name] || (name && name[0].toUpperCase() + name.slice(1));
   document.title = name && name !== "home" ? `${title} | Nerdflix` : "Nerdflix";
   document.body.classList.toggle("reading", name === "book"); // phones: the reader takes the whole screen
   const lastSection = lastBrowseRoute.split("/")[1] || "";

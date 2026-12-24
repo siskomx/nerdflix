@@ -1,4 +1,5 @@
 mod account;
+mod addons;
 mod admin;
 mod agents;
 mod app_files;

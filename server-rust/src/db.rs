@@ -112,6 +112,7 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
         ],
     )?;
     add_columns(&tx, "libraries", &[("owner_profile", "INTEGER")])?;
+    add_columns(&tx, "webvideo_sources", &[("manifest", "TEXT")])?;
     add_columns(
         &tx,
         "live_sources",

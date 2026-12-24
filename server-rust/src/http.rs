@@ -54,6 +54,7 @@ pub struct AppState {
     pub(crate) air_dates: AtomicBool,
     pub(crate) screen: crate::screen_time::Clock,
     pub(crate) together: crate::together::Rooms,
+    pub(crate) saves: crate::addons::Saves,
     pub capabilities: crate::HostCapabilities,
     pub media_root: String,
     pub recording_dir: Option<PathBuf>,

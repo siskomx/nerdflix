@@ -144,7 +144,7 @@ export function createPlayer(root, hooks = {}) {
   // ---- position / seeking ----------------------------------------------------
   const total = () => {
     if (S.channel?.live) return 0;
-    if (S.item?.type === "web" && Number.isFinite(active.duration)) return S.base + active.duration;
+    if (S.item?.type === "web" && !S.pb?.duration && Number.isFinite(active.duration)) return S.base + active.duration;
     return S.pb?.duration || active.duration || 0;
   };
   const pos = () => { const p = S.base + (active.currentTime || 0), d = total(); return d ? Math.min(p, d) : p; }; // HLS timestamps can run a hair past the probed duration
@@ -154,7 +154,7 @@ export function createPlayer(root, hooks = {}) {
   function seekTo(t, opts) {
     if (!S.pb || S.channel?.live) return;
     if (S.room && !opts?.room) void pushRoom({ pos: t });
-    t = S.item?.type === "web" ? Math.max(0, t) : Math.max(0, Math.min(t, Math.max(0, total() - 1)));
+    t = S.item?.type === "web" && !S.pb.duration ? Math.max(0, t) : Math.max(0, Math.min(t, Math.max(0, total() - 1)));
     const rel = t - S.base;
     if (S.pb.mode === "direct") { active.currentTime = t; return; }
     if (S.cast) return restartAt(t, opts);

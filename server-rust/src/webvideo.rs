@@ -19,6 +19,7 @@ use tokio::{process::Command, sync::Semaphore};
 use url::Url;
 
 use crate::{
+    addons::{self, Addon, Detail},
     auth::{Principal, now_ms},
     db::rows,
     http::{Access, Api, ApiError, ApiResult, Shared, ok, with_db},
@@ -28,6 +29,7 @@ use crate::{
 };
 
 static RUNNERS: Semaphore = Semaphore::const_new(3);
+const MIRRORS: usize = 24;
 const POSTER_LIMIT: usize = 10_000_000;
 
 pub fn routes(api: &mut Api) {
@@ -45,6 +47,14 @@ pub fn routes(api: &mut Api) {
     api.route("/web/sources/{id}/items", Method::GET, Adults, get(items));
     api.route("/web/sources/{id}/kinds", Method::GET, Adults, get(kinds));
     api.route("/web/search", Method::GET, Adults, get(search));
+    api.route("/web/saves", Method::GET, Adults, get(saves));
+    api.route(
+        "/web/saves/{id}",
+        Method::DELETE,
+        Adults,
+        delete(remove_save),
+    );
+    api.route("/web/{id}/save", Method::POST, Adults, post(save));
     api.route("/web/{id}", Method::GET, Adults, get(detail));
     api.route("/web/{id}/playback", Method::POST, Adults, post(play));
     api.route("/webart/{file}", Method::GET, Public, get(art));
@@ -65,23 +75,41 @@ fn require_runner(state: &crate::http::AppState) -> ApiResult<()> {
     }
 }
 
+/// What a source is, from its stored file marker. Scripts have a file name there instead.
+fn addon(file: &str, manifest: Option<&str>) -> Option<Addon> {
+    if file == addons::ARCHIVE {
+        return Some(Addon::Archive);
+    }
+    file.starts_with("addon-").then(|| {
+        Addon::Remote(
+            manifest
+                .and_then(|text| serde_json::from_str(text).ok())
+                .unwrap_or_default(),
+        )
+    })
+}
+
 #[derive(Clone)]
 struct Source {
     id: i64,
     api: String,
     file: String,
+    addon: Option<Addon>,
 }
 
 impl Source {
     fn read(db: &Connection, id: i64) -> ApiResult<Self> {
         db.query_row(
-            "SELECT id, api, file FROM webvideo_sources WHERE id=?1",
+            "SELECT id, api, file, manifest FROM webvideo_sources WHERE id=?1",
             [id],
             |row| {
+                let file: String = row.get(2)?;
+                let manifest: Option<String> = row.get(3)?;
                 Ok(Self {
                     id: row.get(0)?,
                     api: row.get(1)?,
-                    file: row.get(2)?,
+                    addon: addon(&file, manifest.as_deref()),
+                    file,
                 })
             },
         )
@@ -301,22 +329,35 @@ fn card(mut row: Value) -> Value {
 async fn sources(
     State(state): State<Shared>,
     Extension(principal): Extension<Principal>,
+    Query(query): Query<Browse>,
 ) -> ApiResult {
+    // An add-on's address can hold the admin's private key for it.
     let can_manage = crate::account::admin_only(principal).is_ok();
+    let manage = can_manage && query.manage.is_some();
     with_db(state, move |db, state| {
-        let fields = if can_manage {
-            "id, name, api, refreshed_at"
-        } else {
-            "id, name, refreshed_at"
-        };
         let mut list = rows(
             db,
-            &format!("SELECT {fields} FROM webvideo_sources ORDER BY name COLLATE NOCASE, id"),
+            "SELECT id, name, api, refreshed_at, file, manifest FROM webvideo_sources
+             ORDER BY file <> 'archive', name COLLATE NOCASE, id",
             [],
         )?;
-        for source in &mut list {
-            source["enabled"] = json!(enabled(state));
-        }
+        // Some add-ons only supply videos for titles that another one lists.
+        list.retain_mut(|source| {
+            let addon = addon(
+                source["file"].as_str().unwrap_or(""),
+                source["manifest"].as_str(),
+            );
+            if let Some(fields) = source.as_object_mut() {
+                fields.remove("file");
+                fields.remove("manifest");
+                if !can_manage {
+                    fields.remove("api");
+                }
+            }
+            source["kind"] = json!(addon.as_ref().map_or("script", Addon::kind));
+            source["enabled"] = json!(addon.is_some() || enabled(state));
+            manage || addon.is_none_or(|addon| !addon.labels().is_empty())
+        });
         Ok(Json(json!(list)))
     })
     .await
@@ -328,6 +369,9 @@ async fn add(
     Json(body): Json<Value>,
 ) -> ApiResult {
     crate::account::admin_only(p)?;
+    if let Some(addon) = body["addon"].as_str() {
+        return add_addon(state, addon).await;
+    }
     require_runner(&state)?;
     let name = text(&body["name"], 40).ok_or_else(|| ApiError::bad("a name is required"))?;
     let raw = body["api"]
@@ -394,6 +438,33 @@ async fn add(
     .await
 }
 
+/// Turns on the built-in Internet Archive, or adds a remote add-on from its link.
+async fn add_addon(state: Shared, link: &str) -> ApiResult {
+    let (name, api, file, manifest) = if link == addons::ARCHIVE {
+        let name = "Internet Archive".to_owned();
+        (name, addons::ARCHIVE_ROOT.to_owned(), link.to_owned(), None)
+    } else {
+        let url = addons::manifest_url(link)?;
+        let (name, manifest) = addons::manifest(&url).await?;
+        let file = format!("addon-{}", hex::encode(rand::random::<[u8; 16]>()));
+        (name, url.to_string(), file, Some(manifest.to_string()))
+    };
+    with_db(state, move |db, _| {
+        let added = db.execute(
+            "INSERT INTO webvideo_sources(name, api, file, refreshed_at, manifest)
+             SELECT ?1,?2,?3,?4,?5 WHERE NOT EXISTS (SELECT 1 FROM webvideo_sources WHERE api=?2 OR name=?1 COLLATE NOCASE)",
+            params![name, api, file, now_ms(), manifest],
+        )?;
+        if added == 0 {
+            return Err(ApiError::conflict(
+                "An add-on with this link or name is already here",
+            ));
+        }
+        Ok(Json(json!({"id": db.last_insert_rowid(), "name": name})))
+    })
+    .await
+}
+
 async fn rename(
     State(state): State<Shared>,
     Extension(p): Extension<Principal>,
@@ -439,6 +510,8 @@ struct Browse {
     cat: Option<String>,
     pages: Option<usize>,
     q: Option<String>,
+    source: Option<i64>,
+    manage: Option<String>,
 }
 
 fn parse_posts(raw: &Value, root: &Url) -> Vec<Post> {
@@ -476,8 +549,25 @@ async fn refresh(
     Query(query): Query<Browse>,
 ) -> ApiResult {
     crate::account::admin_only(p)?;
-    require_runner(&state)?;
     let source = with_db(state.clone(), move |db, _| Source::read(db, id)).await?;
+    if source.addon.is_some() {
+        let manifest = match source.addon {
+            Some(Addon::Remote(_)) => {
+                let (_, manifest) = addons::manifest(&source.root()?).await?;
+                Some(manifest.to_string())
+            }
+            _ => None,
+        };
+        return with_db(state, move |db, _| {
+            db.execute(
+                "UPDATE webvideo_sources SET refreshed_at=?1, manifest=?2 WHERE id=?3 AND file=?4",
+                params![now_ms(), manifest, id, source.file],
+            )?;
+            Ok(Json(json!({"added": 0})))
+        })
+        .await;
+    }
+    require_runner(&state)?;
     let file = source.path(&state.data_dir)?;
     let mut count = 0;
     for api in source.api.split_whitespace() {
@@ -515,7 +605,16 @@ async fn items(
     Query(query): Query<Browse>,
 ) -> ApiResult {
     let offset = query.page.unwrap_or(0).min(100_000) as i64 * 200;
-    let cat: String = query.cat.unwrap_or_default().chars().take(20).collect();
+    let cat: String = query.cat.unwrap_or_default().chars().take(40).collect();
+    let source = with_db(state.clone(), move |db, _| Source::read(db, id)).await;
+    if let Ok(source) = source
+        && let Some(addon) = &source.addon
+    {
+        let root = source.root()?;
+        let page = query.page.unwrap_or(0).min(1000);
+        let posts = parse_posts(&json!(addon.browse(&root, &cat, page).await?), &root);
+        return Ok(Json(json!(save_posts(state, source, posts).await?)));
+    }
     with_db(state, move |db, _| {
         let result = rows(db, "SELECT id, key, title, year, rating, poster, type FROM webvideo_items
             WHERE source_id=?1 AND (?2='' OR type=?2) AND (?2<>'' OR COALESCE(type,'') <> 'episodes')
@@ -526,7 +625,9 @@ async fn items(
 
 async fn kinds(State(state): State<Shared>, Path(id): Path<i64>) -> ApiResult {
     with_db(state, move |db, _| {
-        Source::read(db, id)?;
+        if let Some(addon) = Source::read(db, id)?.addon {
+            return Ok(Json(json!(addon.labels())));
+        }
         let values = rows(
             db,
             "SELECT DISTINCT type FROM webvideo_items
@@ -554,13 +655,15 @@ async fn search(State(state): State<Shared>, Query(query): Query<Browse>) -> Api
     if q.is_empty() {
         return Ok(Json(json!([])));
     }
+    let only = query.source;
     let (sources, cached) = with_db(state.clone(), {
         let q = q.clone();
         move |db, _| {
             let sources = rows(
                 db,
-                "SELECT id FROM webvideo_sources ORDER BY name COLLATE NOCASE LIMIT 40",
-                [],
+                "SELECT id FROM webvideo_sources WHERE ?1 IS NULL OR id=?1
+                 ORDER BY file <> 'archive', name COLLATE NOCASE LIMIT 40",
+                [only],
             )?
             .into_iter()
             .filter_map(|row| Source::read(db, row["id"].as_i64()?).ok())
@@ -569,34 +672,47 @@ async fn search(State(state): State<Shared>, Query(query): Query<Browse>) -> Api
                 db,
                 "SELECT id, key, title, year, rating, poster, type FROM webvideo_items
                 WHERE instr(lower(title),lower(?1)) > 0 AND COALESCE(type,'') <> 'episodes'
+                AND (?2 IS NULL OR source_id=?2)
                 ORDER BY title COLLATE NOCASE, id LIMIT 100",
-                [q],
+                params![q, only],
             )?;
             Ok((sources, cached))
         }
     })
     .await?;
     let mut result = Vec::new();
-    if enabled(&state) {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
-        for source in sources {
-            match tokio::time::timeout_at(
-                deadline,
-                source_call(&state, &source, AdapterOp::Search, &q),
-            )
-            .await
-            {
-                Ok(Ok(raw)) => {
-                    let posts = parse_posts(&raw, &source.root()?);
-                    result.extend(
-                        save_posts(state.clone(), source, posts)
-                            .await
-                            .unwrap_or_default(),
-                    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
+    for source in sources {
+        if source.addon.is_none() && !enabled(&state) {
+            continue;
+        }
+        let call = async {
+            match &source.addon {
+                // A slow add-on leaves time for the others.
+                Some(addon) => {
+                    let root = source.root()?;
+                    let limit = Duration::from_secs(if only.is_some() { 12 } else { 6 });
+                    tokio::time::timeout(limit, addon.search(&root, &q))
+                        .await
+                        .unwrap_or_else(|_| Err(ApiError::upstream("The add-on timed out")))
+                        .map(|posts| json!(posts))
                 }
-                Ok(Err(_)) => {}
-                Err(_) => break,
+                None => source_call(&state, &source, AdapterOp::Search, &q).await,
             }
+        };
+        match tokio::time::timeout_at(deadline, call).await {
+            Ok(Ok(raw)) => {
+                let posts = parse_posts(&raw, &source.root()?);
+                result.extend(
+                    save_posts(state.clone(), source, posts)
+                        .await
+                        .unwrap_or_default(),
+                );
+            }
+            // Asked for by name, so an empty list would be misleading.
+            Ok(Err(error)) if only.is_some() && source.addon.is_some() => return Err(error),
+            Ok(Err(_)) => {}
+            Err(_) => break,
         }
     }
     result.extend(cached.into_iter().map(card));
@@ -604,6 +720,145 @@ async fn search(State(state): State<Shared>, Query(query): Query<Browse>) -> Api
     result.retain(|item| seen.insert(item["id"].as_str().unwrap_or("").to_owned()));
     result.truncate(200);
     Ok(Json(json!(result)))
+}
+
+/// Finds an add-on title's text, episodes and videos. Clients never get the video addresses,
+/// which can hold an add-on's private key.
+async fn addon_detail(state: &Shared, source: &Source, key: &str) -> ApiResult<Detail> {
+    if matches!(source.addon, Some(Addon::Archive)) {
+        return addons::archive_item(&source.root()?, key).await;
+    }
+    let first = source.id;
+    let addons = with_db(state.clone(), move |db, _| {
+        let list = rows(
+            db,
+            "SELECT id, name FROM webvideo_sources WHERE manifest IS NOT NULL
+             ORDER BY id <> ?1, name COLLATE NOCASE LIMIT 20",
+            [first],
+        )?;
+        Ok(list
+            .into_iter()
+            .filter_map(|row| {
+                let source = Source::read(db, row["id"].as_i64()?).ok()?;
+                let Some(Addon::Remote(manifest)) = &source.addon else {
+                    return None;
+                };
+                Some((
+                    row["name"].as_str()?.to_owned(),
+                    source.root().ok()?,
+                    manifest.clone(),
+                ))
+            })
+            .collect::<Vec<_>>())
+    })
+    .await?;
+    addons::remote_item(&addons, key).await
+}
+
+async fn describe_addon(state: &Shared, source: Source, row: Value, manager: bool) -> ApiResult {
+    let key = row["key"].as_str().ok_or_else(ApiError::missing)?;
+    let found = addon_detail(state, &source, key).await?;
+    let root = source.root()?;
+    let can_save = manager && state.capabilities.writable_media;
+    let mut seasons = Vec::new();
+    for (season, episodes) in found.seasons {
+        let episodes = save_posts(
+            state.clone(),
+            source.clone(),
+            parse_posts(&json!(episodes), &root),
+        )
+        .await?;
+        if !episodes.is_empty() {
+            seasons.push(json!({"season": season, "episodes": episodes}));
+        }
+    }
+    let mut data = card(row);
+    if let Some(fields) = data.as_object_mut() {
+        fields.remove("source_id");
+    }
+    if let Some(overview) = found.overview {
+        data["overview"] = json!(overview.chars().take(5000).collect::<String>());
+    }
+    data["servers"] = json!(
+        found
+            .streams
+            .iter()
+            .take(MIRRORS)
+            .map(
+                |stream| json!({"name": stream.name, "lang": null, "quality": stream.quality, "duration": stream.duration,
+                "canSave": can_save && stream.extension.is_some()})
+            )
+            .collect::<Vec<_>>()
+    );
+    data["seasons"] = if seasons.is_empty() {
+        Value::Null
+    } else {
+        json!(seasons)
+    };
+    data["license"] = json!(found.license);
+    data["link"] = json!(found.link);
+    data["skipped"] = json!(found.skipped);
+    data["canPlay"] = json!(state.capabilities.live_transcode());
+    Ok(Json(data))
+}
+
+async fn save(
+    State(state): State<Shared>,
+    Extension(p): Extension<Principal>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    crate::account::library_only(p)?;
+    if !state.capabilities.writable_media {
+        return Err(ApiError::forbidden("This host cannot save to its library"));
+    }
+    let library = body["library"]
+        .as_i64()
+        .ok_or_else(|| ApiError::bad("choose a library"))?;
+    let item = web_id(&id)?;
+    let (source, row) = load_item(state.clone(), item).await?;
+    if source.addon.is_none() {
+        return Err(ApiError::bad("Only add-on videos can be saved"));
+    }
+    let key = row["key"].as_str().ok_or_else(ApiError::missing)?;
+    let mut found = addon_detail(&state, &source, key).await?;
+    let index = body["server"].as_u64().unwrap_or(0) as usize;
+    if index >= found.streams.len().min(MIRRORS) {
+        return Err(ApiError::not_found("That video is no longer offered"));
+    }
+    let stream = found.streams.swap_remove(index);
+    let extension = stream
+        .extension
+        .ok_or_else(|| ApiError::bad("The library cannot use this kind of file"))?;
+    let mut title = row["title"].as_str().unwrap_or("Video").to_owned();
+    let mut year = row["year"].as_i64();
+    if found.separate {
+        title = format!("{title} - {}", stream.name);
+        year = None;
+    }
+    let name = addons::file_name(&title, year, &extension)?;
+    let staged = crate::scanner::stage(&state, library).await?;
+    addons::free_name(&staged.folder, &name).await?;
+    let id = addons::start_save(&state, format!("w{item}"), title, stream.url, name, staged)?;
+    Ok(Json(json!({"id": id})))
+}
+
+async fn saves(State(state): State<Shared>, Extension(p): Extension<Principal>) -> ApiResult {
+    crate::account::library_only(p)?;
+    Ok(Json(state.saves.view()))
+}
+
+async fn remove_save(
+    State(state): State<Shared>,
+    Extension(p): Extension<Principal>,
+    Path(id): Path<u64>,
+) -> ApiResult {
+    crate::account::library_only(p)?;
+    if state.saves.remove(id) {
+        Ok(ok())
+    } else {
+        Err(ApiError::missing())
+    }
 }
 
 fn web_id(value: &str) -> ApiResult<i64> {
@@ -627,8 +882,16 @@ async fn load_item(state: Shared, id: i64) -> ApiResult<(Source, Value)> {
     .await
 }
 
-async fn detail(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult {
+async fn detail(
+    State(state): State<Shared>,
+    Extension(p): Extension<Principal>,
+    Path(id): Path<String>,
+) -> ApiResult {
     let (source, row) = load_item(state.clone(), web_id(&id)?).await?;
+    if source.addon.is_some() {
+        let manager = crate::account::library_only(p).is_ok();
+        return describe_addon(&state, source, row, manager).await;
+    }
     let key = row["key"].as_str().ok_or_else(ApiError::missing)?;
     let mut seasons = Vec::new();
     let raw = if enabled(&state) {
@@ -636,7 +899,7 @@ async fn detail(State(state): State<Shared>, Path(id): Path<String>) -> ApiResul
     } else {
         Value::Null
     };
-    let servers: Vec<_> = mirrors(&raw).iter().enumerate().take(24).map(|(i, mirror)| json!({
+    let servers: Vec<_> = mirrors(&raw).iter().enumerate().take(MIRRORS).map(|(i, mirror)| json!({
         "name":text(&mirror["name"],40).or_else(||text(&mirror["server"],40)).unwrap_or_else(||format!("Server {}",i+1)),
         "lang":text(&mirror["lang"],40),"quality":text(&mirror["quality"],40)
     })).collect();
@@ -680,7 +943,6 @@ async fn play(
     Path(id): Path<String>,
     Json(body): Json<Value>,
 ) -> ApiResult<Response> {
-    require_runner(&state)?;
     if !state.capabilities.live_transcode() {
         return Err(ApiError::forbidden("This host cannot transcode web video"));
     }
@@ -690,8 +952,30 @@ async fn play(
     .await?;
     let (source, row) = load_item(state.clone(), web_id(&id)?).await?;
     let key = row["key"].as_str().ok_or_else(ApiError::missing)?;
-    let raw = source_call(&state, &source, AdapterOp::Item, key).await?;
-    let mirrors = mirrors(&raw);
+    // Either finished video addresses, or pages for the script to resolve.
+    let (links, separate) = if source.addon.is_some() {
+        let found = addon_detail(&state, &source, key).await?;
+        let links: Vec<_> = found
+            .streams
+            .into_iter()
+            .map(|stream| Some(stream.url))
+            .collect();
+        (links, found.separate)
+    } else {
+        require_runner(&state)?;
+        let raw = source_call(&state, &source, AdapterOp::Item, key).await?;
+        let links = mirrors(&raw)
+            .iter()
+            .map(|mirror| {
+                mirror["url"]
+                    .as_str()
+                    .filter(|s| s.len() <= 2000)
+                    .and_then(|url| network::http_url(url).ok())
+                    .filter(network::host_is_public)
+            })
+            .collect();
+        (links, false)
+    };
     let requested = body["server"].as_u64().unwrap_or_default() as usize;
     let start = body["start"]
         .as_f64()
@@ -704,36 +988,40 @@ async fn play(
         state.playback.stop_web(old, p.profile);
     }
     let root = source.root()?;
-    let file = source.path(&state.data_dir)?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(65);
-    for index in mirror_order(mirrors.len().min(24), requested) {
-        let Some(embed) = mirrors[index]["url"]
-            .as_str()
-            .filter(|s| s.len() <= 2000)
-            .and_then(|url| network::http_url(url).ok())
-            .filter(network::host_is_public)
-        else {
+    let mut order: Vec<_> = mirror_order(links.len().min(MIRRORS), requested).collect();
+    if separate {
+        order.truncate(1);
+    }
+    for index in order {
+        let Some(link) = &links[index] else {
             continue;
         };
-        let Ok(Ok(raw)) = tokio::time::timeout_at(
-            deadline,
-            run(&state, &file, AdapterOp::Resolve, &root, embed.as_str()),
-        )
-        .await
-        else {
-            continue;
+        let url = if source.addon.is_some() {
+            link.clone()
+        } else {
+            let file = source.path(&state.data_dir)?;
+            let Ok(Ok(raw)) = tokio::time::timeout_at(
+                deadline,
+                run(&state, &file, AdapterOp::Resolve, &root, link.as_str()),
+            )
+            .await
+            else {
+                continue;
+            };
+            let json = serde_json::from_str::<Value>(raw.trim()).unwrap_or_default();
+            let resolved = json
+                .as_str()
+                .or_else(|| json["url"].as_str())
+                .unwrap_or(raw.trim());
+            let Ok(url) = network::http_url(resolved) else {
+                continue;
+            };
+            if !network::host_is_public(&url) {
+                continue;
+            }
+            url
         };
-        let json = serde_json::from_str::<Value>(raw.trim()).unwrap_or_default();
-        let resolved = json
-            .as_str()
-            .or_else(|| json["url"].as_str())
-            .unwrap_or(raw.trim());
-        let Ok(url) = network::http_url(resolved) else {
-            continue;
-        };
-        if !network::host_is_public(&url) {
-            continue;
-        }
         for copy in [true, false] {
             let relay = Relay::start(url.clone(), None)
                 .await
