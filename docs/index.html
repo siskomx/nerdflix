@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nerdflix: your own media server</title>
+<meta name="description" content="Watch your own films, shows, music and photos on your TV, phone and computer, from a server you run at home. Free and open source.">
+<meta property="og:title" content="Nerdflix">
+<meta property="og:description" content="Your films, on your own server. Free and open source.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://siskomx.github.io/nerdflix/">
+<meta property="og:image" content="https://siskomx.github.io/nerdflix/site/icon.png">
+<meta name="theme-color" content="#ff3a52">
+<link rel="icon" href="site/logo.svg" type="image/svg+xml">
+<style>
+:root { --red: #ff3a52; --ink: #100f16; --paper: #fff; --blush: #ffe3e6; --plum: #4a1424; --edge: clamp(20px, 5vw, 80px); }
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 1.125rem/1.6 "Segoe UI Variable Text", "Segoe UI", "Avenir Next", system-ui, sans-serif; }
+a { color: inherit; text-underline-offset: .2em; }
+:focus-visible { outline: 3px solid var(--ink); outline-offset: 4px; border-radius: 4px; }
+h1, h2 { font-family: "Segoe UI Variable Display", "Segoe UI", "Avenir Next", system-ui, sans-serif; font-weight: 800; letter-spacing: -.035em; line-height: 1; margin: 0; text-wrap: balance; }
+h2 { font-size: clamp(2rem, 4.5vw, 3.5rem); }
+h3 { font-size: 1.25rem; line-height: 1.3; margin: 0 0 .25rem; }
+p { margin: 0; max-width: 62ch; }
+
+.top { background: var(--red); padding: 0 var(--edge); overflow: hidden; }
+.bar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1.75rem; padding: 1.5rem 0; }
+.brand { display: flex; align-items: center; gap: .6rem; margin-right: auto; font-size: 1.35rem; font-weight: 800; letter-spacing: -.03em; text-decoration: none; }
+.brand svg { width: 34px; }
+.pitch { padding: clamp(2rem, 7vw, 6rem) 0 clamp(2.5rem, 5vw, 4rem); }
+.pitch h1 { font-size: clamp(3.25rem, 11.5vw, 10.5rem); letter-spacing: -.055em; line-height: .88; max-width: 9ch; }
+.pitch p { font-size: clamp(1.15rem, 1.8vw, 1.5rem); line-height: 1.45; margin: clamp(1.75rem, 4vw, 3.5rem) 0 2rem; max-width: 34ch; }
+.go { display: inline-block; background: var(--ink); color: #fff; font-weight: 650; text-decoration: none; padding: .85rem 1.5rem; border-radius: 10px; }
+.go:hover { background: var(--plum); }
+
+/* The app sits on the seam between the red and the page. */
+.screens { position: relative; padding: 0 var(--edge); background: linear-gradient(var(--red) 62%, var(--paper) 62%); }
+.screens img { display: block; height: auto; }
+.wide { width: min(100%, 1180px); border-radius: 14px; }
+.small { position: absolute; right: var(--edge); bottom: -48px; width: clamp(110px, 19vw, 270px); border-radius: clamp(14px, 2vw, 28px); outline: clamp(5px, .7vw, 9px) solid var(--ink); }
+.credit { padding: 1rem var(--edge) 0; font-size: .95rem; color: #5b5664; max-width: calc(48ch + var(--edge)); }
+
+section { padding: clamp(4rem, 9vw, 8rem) var(--edge) 0; }
+section > p { margin-top: 1rem; }
+.apps { list-style: none; padding: 0; margin: 2.25rem 0 0; }
+.apps li { display: grid; grid-template-columns: minmax(9rem, 1fr) 2.2fr 12.5rem; gap: .35rem 2rem; align-items: baseline; padding: 1.35rem 0; border-top: 2px solid var(--ink); }
+.apps h3 { margin: 0; font-size: 1.5rem; letter-spacing: -.02em; }
+.get { font-weight: 650; white-space: nowrap; }
+.get:hover { color: #c0142d; }
+
+.run { background: var(--blush); margin-top: clamp(4rem, 9vw, 8rem); padding-bottom: clamp(4rem, 9vw, 8rem); }
+pre { margin: 2rem 0 1rem; padding: 1.5rem; background: var(--ink); color: #fff; border-radius: 10px; overflow-x: auto; font: .95rem/1.7 "Cascadia Code", ui-monospace, Consolas, monospace; max-width: 860px; }
+pre:focus-visible { outline-offset: 4px; }
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)); gap: 2.25rem 4rem; margin-top: 2.5rem; }
+.asks { max-width: 62ch; margin-top: 2rem; }
+details { border-top: 2px solid var(--ink); padding: 1.1rem 0; }
+summary { cursor: pointer; font-weight: 650; font-size: 1.2rem; }
+details p { padding-top: .75rem; }
+footer { display: flex; flex-wrap: wrap; gap: .5rem 2rem; margin-top: clamp(4rem, 9vw, 8rem); padding: 2.5rem var(--edge); background: var(--ink); color: #fff; }
+footer p { margin-right: auto; }
+footer :focus-visible { outline-color: #fff; }
+@media (max-width: 700px) {
+  .apps li { grid-template-columns: 1fr; }
+  .small { bottom: -64px; }
+  .credit { padding-top: 5.5rem; }
+}
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<header class="top">
+  <nav class="bar" aria-label="Main">
+    <a class="brand" href="#top" id="top"><svg viewBox="0 0 60 56" aria-hidden="true"><path fill="#100f16" d="M2 16Q2 7 11 7H20L39 32V7H49Q58 7 58 16V40Q58 49 49 49H40L21 24V49H11Q2 49 2 40Z"/><path fill="#ff3a52" d="M8 19L8 37L21 28Z"/></svg>Nerdflix</a>
+    <a href="#get">Download</a>
+    <a href="#server">Set up a server</a>
+    <a href="https://github.com/siskomx/nerdflix">GitHub</a>
+  </nav>
+  <div class="pitch">
+    <h1>Your films, your server</h1>
+    <p>Nerdflix plays the films, shows, music and photos you already have, on every screen at home. It's free and open source.</p>
+    <a class="go" href="#get">Download Nerdflix</a>
+  </div>
+</header>
+
+<main>
+<div class="screens">
+  <img class="wide" src="site/library.webp" width="1920" height="1200" alt="Nerdflix on a computer, showing Buster Keaton films from the Internet Archive">
+  <img class="small" src="site/phone.webp" width="780" height="1560" alt="The same page on a phone">
+</div>
+<p class="credit">Shown: Buster Keaton films from the Internet Archive, which you can turn on inside Nerdflix.</p>
+
+<section id="get">
+  <h2>Put it on your screens</h2>
+  <p>The Windows and Android apps can connect to a server or share files from the device itself.</p>
+  <ul class="apps">
+    <li><h3>Windows</h3><p>Watch, or share a folder from this PC.</p><a class="get" href="https://github.com/siskomx/nerdflix/releases/latest/download/desktop.exe">Download for Windows</a></li>
+    <li><h3>Android TV</h3><p>Built for the remote. Pair it with a 6-digit code.</p><a class="get" href="https://github.com/siskomx/nerdflix/releases/latest/download/nerdflix-tv.apk">Download for TV</a></li>
+    <li><h3>Android phone</h3><p>Watch, approve new devices, and send video to the TV.</p><a class="get" href="https://github.com/siskomx/nerdflix/releases/latest/download/nerdflix-phone.apk">Download for phone</a></li>
+    <li><h3>Any browser</h3><p>Open your server's address. There's nothing to install.</p><a class="get" href="#server">Set up a server</a></li>
+  </ul>
+  <p>The Android apps aren't on Google Play, so Android asks you to allow the install. After that, they get updates from your server.</p>
+</section>
+
+<section class="run" id="server">
+  <h2>Run it at home</h2>
+  <p>With Docker and Git installed, run these commands. Set <code>MEDIA_DIR</code> in <code>.env</code> to your media folder before the last two.</p>
+<pre tabindex="0" aria-label="Setup commands"><code>git clone https://github.com/siskomx/nerdflix.git
+cd nerdflix
+cp .env.example .env
+docker compose up -d --build
+docker compose logs server</code></pre>
+  <p>The last command prints your admin token. Open <code>http://127.0.0.1:8080</code> and paste it in. The <a href="https://github.com/siskomx/nerdflix#readme">full guide</a> covers other devices, remote access and Windows without Docker.</p>
+</section>
+
+<section>
+  <h2>What you get</h2>
+  <div class="facts">
+    <div><h3>More than films</h3><p>Shows, music, photos, books and Live TV sit in the same library.</p></div>
+    <div><h3>A profile for everyone</h3><p>Each person keeps their own place and watchlist. Kids profiles have their own limits, and any profile can have a PIN.</p></div>
+    <div><h3>Libraries side by side</h3><p>Pair with a friend's server to browse both together. If they allow it, save a copy to yours.</p></div>
+    <div><h3>Old films, included</h3><p>Turn on the Internet Archive to watch films and cartoons labeled public domain or Creative Commons.</p></div>
+    <div><h3>Send it to the TV</h3><p>Start on your phone or computer, then move it to a TV running Nerdflix.</p></div>
+    <div><h3>Watch away from home</h3><p>Connect privately with Tailscale, or use a Cloudflare tunnel.</p></div>
+  </div>
+</section>
+
+<section>
+  <h2>Before you start</h2>
+  <div class="asks">
+    <details><summary>Does Nerdflix come with films or channels?</summary><p>No. You add your own files and live sources. The Internet Archive is optional and off until you turn it on.</p></details>
+    <details><summary>Does it cost anything?</summary><p>No. There's no subscription, and the code is open under the MIT License.</p></details>
+    <details><summary>Does it work on iPhone or Apple TV?</summary><p>There's no app for them. On an iPhone you can open your server in the browser.</p></details>
+    <details><summary>Can it play torrents?</summary><p>No.</p></details>
+  </div>
+</section>
+</main>
+
+<footer>
+  <p>Nerdflix is open source under the MIT License.</p>
+  <a href="https://github.com/siskomx/nerdflix">Source code</a>
+  <a href="https://github.com/siskomx/nerdflix/releases">All releases</a>
+  <a href="https://github.com/siskomx/nerdflix/issues">Report a problem</a>
+</footer>
+</body>
+</html>
