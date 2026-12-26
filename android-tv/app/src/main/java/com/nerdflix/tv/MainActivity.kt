@@ -26,6 +26,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -80,6 +81,7 @@ class MainActivity : ComponentActivity() {
             hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
         }
         HostEntry.track(this)
+        if (savedInstanceState == null) Api.unlocked = "" // opened anew, even if the app was still in memory
         Api.load(this)
         if (savedInstanceState == null) homePress = WatchNext.request(intent)
         if (Api.token.isNotEmpty()) lifecycleScope.launch { Api.refreshEndpoints() }
@@ -168,6 +170,7 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
     var listFocus by remember { mutableStateOf<Pair<String, Int>?>(null) }
     var tab by remember { mutableStateOf("Home") }
     var picking by remember { mutableStateOf(Api.token.isNotEmpty() && Api.accounts.size > 1) } // several profiles: ask who is watching first
+    val signedOut = !paired && Api.accounts.isNotEmpty() // no profile is open, but some are saved: one has to be picked
     var yt by remember { mutableStateOf<Pair<String, String>?>(null) }
     var adding by remember { mutableStateOf(false) }
     var combined by remember { mutableStateOf<CombinedSelection?>(null) }
@@ -338,24 +341,45 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
     fun switchProfile(account: Account) {
         resetProfileView()
         Api.switchTo(ctx, account)
+        paired = true
         rev++
     }
-    LaunchedEffect(picking, rev) {
+    fun closeProfile() {
+        val music = playing?.isAudioTrack == true
+        resetProfileView(keepPlayback = music)
+        mini = music
+        adding = false
+        Api.close(ctx)
+        paired = false
+        rev++
+    }
+    // Someone else may be holding the remote after a while away.
+    var leftAt by remember { mutableLongStateOf(0L) }
+    androidx.lifecycle.compose.LifecycleStartEffect(Unit) {
+        if (leftAt > 0 && android.os.SystemClock.elapsedRealtime() - leftAt > 5 * 60_000L) {
+            Api.unlocked = ""
+            if (Api.needsPin()) closeProfile()
+        }
+        onStopOrDispose { leftAt = android.os.SystemClock.elapsedRealtime() }
+    }
+    LaunchedEffect(picking, signedOut, rev) {
         pickError = ""
         tiles = null
-        if (picking) tiles = Api.sharedTiles()
+        if (picking || signedOut) tiles = Api.sharedTiles()
     }
     /** Switches to a saved profile, or signs a shared TV in to a new one. False when the server refuses. */
     suspend fun openTile(tile: ProfileTile, pin: String? = null): Boolean {
         val saved = tile.account
         if (saved != null) {
             if (pin != null && !Api.verifyPin(saved, pin)) return false
+            if (pin != null) Api.unlocked = saved.token
             switchProfile(saved)
             return true
         }
         val offered = tile.offered ?: return false
         if (!Api.openProfile(ctx, offered, pin)) return false
         resetProfileView()
+        paired = true
         rev++
         return true
     }
@@ -552,7 +576,7 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
             }
             add("Connect another library" to ::connectLibrary)
             hostSettings?.let { add("Server settings" to it) }
-            add("All libraries" to { enterCombined() })
+            if (paired) add("All libraries" to { enterCombined() }) else add("This TV & USB" to openDevice)
         }
         val dialog = android.app.AlertDialog.Builder(a).setTitle("Libraries")
             .setItems(choices.map { it.first }.toTypedArray()) { _, index -> choices[index].second() }
@@ -645,7 +669,9 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
     val adult = viewer?.let { it.profileKids == false && !it.locked } == true
     LaunchedEffect(featureOwner, paired) {
         if (paired) try {
-            viewer = Api.profileViewer(featureOwner)
+            val me = Api.profileViewer(featureOwner)
+            if (featureOwner.credential == Api.token && !Api.admit(me.hasPin)) { closeProfile(); return@LaunchedEffect }
+            viewer = me
             if (viewer?.profileKids == true && tab !in listOf("Home", "Movies", "Shows", "Search")) tab = "Home"
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { /* Content visibility remains enforced by the server. */ }
@@ -660,14 +686,14 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
         catch (_: Exception) {}
     }
     // Titles behind a PIN stay off the TV's home screen.
-    val publish = paired && viewer?.locked == false
-    LaunchedEffect(featureOwner, viewer) { if (!paired || viewer?.locked == true) WatchNext.show(ctx, featureOwner, emptyList()) }
+    val publish = paired && viewer?.hasPin == false
+    LaunchedEffect(featureOwner, viewer) { if (!paired || viewer?.hasPin == true) WatchNext.show(ctx, featureOwner, emptyList()) }
     val press = activity?.homePress
     LaunchedEffect(press, featureOwner, viewer, picking) {
         if (press == null || viewer == null || picking || adding || pinFor != null) return@LaunchedEffect
         activity.homePress = null
         val owner = featureOwner.connection?.owner
-        if (owner?.serverId != press.server || owner.profileId != press.profile || viewer?.locked == true) return@LaunchedEffect
+        if (owner?.serverId != press.server || owner.profileId != press.profile || viewer?.hasPin == true) return@LaunchedEffect
         try {
             val next = Api.resumeItem(Api.mediaOwner("media", press.id.toString()), press.id)
             webv = null
@@ -777,10 +803,10 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
         key == null && read == null && pod == null && game == null && lst == null && alb == null)
     Box(Modifier.fillMaxSize()) {
     when {
-        !paired || adding -> {
+        adding || !paired && !signedOut -> {
             BackHandler(enabled = adding) { adding = false }
             PairScreen(
-                onPaired = { paired = true; adding = false; picking = false; rev++ },
+                onPaired = { Api.unlocked = Api.token; paired = true; adding = false; picking = false; rev++ },
                 onDevice = openDevice,
                 onHost = hostSettings,
                 server = addingTo.takeIf { adding },
@@ -829,13 +855,14 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
             BackHandler { combined = null }
             CombinedLibrary(selection.sources, selection.state, ::playCombined)
         }
-        picking -> { BackHandler { picking = false }
+        picking || signedOut -> { BackHandler(enabled = !signedOut) { picking = false }
             ProfileScreen(
                 tiles = tiles ?: profileTiles(Api.accounts, Api.token, emptyList()),
                 onPick = ::pickTile,
                 onAdd = addProfile.takeIf { tiles == null },
                 message = pickError,
-                onSignOut = signOut,
+                onSignOut = signOut.takeUnless { signedOut },
+                onLibraries = ::chooseServer,
                 child = childProfile,
                 onManage = if (adult) ({ picking = false; tab = "Settings" }) else null,
             )

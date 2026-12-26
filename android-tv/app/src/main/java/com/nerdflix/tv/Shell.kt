@@ -527,7 +527,7 @@ fun AlbumScreen(album: Album, onPlay: (Item, List<Item>) -> Unit) {
 /** Who is watching: the profiles this TV can open, plus pairing another one ([onAdd], not needed on a shared TV) or removing the current one. */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-fun ProfileScreen(tiles: List<ProfileTile>, onPick: (ProfileTile) -> Unit, onAdd: (() -> Unit)?, onSignOut: () -> Unit, message: String = "",
+fun ProfileScreen(tiles: List<ProfileTile>, onPick: (ProfileTile) -> Unit, onAdd: (() -> Unit)?, onSignOut: (() -> Unit)?, onLibraries: () -> Unit, message: String = "",
     onManage: (() -> Unit)? = null, child: Boolean = false) {
     val firstFocus = remember { FocusRequester() }
     var confirming by remember { mutableStateOf(false) }
@@ -568,7 +568,8 @@ fun ProfileScreen(tiles: List<ProfileTile>, onPick: (ProfileTile) -> Unit, onAdd
             }
         }
         if (message.isNotEmpty()) Text(message, color = MaterialTheme.colorScheme.error, fontSize = 18.sp)
-        if (confirming) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (onSignOut == null) Pill("Libraries", onClick = onLibraries)
+        else if (confirming) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Pill("Cancel") { confirming = false }
             Pill("Confirm sign out", onClick = onSignOut)
         } else if (onManage == null) Pill("Sign out of this profile") { confirming = true }

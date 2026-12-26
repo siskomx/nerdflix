@@ -54,7 +54,7 @@ Choose **Start server**, then **Add media from this device**. Open the local lib
 
 To pair a TV with the standalone server, sign in on your phone and choose **Pair a device** in the profile menu. You can also find it under **Settings → Servers & devices**. Enter the code shown on the TV and approve the profile you want to use.
 
-To let one TV open every profile without pairing each one, tick **Shared TV** next to it under **Settings → Servers & devices → Devices**. **Who’s watching?** on that TV then lists every profile. Profile PINs still apply, and a Kids profile cannot open a grown-up’s profile that has no PIN unless the TV has already opened it. Unticking it, or revoking the TV, signs out the profiles opened this way.
+To let one TV open every profile without pairing each one, tick **Shared TV** next to it under **Settings → Servers & devices → Devices**. **Who’s watching?** on that TV then lists every profile. Profile PINs still apply, and a Kids profile cannot open a grown-up’s profile that has no PIN unless the TV has already opened it. Unticking it, or revoking the TV, signs out the profiles opened this way. The TV asks for a profile’s PIN each time the app starts, after five minutes away from the app, and after someone signs out.
 
 #### Standalone Rust server
 

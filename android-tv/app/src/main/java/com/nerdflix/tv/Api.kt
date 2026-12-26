@@ -98,7 +98,9 @@ internal data class LivePages(val channels: List<LiveChannel> = emptyList(), val
     val profile: Int = 0,
     val kind: String? = null,
     val profileKids: Boolean? = null,
-)
+) {
+    val hasPin get() = locked || adminPin
+}
 // ponytail: HomeMedia's /api/me has no profileKids. Its profile 1 cannot be restricted; other profiles
 // stay read-only until the server says whether they are for kids.
 internal fun Me.withKnownKids() = if (profileKids == null && profile == 1) copy(profileKids = false) else this
@@ -218,7 +220,27 @@ object Api {
             .split(' ').mapNotNull(::checkedOrigin).filter { it != base }
         accounts = server.profiles.map { Account(it.label, it.credential, it.serverProfileId?.toIntOrNull()) }
         token = server.profiles.firstOrNull { it.id == server.selectedProfile }?.credential.orEmpty()
+        if (token != unlocked) unlocked = ""
+        if (needsPin()) appCtx?.let(::close)
     }
+
+    /** The sign-in someone may use without entering its PIN again: the one last opened with it, until the app is opened anew. */
+    var unlocked = ""
+    // Kept on the TV, so a profile with a PIN stays closed from the start and while the server is off. Hosting on this TV has its own check.
+    private val pinned get() = appCtx?.getSharedPreferences("hmp", 0)
+    private fun pinKey() = selectedServer()?.takeUnless(RegisteredServer::local)?.let { server -> server.selectedProfile?.let { "${server.id}/$it" } }
+    fun needsPin() = token.isNotEmpty() && token != unlocked && pinKey() in pinned?.getStringSet("pinned", null).orEmpty()
+
+    /** Remembers whether the open profile has a PIN. False when it has one that was not entered. */
+    fun admit(hasPin: Boolean): Boolean {
+        val key = pinKey() ?: return true
+        val known = pinned?.getStringSet("pinned", null).orEmpty()
+        if (key in known != hasPin) pinned?.edit()?.putStringSet("pinned", if (hasPin) known + key else known - key)?.apply()
+        return !needsPin()
+    }
+
+    /** Leaves no profile open and keeps them all saved: one has to be picked, with its PIN. */
+    fun close(c: Context) { token = ""; unlocked = ""; save(c) }
 
     internal fun servers() = registry?.available().orEmpty()
     internal fun savedLibrariesAvailable() = registry != null
@@ -295,10 +317,12 @@ object Api {
             .putString("alt", alt.joinToString(" ")).putString("accounts", json.encodeToString(accounts)).apply()
     }
 
+    /** Leaves no profile open, even after a restart: the next one is picked, with its PIN. */
     fun signOut(c: Context) {
+        if (token.isEmpty()) return
         OfflineLiveChannels.clear(c, playbackOwner())
         accounts = accounts.filter { it.token != token }
-        token = accounts.firstOrNull()?.token ?: ""
+        token = ""
         save(c)
     }
     fun switchTo(c: Context, a: Account) { token = a.token; save(c) }
@@ -416,14 +440,14 @@ object Api {
      *  Null when the server didn't say: don't open the profile. A sign-in the server no longer accepts has nothing left to guard. */
     suspend fun lockedFor(a: Account): Boolean? = try {
         val me = json.decodeFromString<Me>(call("GET", "/api/me", tok = a.token))
-        me.locked || me.adminPin
+        me.hasPin
     } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Unauthorized) { false } catch (_: Exception) { null }
     suspend fun verifyPin(a: Account, pin: String) = runCatching { call("POST", "/api/profile/pin/verify", """{"pin":"$pin"}""", a.token) }.isSuccess
     /** The profiles for the picker. Null when the server cannot be asked, or this TV is not shared: the saved ones are all there is. */
     internal suspend fun sharedTiles(): List<ProfileTile>? {
         val saved = accounts
         val current = token
-        val offered = runCatching { json.decodeFromString<SharedProfiles>(call("GET", "/api/profile/switch")) }.getOrNull()
+        val offered = runCatching { json.decodeFromString<SharedProfiles>(call("GET", "/api/profile/switch", tok = sharedToken())) }.getOrNull()
             ?.takeIf { it.shared } ?: return null
         // The admin can move a device to another profile, so ask rather than trust what was saved.
         val seen = coroutineScope {
@@ -437,15 +461,19 @@ object Api {
         return profileTiles(seen, current, offered.profiles)
     }
 
+    /** After signing out no profile is open, so any saved one speaks for the shared TV. */
+    private fun sharedToken() = token.ifEmpty { accounts.firstOrNull()?.token.orEmpty() }
+
     /** Signs this shared TV in to a profile it has not opened before. False when the server refuses, for example for a wrong PIN. */
     internal suspend fun openProfile(c: Context, profile: SharedProfile, pin: String? = null): Boolean {
         val credential = token
         val server = selectedServer()?.id
         val body = buildJsonObject { put("id", profile.id); if (pin != null) put("pin", pin) }.toString()
-        val opened = runCatching { json.decodeFromString<Opened>(call("POST", "/api/profile/switch", body)).token }.getOrNull() ?: return false
+        val opened = runCatching { json.decodeFromString<Opened>(call("POST", "/api/profile/switch", body, sharedToken())).token }.getOrNull() ?: return false
         if (token != credential || selectedServer()?.id != server) return false
         accounts = accounts.filter { it.profile != profile.id } + Account(profile.name, opened, profile.id)
         token = opened
+        unlocked = opened
         save(c)
         return true
     }
@@ -592,7 +620,7 @@ object Api {
                     null
                 }
                 if (viewer != null && viewer["locked"]?.jsonPrimitive?.booleanOrNull == false &&
-                    json.decodeFromJsonElement<Me>(viewer).withKnownKids().profileKids == false && ownsOfflineLineup(session)) {
+                    json.decodeFromJsonElement<Me>(viewer).withKnownKids().let { it.profileKids == false && !it.hasPin } && ownsOfflineLineup(session)) {
                     saveOfflineLineup(context, session, radio, language, country, guide)
                 } else if (viewer != null) {
                     OfflineLiveChannels.clear(context, session)

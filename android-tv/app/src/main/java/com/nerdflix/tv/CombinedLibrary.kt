@@ -49,13 +49,16 @@ import kotlinx.serialization.encodeToString
 
 private val libraryJson = Json { ignoreUnknownKeys = true }
 
+/** The admin profile's PIN is reported apart from the others. Null when the server does not say. */
+private fun JsonObject.hasPin() = this["locked"]?.jsonPrimitive?.booleanOrNull?.let { it || this["adminPin"]?.jsonPrimitive?.booleanOrNull == true }
+
 internal enum class CombinedAccess { Unavailable, Open, PinRequired }
 
 internal suspend fun combinedAccess(session: SourceConnection): CombinedAccess = withContext(Dispatchers.IO) {
     withTimeoutOrNull(6500) {
         try {
             val viewer = libraryJson.parseToJsonElement(session.combinedRequest("GET", "/api/me")).jsonObject
-            val locked = viewer["locked"]?.jsonPrimitive?.booleanOrNull ?: return@withTimeoutOrNull CombinedAccess.Unavailable
+            val locked = viewer.hasPin() ?: return@withTimeoutOrNull CombinedAccess.Unavailable
             val kids = viewer["profileKids"]?.jsonPrimitive?.booleanOrNull ?: run {
                 val host = try {
                     libraryJson.parseToJsonElement(session.combinedRequest("GET", "/api/host")).jsonObject
@@ -207,7 +210,7 @@ internal fun CombinedLibrary(
                 check(Api.confirmCombinedProfile(connection, viewer["profile"]?.jsonPrimitive?.contentOrNull))
                 check(viewer["profileKids"]?.jsonPrimitive?.booleanOrNull == false ||
                     viewer["profileKids"] == null && combinedAccess(connection) != CombinedAccess.Unavailable)
-                val locked = checkNotNull(viewer["locked"]?.jsonPrimitive?.booleanOrNull)
+                val locked = checkNotNull(viewer.hasPin())
                 if (locked && connection !in authorized) {
                     return@combinedSources SourceTitles(emptyList(), emptyList(), pinRequired = true)
                 }
