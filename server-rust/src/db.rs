@@ -100,6 +100,7 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
             ("hours_to", "INTEGER"),
             ("library_ids", "TEXT"),
             ("daily_minutes", "INTEGER"),
+            ("can_copy", "INTEGER NOT NULL DEFAULT 0"),
         ],
     )?;
     add_columns(
@@ -117,6 +118,12 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     )?;
     add_columns(&tx, "libraries", &[("owner_profile", "INTEGER")])?;
     add_columns(&tx, "webvideo_sources", &[("manifest", "TEXT")])?;
+    // Null until it is looked up, then 0 for a title that TMDB does not have.
+    add_columns(
+        &tx,
+        "webvideo_items",
+        &[("tmdb_id", "INTEGER"), ("info", "TEXT")],
+    )?;
     add_columns(
         &tx,
         "live_sources",

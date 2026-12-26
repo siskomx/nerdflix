@@ -157,11 +157,13 @@ pub async fn stage(state: &Shared, library: i64) -> ApiResult<Staged> {
     })
 }
 
-/// Gives a finished file its name, or the next free one like it.
+/// Gives a finished file its name, or the next free one like it. `keep` leaves the file where it
+/// is when that fails, instead of removing it.
 pub async fn place(
     mut staging: tempfile::TempPath,
     root: PathBuf,
     name: String,
+    keep: bool,
 ) -> ApiResult<String> {
     tokio::task::spawn_blocking(move || {
         let (stem, ext) = name
@@ -180,8 +182,17 @@ pub async fn place(
                 Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
                     staging = error.path
                 }
-                Err(error) => return Err(ApiError::internal(error)),
+                Err(error) => {
+                    let problem = ApiError::internal(&error);
+                    if keep {
+                        let _ = error.path.keep();
+                    }
+                    return Err(problem);
+                }
             }
+        }
+        if keep {
+            let _ = staging.keep();
         }
         Err(ApiError::bad("too many files with this name"))
     })
@@ -229,7 +240,7 @@ async fn upload(
     }
     file.sync_all().await.map_err(ApiError::internal)?;
     drop(file);
-    let final_name = place(path, folder, name).await?;
+    let final_name = place(path, folder, name, false).await?;
     Ok(Json(json!({ "ok": true, "name": final_name })).into_response())
 }
 

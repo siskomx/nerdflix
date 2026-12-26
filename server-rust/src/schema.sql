@@ -345,6 +345,16 @@ CREATE TABLE IF NOT EXISTS captions (
     created INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS captions_media ON captions(media_id);
+-- Files that this server is fetching from another one. A row goes away when its file is complete.
+CREATE TABLE IF NOT EXISTS copies (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    key TEXT NOT NULL UNIQUE,
+    url TEXT NOT NULL,
+    name TEXT NOT NULL,
+    library INTEGER NOT NULL,
+    folder TEXT NOT NULL,
+    version TEXT
+);
 CREATE TABLE IF NOT EXISTS match_overrides (k TEXT PRIMARY KEY, tmdb_id INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS person_bio (name TEXT PRIMARY KEY, bio TEXT NOT NULL, born TEXT, place TEXT);
 CREATE TABLE IF NOT EXISTS webhooks (

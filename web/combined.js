@@ -186,6 +186,61 @@ export function combinedView(root, sources, controls, { batch, engine, state = {
     return { result: fallbackBatch(request), engine: "javascript" };
   }
 
+  /** Saves the original file of a title from one library in another one that this person manages. */
+  function copyDialog({ source, item, reference }, targets) {
+    const dialog = el("dialog", "nf-copy");
+    const picker = el("select");
+    picker.setAttribute("aria-label", "Save to");
+    const message = el("p", "", "Finding your libraries…");
+    message.setAttribute("role", "status");
+    let ticket, trust = false;
+    const save = button("Save a copy", async () => {
+      const [target, library] = choices[picker.value];
+      save.disabled = true;
+      message.textContent = "Starting…";
+      try {
+        const step = async (from, request) => {
+          const { data, error } = await from.call(request);
+          if (error || !data) throw Error(error || "Unavailable");
+          return data;
+        };
+        ticket ??= await step(source, { op: "copy", id: item.id, ownerProfile: reference.owner.profileId });
+        const result = await step(target, { op: "copyTo", url: source.origin + ticket.url, name: ticket.name, library: library.id, trust });
+        if (result.trust) {
+          trust = true;
+          save.textContent = "Allow and save";
+          message.textContent = `${target.label} has not copied from ${result.trust} before. Allow it only if you trust that server.`;
+          return;
+        }
+        notice.textContent = `Copying “${item.title}” to ${target.label}. Follow it there under Video, Add-ons.`;
+        browse?.copied?.();
+        dialog.close();
+      } catch (error) {
+        message.textContent = error.message || "Unavailable";
+      } finally {
+        save.disabled = false;
+      }
+    });
+    save.disabled = true;
+    const choices = [];
+    dialog.append(el("h2", "", "Save a copy"), el("p", "", `${item.title} · ${source.label}`), picker, message);
+    const actions = el("div", "nf-controls");
+    actions.append(save, button("Cancel", () => dialog.close()));
+    dialog.append(actions);
+    dialog.onclose = () => dialog.remove();
+    picker.onchange = () => { trust = false; save.textContent = "Save a copy"; message.textContent = ""; };
+    root.append(dialog);
+    dialog.showModal();
+    Promise.all(targets.map(target => target.call({ op: "copyTargets" }).then(({ data }) => {
+      for (const library of data?.libraries || []) {
+        picker.add(new Option(target.label + " · " + library.name, choices.push([target, library]) - 1));
+      }
+    }).catch(() => {}))).then(() => {
+      save.disabled = !choices.length;
+      message.textContent = choices.length ? "" : "Add a library folder on your server first.";
+    });
+  }
+
   function card(group, variants, section) {
     const wrap = el("article", "nf-title");
     wrap.dataset.group = group.key;
@@ -200,6 +255,10 @@ export function combinedView(root, sources, controls, { batch, engine, state = {
     open.className = "nf-open";
     const picker = el("select");
     const save = button("", () => act("save"));
+    // Only to a library that does not have this title yet.
+    const copyTargets = () => selected && entries.get(selected.source.id)?.canCopy ?
+      sources.filter(s => entries.get(s.id)?.canSave && !variants.some(v => v.source === s)) : [];
+    const copy = button("", () => selected.item.type === "show" ? openShow(variants) : copyDialog(selected, copyTargets()));
     let selected;
     const prompt = new Option("Choose a source", "");
     prompt.disabled = true;
@@ -292,6 +351,8 @@ export function combinedView(root, sources, controls, { batch, engine, state = {
       save.hidden = !selected || item.type === "show";
       save.textContent = watchlist ? "− Watchlist" : "+ Watchlist";
       save.setAttribute("aria-pressed", String(!!watchlist));
+      copy.hidden = !copyTargets().length || item.type === "track";
+      copy.textContent = item.type === "show" ? "Save episodes" : "Save a copy";
       updateButtons();
     }
     wrap.append(open);
@@ -315,9 +376,9 @@ export function combinedView(root, sources, controls, { batch, engine, state = {
       const menu = el("details", "nf-card-actions");
       const trigger = el("summary", "", "···");
       trigger.setAttribute("aria-label", "More actions for " + variants[0].item.title);
-      menu.append(trigger, save);
+      menu.append(trigger, save, copy);
       wrap.append(menu);
-    } else wrap.append(save);
+    } else wrap.append(save, copy);
     choose(index);
     return wrap;
   }
@@ -527,6 +588,8 @@ export function combinedView(root, sources, controls, { batch, engine, state = {
             entry.owner ??= { serverId: source.coreId ?? source.id, profileId, session: source.session };
             entry.data = result.data;
             entry.profile = result.profile;
+            entry.canCopy = !!result.canCopy;
+            entry.canSave = !!result.canSave;
             if (request.op === "home") entry.version = result.version ?? "";
           }
         } else {

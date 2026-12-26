@@ -8,7 +8,7 @@
 | Host this device | Open media from folders you grant to the local server. It starts on this device only. |
 | Mesh | Use All libraries to browse this device together with paired remote libraries. Each source keeps its own media, permissions, progress and watchlist. |
 
-Mesh combines results on the client. It does not copy libraries, share credentials between servers or publish a remote library through the local host. To let another client reach this device, separately enable **LAN sharing** on a trusted network and approve the pairing code on the host. Keep LAN sharing off for local-only use.
+Mesh combines results on the client. It does not copy libraries by itself, share credentials between servers or publish a remote library through the local host. To let another client reach this device, separately enable **LAN sharing** on a trusted network and approve the pairing code on the host. Keep LAN sharing off for local-only use.
 
 ## Windows hybrid preview
 
@@ -33,6 +33,16 @@ For files on the TV or a USB drive, select **Device** and press OK, or choose **
 In the hosting-enabled app, open **Servers** in Settings, or choose **Host this device** on the initial TV connection screen. Choose **Add read-only library**, select a folder, choose **Start hosting**, then **Open local library** or **Mesh**. To use mesh, pair a remote library first. Use **Stop hosting and switch to Client only** when finished. Android hosting runs while Nerdflix is visible. It is unsuitable for unattended background service.
 
 Open **Libraries → All libraries** and select the profiles to include. TV keeps its PIN check on the owning server. The phone uses paired, unlocked adult device profiles and opens each title in that library's WebView. Add or remove a title using the Watchlist action for its source. From a phone title opened in All libraries, use Back to return to the native library list.
+
+## Save a copy
+
+**Save a copy** on a film or episode asks its server for a temporary link, then your own server fetches the original file into the library folder that you choose. **Save episodes** opens a series to choose from. It is available on the web, Windows and TV. The phone's All libraries has no admin libraries to save to.
+
+- The owner allows copying per profile in **Settings → Account & profiles → Allow copying**. It is off by default, and a kids profile can never copy. Turning it off stops copies in progress. Finished copies stay.
+- You need to be an admin or manager of the server that saves the file, and an admin allows each new server once. **Settings → My libraries → Servers you copy from** removes one.
+- The saving server connects to the other one itself, at the address that your app uses for it. If only your device has Tailscale, or the library is shared only on its own device, the copy cannot start.
+- Files arrive in checked pieces. A copy continues after a lost connection or a restart, and a stopped one keeps what has arrived until you choose **Retry** or **Clear** under **Video → Add-ons**.
+- Subtitles inside the file come along. Separate subtitle files do not.
 
 ## Shared behavior
 

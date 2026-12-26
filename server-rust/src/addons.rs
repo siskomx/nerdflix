@@ -27,8 +27,8 @@ pub const ARCHIVE: &str = "archive";
 pub const ARCHIVE_ROOT: &str = "https://archive.org/";
 /// Clients ask for the next page only after a full one.
 const PAGE: usize = 200;
-const MAX_SAVE: u64 = 200 << 30;
-const FULL: &str = "There is not enough free space in that library";
+pub const MAX_SAVE: u64 = 200 << 30;
+pub const FULL: &str = "There is not enough free space in that library";
 const SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
     .remove(b'_')
@@ -74,9 +74,16 @@ impl Addon {
         }
     }
 
-    pub async fn browse(&self, root: &Url, label: &str, page: usize) -> ApiResult<Vec<Value>> {
+    /// `all` adds archive.org videos without a license label.
+    pub async fn browse(
+        &self,
+        root: &Url,
+        label: &str,
+        page: usize,
+        all: bool,
+    ) -> ApiResult<Vec<Value>> {
         match self {
-            Self::Archive => archive_list(root, label, None, page).await,
+            Self::Archive => archive_list(root, label, None, page, all).await,
             Self::Remote(manifest) => {
                 let catalog = browsable(manifest)
                     .find(|catalog| label.is_empty() || catalog_label(catalog) == label);
@@ -109,9 +116,9 @@ impl Addon {
         }
     }
 
-    pub async fn search(&self, root: &Url, term: &str) -> ApiResult<Vec<Value>> {
+    pub async fn search(&self, root: &Url, term: &str, all: bool) -> ApiResult<Vec<Value>> {
         match self {
-            Self::Archive => archive_list(root, "", Some(term), 0).await,
+            Self::Archive => archive_list(root, "", Some(term), 0, all).await,
             Self::Remote(manifest) => {
                 let mut posts = Vec::new();
                 for catalog in catalogs(manifest)
@@ -219,7 +226,7 @@ fn clip(text: &str, limit: usize) -> String {
     text.trim().chars().take(limit).collect()
 }
 
-fn library_extension(name: &str) -> Option<String> {
+pub fn library_extension(name: &str) -> Option<String> {
     let extension = name.rsplit_once('.')?.1.to_ascii_lowercase();
     matches!(
         extension.as_str(),
@@ -230,7 +237,7 @@ fn library_extension(name: &str) -> Option<String> {
 
 // Internet Archive
 
-fn archive_query(label: &str, term: Option<&str>) -> String {
+fn archive_query(label: &str, term: Option<&str>, all: bool) -> String {
     let scope = COLLECTIONS
         .iter()
         .find(|(name, _)| *name == label)
@@ -260,9 +267,12 @@ fn archive_query(label: &str, term: Option<&str>) -> String {
     } else {
         format!(" AND (title:({words}) OR creator:({words}))")
     };
-    format!(
-        "mediatype:movies AND licenseurl:*creativecommons.org* AND -access-restricted-item:true AND ({scope}){words}"
-    )
+    let license = if all {
+        ""
+    } else {
+        "licenseurl:*creativecommons.org* AND "
+    };
+    format!("mediatype:movies AND {license}-access-restricted-item:true AND ({scope}){words}")
 }
 
 async fn archive_list(
@@ -270,12 +280,13 @@ async fn archive_list(
     label: &str,
     term: Option<&str>,
     page: usize,
+    all: bool,
 ) -> ApiResult<Vec<Value>> {
     let mut url = root
         .join("advancedsearch.php")
         .map_err(ApiError::internal)?;
     url.query_pairs_mut()
-        .append_pair("q", &archive_query(label, term))
+        .append_pair("q", &archive_query(label, term, all))
         .extend_pairs(
             ["identifier", "title", "year", "date", "description"].map(|name| ("fl[]", name)),
         )
@@ -304,6 +315,28 @@ fn archive_year(item: &Value) -> Option<String> {
         .iter()
         .filter_map(|field| first(&item[field]))
         .find_map(|text| YEAR.find(&text).map(|year| year.as_str().to_owned()))
+}
+
+/// The film's own name and year, without what uploaders add to them.
+pub fn film_name(title: &str, year: Option<i64>) -> (String, Option<i64>) {
+    static EXTRA: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\([^)]*\)|\[[^\]]*\]|\b(?:full (?:movie|film|length)|public domain|in color|colori[sz]ed|restored|1080p|720p|480p|hd)\b").unwrap()
+    });
+    // The upload form's year is sometimes that of the upload.
+    let named = YEAR
+        .find_iter(title)
+        .last()
+        .filter(|found| found.start() > 0)
+        .and_then(|found| found.as_str().parse().ok());
+    let mut name = EXTRA.replace_all(title, " ").into_owned();
+    if let Some(named) = named {
+        let text: String = i64::to_string(&named);
+        if let Some(short) = name.trim_end().strip_suffix(&text) {
+            name = short.into();
+        }
+    }
+    let name = name.trim_matches(|ch: char| !ch.is_alphanumeric() && ch != '!' && ch != '?');
+    (name.into(), named.or(year))
 }
 
 fn license_name(url: &str) -> String {
@@ -675,9 +708,9 @@ pub async fn remote_item(addons: &[(String, Url, Value)], key: &str) -> ApiResul
 // Saving to a library
 
 #[derive(Default)]
-struct Progress {
-    done: AtomicU64,
-    total: AtomicU64,
+pub struct Progress {
+    pub done: AtomicU64,
+    pub total: AtomicU64,
 }
 
 struct Save {
@@ -685,6 +718,8 @@ struct Save {
     title: String,
     state: &'static str,
     error: Option<String>,
+    /// Set for a copy from another server, which can continue later.
+    copy: Option<i64>,
     progress: Arc<Progress>,
     task: Option<tokio::task::AbortHandle>,
 }
@@ -705,18 +740,38 @@ impl Saves {
                 .map(|(id, save)| json!({
                     "id": id, "item": save.item, "title": save.title, "state": save.state, "error": save.error,
                     "done": save.progress.done.load(Relaxed), "total": save.progress.total.load(Relaxed),
+                    "canRetry": save.copy.is_some() && save.state == "failed",
                 }))
                 .collect::<Vec<_>>()
         )
     }
 
     /// Stops a download, or clears a finished one. An unfinished file is removed with its task.
-    pub fn remove(&self, id: u64) -> bool {
-        let removed = self.list.lock().unwrap().remove(&id);
-        if let Some(task) = removed.as_ref().and_then(|save| save.task.as_ref()) {
+    /// Gives the copy that it belonged to, if any.
+    pub async fn remove(&self, id: u64) -> Option<Option<i64>> {
+        let removed = self.list.lock().unwrap().remove(&id)?;
+        if let Some(task) = removed.task {
             task.abort();
+            // It may be in the middle of a write. Its file can only be removed afterwards.
+            for _ in 0..100 {
+                if task.is_finished() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
         }
-        removed.is_some()
+        // One that has just finished has nothing left to continue or remove.
+        Some(removed.copy.filter(|_| removed.state != "saved"))
+    }
+
+    /// The copy behind a stopped entry. Starting it again replaces the entry.
+    pub fn stopped_copy(&self, id: u64) -> Option<i64> {
+        self.list
+            .lock()
+            .unwrap()
+            .get(&id)
+            .filter(|save| save.state == "failed")?
+            .copy
     }
 
     fn update(&self, id: u64, state: &'static str, error: Option<String>) {
@@ -745,6 +800,23 @@ pub fn start_save(
     name: String,
     staged: scanner::Staged,
 ) -> ApiResult<u64> {
+    queue(state, item, title, None, move |progress| async move {
+        download(url, name, staged, &progress).await
+    })
+}
+
+/// Runs `work` when its turn comes, then adds what it saved to the library.
+pub fn queue<F, Run>(
+    state: &Shared,
+    item: String,
+    title: String,
+    copy: Option<i64>,
+    work: F,
+) -> ApiResult<u64>
+where
+    F: FnOnce(Arc<Progress>) -> Run + Send + 'static,
+    Run: Future<Output = Result<(), String>> + Send,
+{
     let mut list = state.saves.list.lock().unwrap();
     let busy = |save: &&Save| matches!(save.state, "queued" | "saving");
     if list
@@ -754,13 +826,18 @@ pub fn start_save(
     {
         return Err(ApiError::bad("This is already being saved"));
     }
-    if list.values().filter(busy).count() >= 50 {
+    if copy.is_some() {
+        // Its file is already partly here, so a full list must not turn it away.
+        list.retain(|_, save| save.copy != copy);
+    } else if list.values().filter(busy).count() >= 50 {
         return Err(ApiError::rate("Too many downloads are waiting"));
     }
     while list.len() >= 60 {
         let Some(old) = list
             .iter()
-            .find(|(_, save)| save.state == "saved" || save.state == "failed")
+            .find(|(_, save)| {
+                save.state == "saved" || (save.state == "failed" && save.copy.is_none())
+            })
             .map(|(id, _)| *id)
         else {
             break;
@@ -776,12 +853,13 @@ pub fn start_save(
                 // One at a time, to leave the connection free for playback.
                 let _turn = state.saves.turn.lock().await;
                 state.saves.update(id, "saving", None);
-                download(url, name, staged, &progress).await
+                work(progress).await
             };
             match result {
                 Ok(()) => {
                     let _ = scanner::rescan(&state).await;
                     state.saves.update(id, "saved", None);
+                    crate::metadata::update(&state).await;
                 }
                 Err(error) => state.saves.update(id, "failed", Some(error)),
             }
@@ -794,6 +872,7 @@ pub fn start_save(
             title,
             state: "queued",
             error: None,
+            copy,
             progress,
             task: Some(task.abort_handle()),
         },
@@ -902,9 +981,11 @@ async fn download(
                     progress.done.store(done, Relaxed);
                 }
                 Ok(None) if done > 0 && (total == 0 || done == total) => {
+                    // Syncing alone does not report a write that failed just before it.
+                    file.flush().await.map_err(write)?;
                     file.sync_all().await.map_err(write)?;
                     drop(file);
-                    return scanner::place(path, folder, name)
+                    return scanner::place(path, folder, name, false)
                         .await
                         .map(|_| ())
                         .map_err(|_| "Could not add the file to the library".into());
@@ -938,15 +1019,49 @@ mod tests {
 
     #[test]
     fn archive_queries_keep_typed_text_out_of_the_syntax() {
-        let query = archive_query("Film noir", Some("D.O.A. OR collection:(x) \"NOT\""));
+        let query = archive_query("Film noir", Some("D.O.A. OR collection:(x) \"NOT\""), false);
+        assert!(query.contains("licenseurl:"));
+        assert!(!archive_query("Film noir", None, true).contains("licenseurl:"));
         assert!(query.contains("collection:Film_Noir"));
         assert!(!query.contains("feature_films"));
         assert!(query.ends_with(
             "(title:(d AND o AND a AND or AND collection AND x AND not) OR creator:(d AND o AND a AND or AND collection AND x AND not))"
         ));
-        assert!(archive_query("", None).contains("feature_films"));
-        assert!(!archive_query("", None).contains("prelinger"));
-        assert!(archive_query("", Some("x")).contains("prelinger"));
+        assert!(archive_query("", None, false).contains("feature_films"));
+        assert!(!archive_query("", None, false).contains("prelinger"));
+        assert!(archive_query("", Some("x"), false).contains("prelinger"));
+    }
+
+    #[test]
+    fn film_names_lose_what_uploaders_add() {
+        for (title, year, name, found) in [
+            (
+                "House on Haunted Hill",
+                Some(1959),
+                "House on Haunted Hill",
+                Some(1959),
+            ),
+            (
+                "Night of the Living Dead (1968) [HD]",
+                Some(2014),
+                "Night of the Living Dead",
+                Some(1968),
+            ),
+            ("Charade - Full Movie - 1963", None, "Charade", Some(1963)),
+            ("1984", None, "1984", None),
+        ] {
+            assert_eq!(film_name(title, year), (name.to_owned(), found), "{title}");
+        }
+        let film = |title: &str, date: &str| json!({"title": title, "release_date": date});
+        let results = [
+            film("The Fast and the Furious", "2001-06-22"),
+            film("The Fast and the Furious", "1954-11-01"),
+        ];
+        let same = crate::metadata::same_film;
+        let old = same(&results, "The Fast And The Furious", Some(1955)).unwrap();
+        assert_eq!(old["release_date"], "1954-11-01");
+        assert!(same(&results, "The Fast And The Furious", None).is_none());
+        assert!(same(&results, "Fast", Some(2001)).is_none());
     }
 
     #[test]

@@ -152,6 +152,18 @@
   .nf-card-actions:not([open]):not(:focus-within) { opacity: 0; }
   .nf-title:hover .nf-card-actions { opacity: 1; }
 }
+.nf-copy {
+  margin: auto;
+  width: min(440px, calc(100vw - 32px));
+  padding: 20px;
+  color: inherit;
+  background: var(--nf-bg);
+  border: 1px solid #fff3;
+  border-radius: 14px;
+}
+.nf-copy::backdrop { background: #000a; }
+.nf-copy h2 { margin-top: 0; }
+.nf-copy select { width: 100%; }
 .nf-management { margin-top: 22px; color: var(--nf-muted); }
 .nf-management summary { cursor: pointer; }
 @media (max-width: 1020px) {

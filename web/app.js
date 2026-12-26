@@ -6,7 +6,7 @@ import { allLibraries, approveLibrary, libraryLinkAllowed, manageLinkedServers }
 import { browserBatch } from "./library-engine.js";
 import { askLangs, browserPanel, languagesPanel, vpnPanel } from "./profile-tools.js";
 import { loadProfileLook, profileLook, updateProfileLook } from "./profile-state.js";
-import { webVideo, webSourcesPanel } from "./webvideo.js";
+import { copyServersPanel, webVideo, webSourcesPanel } from "./webvideo.js";
 import { deviceLibrary } from "./device-library.js";
 import { eqState, levelingOn, setEq, setLeveling } from "./audiofx.js";
 import { BANDS, PRESETS, simpleToBands } from "./eq.js";
@@ -1495,6 +1495,7 @@ const views = {
       mgr && !embedded ? await optional(() => librariesPanel(arg === "add-library")) : null,
       mgr && can("writableMedia") ? await optional(uploadPanel) : null,
       admin ? await optional(() => webSourcesPanel(session, can("platformHelpers"))) : null,
+      admin && can("writableMedia") ? await optional(() => copyServersPanel(session)) : null,
       admin && !embedded ? await optional(() => trashPanel(session)) : null,
       issues && issuesPanel(issues), mgr && can("admin") ? duplicatesPanel() : null),
     tab("Servers & devices", pairPanel, serverSettings(allowed, host, session, setLeave),
@@ -2020,7 +2021,7 @@ function profilesPanel(profiles) {
       btn("Picture", "pill", (e) => { const row = e.currentTarget.closest(".ep"), open = row.nextElementSibling?.classList.contains("apickrow");
         if (open) return row.nextElementSibling.remove();
         row.after(h("div", { class: "apickrow" }, avatarPicker(p.avatar, async (k) => { await api("/api/profiles/" + p.id, { method: "PUT", body: { avatar: k } }); await profileSwitcher({ kind: "admin" }); route(); }))); }),
-      h("span", { class: "ed" }, p.id === 1 ? "Admin" : [p.kids ? "Kids" : "Full", p.maxRating && `up to ${p.maxRating}`, p.maxStreams && `${p.maxStreams} at once`, p.maxHeight && `max ${p.maxHeight}p`, p.hoursFrom != null && `${p.hoursFrom}:00-${p.hoursTo}:00`, p.screenTime && `${p.screenTime.leftMinutes} of ${p.screenTime.limitMinutes} min left today`, p.types && p.types.map((t) => TYPE_NAMES[t]).join(", "), p.libraryIds && `${p.libraryIds.length} ${p.libraryIds.length === 1 ? "library" : "libraries"} only`].filter(Boolean).join(" · ")),
+      h("span", { class: "ed" }, p.id === 1 ? "Admin" : [p.kids ? "Kids" : "Full", p.canCopy && !p.kids && "can save copies", p.maxRating && `up to ${p.maxRating}`, p.maxStreams && `${p.maxStreams} at once`, p.maxHeight && `max ${p.maxHeight}p`, p.hoursFrom != null && `${p.hoursFrom}:00-${p.hoursTo}:00`, p.screenTime && `${p.screenTime.leftMinutes} of ${p.screenTime.limitMinutes} min left today`, p.types && p.types.map((t) => TYPE_NAMES[t]).join(", "), p.libraryIds && `${p.libraryIds.length} ${p.libraryIds.length === 1 ? "library" : "libraries"} only`].filter(Boolean).join(" · ")),
       p.id === 1 ? null : btn("Limits", "pill", async () => {
         const ask = (q, cur) => { const v = prompt(q, cur ?? ""); return v === null ? undefined : v.trim() === "" ? null : Number(v); };
         const streams = ask(`${p.name}: most devices playing at once (empty = no limit)`, p.maxStreams); if (streams === undefined) return;
@@ -2040,6 +2041,9 @@ function profilesPanel(profiles) {
           boxes.map((l) => h("label", null, l.box, " " + l.name)),
           btn("Save", "primary", () => save(boxes.filter((l) => l.box.checked).map((l) => l.id))),
           btn("All, also new ones", "", () => save(null)))); }),
+      p.id === 1 || p.kids ? null : btn(p.canCopy ? "Stop copying" : "Allow copying", "pill", async () => {
+        if (!p.canCopy && !confirm(`Let ${p.name} save copies of your films and episodes on their own Nerdflix server? Finished copies stay there, even if you stop this later.`)) return;
+        try { await api("/api/profiles/" + p.id, { method: "PUT", body: { canCopy: !p.canCopy } }); toast("Saved"); route(); } catch (e) { toast(e.message); } }),
       p.id === 1 ? null : btn("Invite", "pill", async () => {
         const hrs = Number(prompt(`Invite link for ${p.name}. Valid for how many hours?`, "72"));
         if (!hrs) return;

@@ -43,6 +43,7 @@ For builds from this branch, open **Servers** and choose how to use Nerdflix.
 - **Connect to a server** finds an existing library or lets you enter its address.
 - **Share media from this PC** opens the folder picker or starts your saved library. To share with a TV or phone, choose **Enable home network sharing** on a trusted network and approve the device code. Keep the app running.
 - **Combine libraries** opens **All libraries** so you can browse your paired servers together.
+- **Save a copy** in All libraries saves a film or episode from a linked server in your own library. The other server's admin allows it per profile in **Settings → Account & profiles**, and your server must be able to reach theirs.
 
 In the Windows installer, choose **Host this device** or **Mesh**, then **Save mode** and **Start hosting**.
 
@@ -126,7 +127,7 @@ Scanning uses the Rust server's private IPv4 network. Enable multicast between t
 
 Open **Video → Add-ons**. An admin turns on the **Internet Archive** with one click, or adds other add-ons in **Settings → My libraries → Add-ons**.
 
-- **Internet Archive:** curated film, TV and cartoon collections, limited to items that their uploader marked as public domain or Creative Commons. The uploader sets that label, so check the item page if it matters.
+- **Internet Archive:** curated film, TV and cartoon collections, limited to items that their uploader marked as public domain or Creative Commons. The uploader sets that label, so check the item page if it matters. With a TMDB key, films that match by name and year get their poster and description. **Show everything** adds uploads without a label, whose rights are unclear.
 - **Other add-ons:** paste a link in the open Stremio add-on format (`https://…/manifest.json`). Only direct http(s) video links play. Torrents, and add-ons on private network addresses, are not supported. Add-ons run no code on the server.
 - **Save to library:** admins and managers can download a video into a writable library folder. Downloads run one at a time and resume after a dropped connection, but not after a server restart.
 

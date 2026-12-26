@@ -97,6 +97,33 @@ pub(crate) fn link_profile(db: &Connection, link: u64) -> rusqlite::Result<Optio
     .optional()
 }
 
+/// The device behind a link, as it would be if it signed in now.
+pub(crate) fn link_principal(db: &Connection, link: u64) -> rusqlite::Result<Option<Principal>> {
+    db.query_row(
+        "SELECT id, profile_id, admin FROM devices WHERE token_hash >= ?1 AND token_hash < ?1 || 'g'",
+        [format!("{link:016x}")],
+        |row| {
+            let (role, profile) = role_of(row.get(2)?, row.get(1)?);
+            Ok(Principal {
+                role,
+                profile,
+                id: Some(row.get(0)?),
+                root: None,
+                link: Some(link),
+            })
+        },
+    )
+    .optional()
+}
+
+fn role_of(admin: i64, profile: i64) -> (Role, i64) {
+    match admin {
+        0 => (Role::Device, profile),
+        2 => (Role::Manager, 1),
+        _ => (Role::Admin, 1),
+    }
+}
+
 pub(crate) fn link_active(db: &Connection, link: u64) -> rusqlite::Result<bool> {
     db.query_row(
         "SELECT EXISTS(SELECT 1 FROM devices WHERE token_hash >= ?1 AND token_hash < ?1 || 'g')",
@@ -202,11 +229,7 @@ impl Auth {
                 params![now, id],
             )?;
         }
-        let (role, profile) = match admin {
-            0 => (Role::Device, profile_id),
-            2 => (Role::Manager, 1),
-            _ => (Role::Admin, 1),
-        };
+        let (role, profile) = role_of(admin, profile_id);
         Ok(Some(Principal {
             role,
             profile,
@@ -323,6 +346,26 @@ impl Auth {
         expiration: i64,
     ) -> String {
         self.sign_link(viewer.link, &format!("live-ts.{channel}.{expiration}"))
+    }
+
+    /// Lets another server fetch one file. It opens nothing else.
+    pub(crate) fn sign_copy(&self, viewer: Principal, id: i64, expiration: i64) -> String {
+        self.sign_link(viewer.link, &format!("copy.{id}.{expiration}"))
+    }
+
+    pub(crate) fn verify_copy(
+        &self,
+        db: &Connection,
+        id: i64,
+        expiration: i64,
+        signature: &str,
+    ) -> rusqlite::Result<bool> {
+        self.verify_link(
+            db,
+            &format!("copy.{id}.{expiration}"),
+            expiration,
+            signature,
+        )
     }
 
     fn sign_link(&self, link: Option<u64>, message: &str) -> String {

@@ -12,6 +12,7 @@ mod casting;
 mod catalog;
 mod connect;
 mod content;
+mod copies;
 mod db;
 mod direct;
 mod extras;

@@ -54,6 +54,12 @@ pub fn routes(api: &mut Api) {
         Adults,
         delete(remove_save),
     );
+    api.route(
+        "/web/saves/{id}/retry",
+        Method::POST,
+        Adults,
+        post(retry_save),
+    );
     api.route("/web/{id}/save", Method::POST, Adults, post(save));
     api.route("/web/{id}", Method::GET, Adults, get(detail));
     api.route("/web/{id}/playback", Method::POST, Adults, post(play));
@@ -320,6 +326,10 @@ impl Post {
 fn card(mut row: Value) -> Value {
     let id = row["id"].as_i64().unwrap_or_default();
     row["id"] = json!(format!("w{id}"));
+    if let Some(fields) = row.as_object_mut() {
+        fields.remove("tmdb_id");
+        fields.remove("info");
+    }
     if !row["poster"].is_null() {
         row["poster"] = json!(format!("/api/webart/w{id}.img"));
     }
@@ -512,6 +522,7 @@ struct Browse {
     q: Option<String>,
     source: Option<i64>,
     manage: Option<String>,
+    all: Option<String>,
 }
 
 fn parse_posts(raw: &Value, root: &Url) -> Vec<Post> {
@@ -612,7 +623,10 @@ async fn items(
     {
         let root = source.root()?;
         let page = query.page.unwrap_or(0).min(1000);
-        let posts = parse_posts(&json!(addon.browse(&root, &cat, page).await?), &root);
+        let posts = parse_posts(
+            &json!(addon.browse(&root, &cat, page, query.all.is_some()).await?),
+            &root,
+        );
         return Ok(Json(json!(save_posts(state, source, posts).await?)));
     }
     with_db(state, move |db, _| {
@@ -656,6 +670,7 @@ async fn search(State(state): State<Shared>, Query(query): Query<Browse>) -> Api
         return Ok(Json(json!([])));
     }
     let only = query.source;
+    let all = query.all.is_some();
     let (sources, cached) = with_db(state.clone(), {
         let q = q.clone();
         move |db, _| {
@@ -673,6 +688,7 @@ async fn search(State(state): State<Shared>, Query(query): Query<Browse>) -> Api
                 "SELECT id, key, title, year, rating, poster, type FROM webvideo_items
                 WHERE instr(lower(title),lower(?1)) > 0 AND COALESCE(type,'') <> 'episodes'
                 AND (?2 IS NULL OR source_id=?2)
+                AND source_id NOT IN (SELECT id FROM webvideo_sources WHERE file='archive')
                 ORDER BY title COLLATE NOCASE, id LIMIT 100",
                 params![q, only],
             )?;
@@ -692,7 +708,7 @@ async fn search(State(state): State<Shared>, Query(query): Query<Browse>) -> Api
                 Some(addon) => {
                     let root = source.root()?;
                     let limit = Duration::from_secs(if only.is_some() { 12 } else { 6 });
-                    tokio::time::timeout(limit, addon.search(&root, &q))
+                    tokio::time::timeout(limit, addon.search(&root, &q, all))
                         .await
                         .unwrap_or_else(|_| Err(ApiError::upstream("The add-on timed out")))
                         .map(|posts| json!(posts))
@@ -755,6 +771,67 @@ async fn addon_detail(state: &Shared, source: &Source, key: &str) -> ApiResult<D
     addons::remote_item(&addons, key).await
 }
 
+/// What TMDB knows about an Internet Archive film, looked up once. `full` also gets its details.
+async fn film_info(state: &Shared, id: i64, full: bool) -> ApiResult<Value> {
+    let (row, key) = with_db(state.clone(), move |db, _| {
+        let row = rows(
+            db,
+            "SELECT i.title, i.year, i.tmdb_id, i.info FROM webvideo_items i
+             JOIN webvideo_sources s ON s.id=i.source_id WHERE i.id=?1 AND s.file='archive'",
+            [id],
+        )?
+        .pop();
+        Ok((row, crate::metadata::key(db)?))
+    })
+    .await?;
+    let (Some(row), Some(key)) = (row, key) else {
+        return Ok(Value::Null);
+    };
+    let mut info: Value = row["info"]
+        .as_str()
+        .and_then(|info| serde_json::from_str(info).ok())
+        .unwrap_or_default();
+    let mut film = row["tmdb_id"].as_i64();
+    if film.is_none() {
+        let (title, year) =
+            addons::film_name(row["title"].as_str().unwrap_or(""), row["year"].as_i64());
+        let mut found = Value::Null;
+        // The year finds old films that newer ones with the same name would crowd out.
+        for wanted in [year, year.map(|year| year - 1), None] {
+            if title.is_empty() || (wanted.is_none() && year.is_some()) {
+                continue;
+            }
+            let results = crate::metadata::search_tmdb(&key, false, &title, wanted).await?;
+            if let Some(same) = crate::metadata::same_film(&results, &title, year) {
+                found = same.clone();
+                break;
+            }
+        }
+        film = Some(found["id"].as_i64().unwrap_or(0));
+        info = json!({"poster": found["poster_path"]});
+        keep_info(state, id, film, &info).await?;
+    }
+    if let Some(film) = film.filter(|film| full && *film > 0 && info["genres"].is_null()) {
+        let source = crate::metadata::get_details(&key, false, film).await?;
+        info = crate::metadata::parse_details(&source);
+        info["year"] = json!(crate::metadata::year(&source));
+        keep_info(state, id, Some(film), &info).await?;
+    }
+    Ok(info)
+}
+
+async fn keep_info(state: &Shared, id: i64, film: Option<i64>, info: &Value) -> ApiResult<()> {
+    let info = info.to_string();
+    with_db(state.clone(), move |db, _| {
+        db.execute(
+            "UPDATE webvideo_items SET tmdb_id=?1, info=?2 WHERE id=?3",
+            params![film, info, id],
+        )?;
+        Ok(())
+    })
+    .await
+}
+
 async fn describe_addon(state: &Shared, source: Source, row: Value, manager: bool) -> ApiResult {
     let key = row["key"].as_str().ok_or_else(ApiError::missing)?;
     let found = addon_detail(state, &source, key).await?;
@@ -772,12 +849,39 @@ async fn describe_addon(state: &Shared, source: Source, row: Value, manager: boo
             seasons.push(json!({"season": season, "episodes": episodes}));
         }
     }
+    let item = row["id"].as_i64().unwrap_or_default();
     let mut data = card(row);
     if let Some(fields) = data.as_object_mut() {
         fields.remove("source_id");
     }
     if let Some(overview) = found.overview {
         data["overview"] = json!(overview.chars().take(5000).collect::<String>());
+    }
+    if matches!(source.addon, Some(Addon::Archive)) {
+        data["unlabelled"] = json!(found.license.is_none());
+        // TMDB being away must not hide the film.
+        let info = film_info(state, item, true).await.unwrap_or_default();
+        if let Some(overview) = info["overview"].as_str() {
+            data["notes"] = data["overview"].take();
+            data["overview"] = json!(overview);
+        }
+        for name in ["rating", "year"] {
+            if !info[name].is_null() {
+                data[name] = info[name].clone();
+            }
+        }
+        for name in ["genres", "runtimeMin"] {
+            data[name] = info[name].clone();
+        }
+        data["cast"] = json!(
+            info["cast"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|person| person["name"].as_str())
+                .take(6)
+                .collect::<Vec<_>>()
+        );
     }
     data["servers"] = json!(
         found
@@ -835,6 +939,12 @@ async fn save(
     if found.separate {
         title = format!("{title} - {}", stream.name);
         year = None;
+    } else if let Ok(info) = film_info(&state, item, true).await
+        && let Some(name) = info["title"].as_str().filter(|name| !name.is_empty())
+    {
+        // The library then finds the same poster and description.
+        title = name.into();
+        year = info["year"].as_i64().or(year);
     }
     let name = addons::file_name(&title, year, &extension)?;
     let staged = crate::scanner::stage(&state, library).await?;
@@ -854,11 +964,22 @@ async fn remove_save(
     Path(id): Path<u64>,
 ) -> ApiResult {
     crate::account::library_only(p)?;
-    if state.saves.remove(id) {
-        Ok(ok())
-    } else {
-        Err(ApiError::missing())
+    if let Some(copy) = state.saves.remove(id).await.ok_or_else(ApiError::missing)? {
+        crate::copies::forget(&state, copy).await?;
     }
+    Ok(ok())
+}
+
+async fn retry_save(
+    State(state): State<Shared>,
+    Extension(p): Extension<Principal>,
+    Path(id): Path<u64>,
+) -> ApiResult {
+    crate::account::library_only(p)?;
+    let copy = state.saves.stopped_copy(id).ok_or_else(ApiError::missing)?;
+    Ok(Json(
+        json!({"id": crate::copies::queue(&state, copy).await?}),
+    ))
 }
 
 fn web_id(value: &str) -> ApiResult<i64> {
@@ -1057,6 +1178,12 @@ async fn play(
 
 async fn art(State(state): State<Shared>, Path(file): Path<String>) -> ApiResult<Response> {
     let id = web_id(file.split('.').next().unwrap_or(""))?;
+    let info = film_info(&state, id, false).await;
+    // A lookup that failed is tried again soon.
+    let age = if info.is_ok() { 86_400 } else { 300 };
+    let poster = info.unwrap_or_default()["poster"]
+        .as_str()
+        .map(|path| format!("https://image.tmdb.org/t/p/w342{path}"));
     let url = with_db(state.clone(), move |db, _| {
         let value: Option<String> = db
             .query_row(
@@ -1066,7 +1193,8 @@ async fn art(State(state): State<Shared>, Path(file): Path<String>) -> ApiResult
             )
             .optional()?
             .flatten();
-        value
+        poster
+            .or(value)
             .and_then(|url| network::http_url(&url).ok())
             .ok_or_else(ApiError::missing)
     })
@@ -1095,8 +1223,8 @@ async fn art(State(state): State<Shared>, Path(file): Path<String>) -> ApiResult
     let kind = image_type(&bytes).ok_or_else(ApiError::missing)?;
     Ok((
         [
-            ("content-type", kind),
-            ("cache-control", "public, max-age=86400"),
+            ("content-type", kind.to_owned()),
+            ("cache-control", format!("public, max-age={age}")),
         ],
         bytes,
     )

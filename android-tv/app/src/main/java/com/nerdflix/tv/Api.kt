@@ -771,11 +771,11 @@ object Api {
     internal suspend fun webKinds(owner: PlaybackOwner, source: Int): List<String> =
         json.decodeFromString(browse(owner, "/api/web/sources/$source/kinds"))
 
-    internal suspend fun webItems(owner: PlaybackOwner, source: Int, category: String, page: Int): List<WebCard> =
-        json.decodeFromString(browse(owner, "/api/web/sources/$source/items?page=$page&cat=" + enc(category)))
+    internal suspend fun webItems(owner: PlaybackOwner, source: Int, category: String, page: Int, all: Boolean): List<WebCard> =
+        json.decodeFromString(browse(owner, "/api/web/sources/$source/items?page=$page&cat=" + enc(category) + if (all) "&all=1" else ""))
 
-    internal suspend fun webSearch(owner: PlaybackOwner, term: String): List<WebCard> =
-        json.decodeFromString(browse(owner, "/api/web/search?q=" + enc(term)))
+    internal suspend fun webSearch(owner: PlaybackOwner, term: String, all: Boolean): List<WebCard> =
+        json.decodeFromString(browse(owner, "/api/web/search?q=" + enc(term) + if (all) "&all=1" else ""))
 
     internal suspend fun webDoc(owner: PlaybackOwner, id: String): WebDoc =
         json.decodeFromString(browse(owner, "/api/web/" + enc(id)))

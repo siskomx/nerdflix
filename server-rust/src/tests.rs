@@ -1996,3 +1996,203 @@ async fn addons_list_describe_and_save_without_revealing_their_links() {
     .await;
     assert_eq!(call("GET", "/api/web/saves", None).await, json!([]));
 }
+
+#[tokio::test]
+async fn a_film_is_copied_from_another_server_with_permission_only() {
+    use axum::response::IntoResponse;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    // The server with the film. Its second answer arrives damaged and its third not at all.
+    let there = TempDir::new().unwrap();
+    let from = app_state(&there);
+    let film: Vec<u8> = (0..20_000_000_u32).map(|n| (n % 251) as u8).collect();
+    std::fs::write(there.path().join("test.mp4"), &film).unwrap();
+    let source = http::router(from.clone(), there.path().into());
+    let hits = std::sync::Arc::new(AtomicUsize::new(0));
+    let served = source.clone().layer(axum::middleware::from_fn({
+        let hits = hits.clone();
+        move |req: Request<Body>, next: axum::middleware::Next| {
+            let hits = hits.clone();
+            async move {
+                let hit = hits.fetch_add(1, Ordering::SeqCst);
+                let answer = next.run(req).await;
+                match hit {
+                    1 => {
+                        let (parts, body) = answer.into_parts();
+                        let mut bytes = to_bytes(body, 9 << 20).await.unwrap().to_vec();
+                        bytes[5] ^= 1;
+                        Response::from_parts(parts, Body::from(bytes))
+                    }
+                    2 => StatusCode::BAD_GATEWAY.into_response(),
+                    _ => answer,
+                }
+            }
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let site = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, served).await.unwrap() });
+
+    // Copying is off until the admin allows it, and never for a child.
+    let profile = new_profile(&source).await;
+    let (guest, _) = pair(&source, profile).await;
+    let ask = || request(&source, "GET", "/api/media/1/copy", Some(&guest), None);
+    let set = async |body: Value| {
+        let path = format!("/api/profiles/{profile}");
+        let changed = request(&source, "PUT", &path, Some("test-admin"), Some(body)).await;
+        json_body(changed, StatusCode::OK).await
+    };
+    assert_eq!(ask().await.status(), StatusCode::FORBIDDEN);
+    assert_eq!(set(json!({"canCopy": true})).await["canCopy"], true);
+    set(json!({"kids": true})).await;
+    assert_eq!(ask().await.status(), StatusCode::FORBIDDEN);
+    set(json!({"kids": false})).await;
+    let me = request(&source, "GET", "/api/me", Some(&guest), None).await;
+    assert_eq!(json_body(me, StatusCode::OK).await["canCopy"], true);
+    let ticket = json_body(ask().await, StatusCode::OK).await;
+    assert_eq!(ticket["name"], "The Fixture.mp4");
+    let link = ticket["url"].as_str().unwrap().to_owned();
+    // The link opens its own file as a copy, and nothing else.
+    let status = async |url: String| request(&source, "GET", &url, None, None).await.status();
+    assert_eq!(status(format!("{link}&block=0")).await, StatusCode::OK);
+    let stream = link.replace("/copy/", "/stream/");
+    assert_eq!(status(stream).await, StatusCode::UNAUTHORIZED);
+    let other = link.replace("/copy/1?", "/copy/2?");
+    assert_eq!(
+        status(format!("{other}&block=0")).await,
+        StatusCode::UNAUTHORIZED
+    );
+
+    let here = TempDir::new().unwrap();
+    let films = here.path().join("films");
+    std::fs::create_dir(&films).unwrap();
+    let to = app_state(&here);
+    to.db
+        .lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO libraries(id, name, path) VALUES (7, 'Films', ?)",
+            [films.to_str().unwrap()],
+        )
+        .unwrap();
+    let target = http::router(to.clone(), here.path().into());
+    let call = async |method: &str, path: &str, body: Option<Value>| {
+        json_body(
+            request(&target, method, path, Some("test-admin"), body).await,
+            StatusCode::OK,
+        )
+        .await
+    };
+    let settled = async || {
+        for _ in 0..400 {
+            let saves = call("GET", "/api/web/saves", None).await;
+            if matches!(saves[0]["state"].as_str(), Some("saved" | "failed")) {
+                return saves[0].clone();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        panic!("the copy did not settle");
+    };
+    let mut wish = json!({"url": format!("{site}{link}"), "name": ticket["name"], "library": 7});
+    // A new server needs the admin's agreement first.
+    let first = call("POST", "/api/copies", Some(wish.clone())).await;
+    assert_eq!(first, json!({"trust": site}));
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+    wish["trust"] = json!(true);
+
+    // Losing the permission stops it. Getting it back continues it.
+    set(json!({"canCopy": false})).await;
+    call("POST", "/api/copies", Some(wish.clone())).await;
+    let stopped = settled().await;
+    assert_eq!(
+        (&stopped["state"], &stopped["canRetry"]),
+        (&json!("failed"), &json!(true))
+    );
+    set(json!({"canCopy": true})).await;
+    let retry = format!("/api/web/saves/{}/retry", stopped["id"]);
+    call("POST", &retry, None).await;
+    let saved = settled().await;
+    assert_eq!(saved["state"], "saved", "{saved}");
+    assert!(std::fs::read(films.join("The Fixture.mp4")).unwrap() == film);
+    assert_eq!(std::fs::read_dir(&films).unwrap().count(), 1);
+    // One refused, one damaged, one failed, and the three good blocks.
+    assert_eq!(hits.load(Ordering::SeqCst), 6);
+    assert_eq!(
+        request(
+            &target,
+            "POST",
+            "/api/copies",
+            Some("test-admin"),
+            Some(wish)
+        )
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    // After a restart, a copy goes on from the blocks that it already has.
+    std::fs::remove_file(films.join("The Fixture.mp4")).unwrap();
+    let folder = crate::scanner::stage(&to, 7).await.unwrap().folder;
+    let block = request(&source, "GET", &format!("{link}&block=0"), None, None).await;
+    let version = block.headers()["x-copy-version"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    to.db
+        .lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO copies (id, key, url, name, library, folder, version) VALUES (90, 'k', ?, 'Again.mp4', 7, ?, ?)",
+            params![
+                format!("{site}{link}"),
+                folder.to_str().unwrap(),
+                version
+            ],
+        )
+        .unwrap();
+    std::fs::write(films.join(".copy-90.part"), &film[..(8 << 20) + 99]).unwrap();
+    let id = call("GET", "/api/web/saves", None).await[0]["id"].clone();
+    call("DELETE", &format!("/api/web/saves/{id}"), None).await;
+    crate::copies::resume(&to).await.unwrap();
+    let again = settled().await;
+    assert_eq!(again["state"], "saved", "{again}");
+    assert!(std::fs::read(films.join("Again.mp4")).unwrap() == film);
+    assert_eq!(hits.load(Ordering::SeqCst), 8);
+
+    // A copy that was named just before the server stopped is not fetched again.
+    let half = async |id: i64, name: &str, bytes: Option<&[u8]>| {
+        to.db
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO copies (id, key, url, name, library, folder, version) VALUES (?, ?, ?, ?, 7, ?, ?)",
+                params![id, format!("k{id}"), format!("{site}{link}"), name, folder.to_str().unwrap(), version],
+            )
+            .unwrap();
+        if let Some(bytes) = bytes {
+            std::fs::write(films.join(format!(".copy-{id}.part")), bytes).unwrap();
+        }
+        crate::copies::queue(&to, id).await.unwrap();
+        settled().await
+    };
+    assert_eq!(half(91, "Again.mp4", None).await["state"], "saved");
+    assert_eq!(std::fs::read_dir(&films).unwrap().count(), 1);
+    assert_eq!(hits.load(Ordering::SeqCst), 8);
+
+    // The film became shorter than what is already here. Retry starts over.
+    std::fs::write(there.path().join("test.mp4"), b"short").unwrap();
+    let changed = half(92, "New.mp4", Some(&film[..16 << 20])).await;
+    assert!(
+        changed["error"].as_str().unwrap().contains("changed"),
+        "{changed}"
+    );
+    let retry = format!("/api/web/saves/{}/retry", changed["id"]);
+    call("POST", &retry, None).await;
+    assert_eq!(settled().await["state"], "saved");
+    assert_eq!(std::fs::read(films.join("New.mp4")).unwrap(), b"short");
+
+    // A forgotten server gets no more requests.
+    let before = hits.load(Ordering::SeqCst);
+    call("PUT", "/api/copies/servers", Some(json!([]))).await;
+    assert_eq!(half(93, "Late.mp4", None).await["state"], "failed");
+    assert_eq!(hits.load(Ordering::SeqCst), before);
+}

@@ -135,7 +135,8 @@ try {
     "/web/sources/{id}": ["delete", "put"], "/web/sources/{id}/refresh": ["post"],
     "/web/sources/{id}/items": ["get"], "/web/sources/{id}/kinds": ["get"],
     "/web/{id}": ["get"], "/web/{id}/playback": ["post"], "/web/{id}/save": ["post"],
-    "/web/saves": ["get"], "/web/saves/{id}": ["delete"],
+    "/web/saves": ["get"], "/web/saves/{id}": ["delete"], "/web/saves/{id}/retry": ["post"],
+    "/media/{id}/copy": ["get"], "/copy/{id}": ["get"], "/copies": ["post"], "/copies/servers": ["get", "put"],
     "/webart/{file}": ["get"], "/stream/live/{id}/channel.ts": ["get"],
     "/stream/{id}/mp4/{ticket}": ["get"],
     "/version": ["get"], "/trash": ["get"], "/trash/{id}": ["delete"], "/trash/{id}/restore": ["post"],
@@ -153,7 +154,7 @@ try {
       const key = "/api/v1" + path;
       const operations = spec.paths[key];
       assert.deepEqual(Object.keys(operations ?? {}).sort(), methods, key);
-      const publicRoute = path.startsWith("/stream/") || path.startsWith("/webart/") || path === "/agents/pair/start";
+      const publicRoute = path.startsWith("/stream/") || path.startsWith("/webart/") || path === "/copy/{id}" || path === "/agents/pair/start";
       for (const method of methods) {
         assert.deepEqual(operations[method].security, publicRoute ? [] : [{ bearer: [] }], method + " " + key);
       }

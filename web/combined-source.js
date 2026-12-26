@@ -1,4 +1,5 @@
-export default function librarySession() {
+export default function librarySession(own = false) {
+  // `own` is for this app's own page. A linked site never gets it, so it cannot add files here.
   // This closure runs inside the owning origin, including in a Windows player.
   // Only catalog data and results of fixed operations leave this window.
   const token = localStorage.getItem("hmp_token");
@@ -27,6 +28,20 @@ export default function librarySession() {
       clearTimeout(timer);
       signal?.removeEventListener("abort", cancel);
     }
+  }
+  // Copying gives its own reasons when it cannot go on.
+  async function copyCall(path, signal, body) {
+    if (!current()) throw Error("Sign in again");
+    const headers = { authorization: "Bearer " + token };
+    if (profile) headers["x-profile"] = profile;
+    if (body) headers["content-type"] = "application/json";
+    const response = await fetch(origin + path, {
+      headers, method: body ? "POST" : "GET", body: body && JSON.stringify(body), signal, redirect: "error", cache: "no-store",
+    });
+    const answer = await response.json().catch(() => ({}));
+    if (response.ok) return { data: answer };
+    return { error: response.status === 404 ? "This server cannot copy that title. It may need an update." :
+      typeof answer.error === "string" ? answer.error.slice(0, 200) : "Unavailable" };
   }
   function items(rows) {
     return (Array.isArray(rows) ? rows : []).filter(i => i && validId(i.id) &&
@@ -89,8 +104,17 @@ export default function librarySession() {
         if (!current()) return { error: "Profile changed" };
         window.dispatchEvent(new CustomEvent("nerdflix:library-play", { detail: { item, action: command.action } }));
         data = {};
+      } else if (op === "copy" && validId(id)) {
+        return await copyCall("/api/media/" + id + "/copy", signal);
+      } else if (own && op === "copyTargets") {
+        data = { libraries: (await read("/api/libraries")).map(library => ({ id: library.id, name: library.name })) };
+      } else if (own && op === "copyTo" && validId(command.library)) {
+        const { url, name, library, trust } = command;
+        return await copyCall("/api/copies", signal, { url, name, library, trust: trust === true });
       } else return { error: "Unsupported request" };
-      return current() ? { data, version, profile: me.profileName, profileId: String(me.profile) } : { error: "Profile changed" };
+      const manager = me.kind !== "device";
+      return current() ? { data, version, profile: me.profileName, profileId: String(me.profile),
+        canCopy: manager || me.canCopy === true, canSave: own && manager } : { error: "Profile changed" };
     } catch (error) {
       return { error: error.message === "Sign in again" ? error.message : "Unavailable" };
     }

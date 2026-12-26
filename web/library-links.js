@@ -3,6 +3,7 @@ import { h, btn, toast } from "./ui.js";
 import { combinedView } from "./combined.js";
 import librarySession from "./combined-source.js";
 import { browserBatch } from "./library-engine.js";
+import { savesPanel } from "./webvideo.js";
 
 // Each origin stays signed in independently. Only a tab opened by this page
 // and explicitly approved by the user can return data over its private port.
@@ -76,8 +77,8 @@ for (const event of ["tokenchange", "signout"]) bus.addEventListener(event, () =
   } catch {}
 });
 
-function localRequest() {
-  const run = librarySession();
+function localRequest(own) {
+  const run = librarySession(own);
   return (cmd, signal) => {
     if (localStorage.getItem("hmp_token") !== getToken() || localStorage.getItem("hmp_profile") !== getProfile()) {
       return Promise.resolve({ error: "Sign-in changed. Reload this tab." });
@@ -184,11 +185,14 @@ export async function allLibraries(session, setLeave, shortcuts) {
     h("p", { class: "note" }, "Browse the libraries from servers connected in the Nerdflix app."),
     h("div", { class: "actions" }, native, h("a", { class: "btn", href: "#/settings/servers" }, "Servers")), shortcuts?.());
   const root = h("section");
-  const area = h("div", null, root, shortcuts?.());
+  let stopped = false;
+  const saves = me.kind === "device" ? null : savesPanel(session, () => !stopped && session.isCurrent());
+  const area = h("div", null, root, saves?.panel, shortcuts?.());
   let view;
   const onFocus = () => view.refreshReturned();
   const onProgress = () => { if (session.isCurrent()) view.invalidate(localSource); };
   function stop() {
+    stopped = true;
     window.removeEventListener("focus", onFocus);
     window.removeEventListener("nerdflix:progress-saved", onProgress);
     if (active?.view === view) active = null;
@@ -198,7 +202,7 @@ export async function allLibraries(session, setLeave, shortcuts) {
   if (!setLeave(stop)) return root;
   localSource ??= {
     id: location.origin, coreId: "local", session: "local-" + ++nextSource, label: "Home library",
-    origin: location.origin, call: localRequest(),
+    origin: location.origin, call: localRequest(true),
   };
   const sources = [localSource, ...links.values()];
   const controls = h("div", { class: "nf-controls" }, h("a", { class: "btn", href: "#/settings/servers" }, "＋ ", isLibraryWebView() ? "Servers" : "Connect library"));
@@ -206,7 +210,7 @@ export async function allLibraries(session, setLeave, shortcuts) {
     window.NerdflixDeviceLauncher.open().catch(error => toast(error.message));
   } : undefined;
   view = combinedView(root, sources, controls, { batch: browserBatch, engine: "wasm", state: viewState,
-    browse: { deviceAction, resumePlayback: true } });
+    browse: { deviceAction, resumePlayback: true, copied: () => saves?.refresh() } });
   window.addEventListener("focus", onFocus);
   window.addEventListener("nerdflix:progress-saved", onProgress);
   active = { view, sources, stop };
@@ -397,7 +401,7 @@ export async function approveLibrary(session, setLeave) {
     const returning = trusted === e.origin;
     if (returning) return approve();
     box.replaceChildren(h("h1", null, "Share this library?"), h("strong", null, e.origin),
-      h("p", null, "Allow this site to browse your catalog, see your progress, open and play titles, and change your watchlist while this tab is open. Approve only a server you trust."),
+      h("p", null, "Allow this site to browse your catalog, see your progress, open and play titles, and change your watchlist while this tab is open. If your profile may copy, it can also save copies of your files. Approve only a server you trust."),
       h("div", { class: "actions" }, btn("Allow", "primary", approve), btn("Decline", "", finish)));
   }
   window.addEventListener("message", receive);

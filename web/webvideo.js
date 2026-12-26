@@ -8,7 +8,9 @@ function card(item, wide) {
   if (!playableId(item.id)) return null;
   const poster = /^\/api\/webart\/w\d+\.img$/.test(item.poster || "") ? item.poster : null;
   return h("a", { class: "card", href: "#/web/" + item.id },
-    h("div", { class: "poster", style: wide ? { aspectRatio: "4 / 3" } : null }, poster && h("img", { class: "art", src: poster, alt: "", loading: "lazy", onerror: e => e.target.remove() })),
+    h("div", { class: "poster", style: wide ? { aspectRatio: "4 / 3" } : null }, poster && h("img", { class: "art", src: poster, alt: "", loading: "lazy", onerror: e => e.target.remove(),
+      // archive.org's own pictures are stills. Show them whole between the posters.
+      onload: e => { if (!wide && e.target.naturalWidth > e.target.naturalHeight) e.target.style.objectFit = "contain"; } })),
     h("div", { class: "ct" }, item.title),
     item.year && h("div", { class: "cs" }, item.year));
 }
@@ -16,7 +18,7 @@ function card(item, wide) {
 const running = save => save.state === "queued" || save.state === "saving";
 
 /** Downloads to the library, updated while any of them runs. Only shown to people who can save. */
-function savesPanel(session, current) {
+export function savesPanel(session, current) {
   const list = h("div");
   const panel = h("section", { class: "panel", hidden: true, "aria-label": "Saving to your library" }, h("h2", null, "Saving to your library"), list);
   let timer;
@@ -31,6 +33,11 @@ function savesPanel(session, current) {
       return h("div", { class: "setrow wrap" }, h("span", null, save.title),
         h("span", { class: "note" }, save.state === "queued" ? "Waiting" : save.state === "saved" ? "Saved" :
           save.state === "failed" ? save.error : save.total ? `${share}% of ${fmtBytes(save.total)}` : fmtBytes(save.done)),
+        save.canRetry && btn("Retry", "pill", async () => {
+          try { await session.action("/api/web/saves/" + save.id + "/retry", { method: "POST" }); }
+          catch (error) { toast(error.message); }
+          refresh();
+        }),
         btn(running(save) ? "Cancel" : "Clear", "pill", async () => {
           try { await session.action("/api/web/saves/" + save.id, { method: "DELETE" }); }
           catch (error) { toast(error.message); }
@@ -79,10 +86,17 @@ export async function webVideo(id, session, play, tabs, current) {
     const canSave = await saveControls(session, item, servers, saves.refresh);
     if (!current()) return root;
     const link = /^https:\/\/archive\.org\/details\//.test(item.link || "") ? item.link : null;
+    const poster = item.genres && /^\/api\/webart\/w\d+\.img$/.test(item.poster || "") ? item.poster : null;
+    const facts = [item.rating && "★ " + item.rating, item.runtimeMin && item.runtimeMin + " min", item.genres?.join(", ")].filter(Boolean).join(" · ");
     root.append(h("section", { class: "panel" }, h("h2", null, [item.title, item.year && `(${item.year})`].filter(Boolean).join(" ")),
+      poster && h("img", { src: poster, alt: "", style: { width: "150px", borderRadius: "8px" } }),
+      facts && h("p", null, facts),
+      item.cast?.length > 0 && h("p", { class: "note" }, "With " + item.cast.join(", ")),
+      item.unlabelled && h("p", { class: "note" }, "This upload has no license label, so its rights are unclear. Check the item page before you watch or save it."),
       item.license && h("p", { class: "note" }, "License: " + item.license + ". The uploader sets this label, so check the item page if it matters."),
       link && h("p", null, h("a", { href: link, target: "_blank", rel: "noopener noreferrer" }, "Open on archive.org")),
       item.overview && h("p", null, item.overview),
+      item.notes && h("details", null, h("summary", null, "Uploader's notes"), h("p", { class: "note" }, item.notes)),
       item.canPlay === false ? h("p", { class: "note" }, "This host cannot play web video.") :
         item.servers?.length ? h("div", { class: "actions" }, servers, btn("Play", "primary", () => {
           if (current()) play({ ...item, type: "web", mirror: Number(servers.value) }, { session });
@@ -115,6 +129,12 @@ export async function webVideo(id, session, play, tabs, current) {
   const source = h("select", { "aria-label": "Add-on" }, sources.map(s => h("option", { value: s.id }, s.name)));
   const category = h("select", { "aria-label": "Category" });
   const query = h("input", { type: "search", maxLength: 120, "aria-label": "Search this add-on", placeholder: "Search" });
+  const ALL = "hmp_archive_all";
+  const everything = h("input", { type: "checkbox" });
+  try { everything.checked = localStorage.getItem(ALL) === "1"; } catch { /* ignore */ }
+  const wider = h("p", { class: "note" }, h("label", null, everything, " Show everything. "),
+    "Adds uploads without a public domain or Creative Commons label. Their rights are unclear, and some may be copyrighted.");
+  everything.onchange = () => { try { localStorage.setItem(ALL, everything.checked ? "1" : "0"); } catch { /* ignore */ } load(true); };
   const note = h("p", { role: "status", class: "note" });
   const grid = h("div", { class: "grid" });
   let generation = 0, page = 0, controller;
@@ -126,6 +146,9 @@ export async function webVideo(id, session, play, tabs, current) {
     const { signal } = controller;
     const base = "/api/web/sources/" + Number(source.value);
     const term = query.value.trim(), search = !!term;
+    const archive = sources.find(s => String(s.id) === source.value)?.kind === "archive";
+    wider.hidden = !archive;
+    const all = archive && everything.checked ? { all: 1 } : {};
     if (reset) {
       page = 0;
       grid.replaceChildren();
@@ -139,12 +162,11 @@ export async function webVideo(id, session, play, tabs, current) {
         category.replaceChildren(h("option", { value: "" }, "All categories"),
           ...kinds.map(kind => h("option", { value: kind }, kind)));
       }
-      const path = search ? "/api/web/search?" + new URLSearchParams({ q: term, source: source.value }) :
-        base + "/items?" + new URLSearchParams({ cat: category.value, page });
+      const path = search ? "/api/web/search?" + new URLSearchParams({ q: term, source: source.value, ...all }) :
+        base + "/items?" + new URLSearchParams({ cat: category.value, page, ...all });
       const items = await session.api(path, { signal });
       if (!current() || generation !== mark) return;
-      const wide = sources.find(s => String(s.id) === source.value)?.kind === "archive"; // stills, not posters
-      grid.append(...items.map(item => card(item, wide)).filter(Boolean));
+      grid.append(...items.map(item => card(item)).filter(Boolean));
       note.textContent = !grid.childElementCount ? "No titles found." : "";
       page++;
       more.hidden = search || items.length < 200;
@@ -157,9 +179,28 @@ export async function webVideo(id, session, play, tabs, current) {
   category.onchange = () => load(true);
   const form = h("form", { class: "actions", onsubmit: e => { e.preventDefault(); load(true); } },
     source, category, query, h("button", { class: "btn", type: "submit" }, "Search"));
-  root.append(saves.panel, form, note, grid, more);
+  root.append(saves.panel, form, wider, note, grid, more);
   load(true, true);
   return root;
+}
+
+/** Servers that this one may fetch files from. Saving a first copy adds one. */
+export async function copyServersPanel(session) {
+  const servers = await session.api("/api/copies/servers").catch(() => []);
+  if (!servers.length) return null;
+  const list = h("div");
+  const draw = () => list.replaceChildren(...servers.map(origin => h("div", { class: "setrow wrap" }, h("span", null, origin),
+    btn("Remove", "", async () => {
+      if (!confirm(`Stop copying from ${origin}? Finished copies stay in your library.`)) return;
+      try {
+        await session.action("/api/copies/servers", { method: "PUT", body: servers.filter(other => other !== origin) });
+        servers.splice(servers.indexOf(origin), 1);
+        draw();
+      } catch (error) { toast(error.message); }
+    }))));
+  draw();
+  return h("section", { class: "panel" }, h("h2", null, "Servers you copy from"),
+    h("p", { class: "note" }, "This server may download files that you choose from these servers."), list);
 }
 
 export async function webSourcesPanel(session, scripts) {

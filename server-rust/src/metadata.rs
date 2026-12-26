@@ -92,7 +92,12 @@ pub async fn get_tmdb(key: &str, route: &str, query: &[(&str, String)]) -> ApiRe
         .map_err(|_| ApiError::upstream("TMDB returned an invalid response"))
 }
 
-async fn search_tmdb(key: &str, tv: bool, title: &str, year: Option<i64>) -> ApiResult<Vec<Value>> {
+pub async fn search_tmdb(
+    key: &str,
+    tv: bool,
+    title: &str,
+    year: Option<i64>,
+) -> ApiResult<Vec<Value>> {
     let mut query = vec![("query", title.to_owned())];
     if let Some(year) = year.filter(|year| *year != 0) {
         query.push((
@@ -166,7 +171,7 @@ fn person(row: &Value, role: &str) -> Value {
     person
 }
 
-fn parse_details(source: &Value) -> Value {
+pub fn parse_details(source: &Value) -> Value {
     let mut cast: Vec<_> = list(&source["credits"]["cast"]).collect();
     cast.sort_by_key(|row| row["order"].as_i64().unwrap_or(99));
     let cast: Vec<_> = cast
@@ -285,6 +290,27 @@ async fn search(
 async fn refresh(State(state): State<Shared>, Extension(p): Extension<Principal>) -> ApiResult {
     library_only(p)?;
     refresh_metadata(state, search_tmdb, get_details).await
+}
+
+/// Gives new library titles their posters and descriptions, when a TMDB key is set.
+pub async fn update(state: &Shared) {
+    let _ = refresh_metadata(state.clone(), search_tmdb, get_details).await;
+}
+
+/// The film that a loosely named video is. A wrong poster is worse than none, so the whole name
+/// has to match, and the year too when there is one.
+pub fn same_film<'a>(results: &'a [Value], title: &str, wanted: Option<i64>) -> Option<&'a Value> {
+    let title = crate::scanner::normalize_title(title);
+    let mut same = results.iter().filter(|film| {
+        ["title", "original_title"].iter().any(|name| {
+            film[*name]
+                .as_str()
+                .is_some_and(|name| crate::scanner::normalize_title(name) == title)
+        }) && wanted.is_none_or(|wanted| year(film).is_some_and(|year| (year - wanted).abs() <= 1))
+    });
+    let first = same.next()?;
+    // Without a year, two films with one name cannot be told apart.
+    (wanted.is_some() || same.next().is_none()).then_some(first)
 }
 
 async fn refresh_metadata(

@@ -172,6 +172,10 @@ async fn me(State(state): State<Shared>, Extension(principal): Extension<Princip
                 .and_then(|row| row.1.as_deref())
                 .is_some_and(|pin| !pin.is_empty())
         );
+        // An admin always may, so only a profile that was given the permission needs telling.
+        if principal.role == crate::auth::Role::Device && crate::copies::may_copy(db, principal)? {
+            result["canCopy"] = json!(true);
+        }
         // Kept apart from `locked`, which would shut the admin out of Settings.
         if principal.profile == 1 && stored_pin(db, 1)?.is_some() {
             result["adminPin"] = json!(true);
@@ -521,6 +525,9 @@ fn profile_json(row: &Value) -> Value {
     if let Some(ids) = row["library_ids"].as_str() {
         profile["libraryIds"] = serde_json::from_str(ids).unwrap_or_else(|_| json!([]));
     }
+    if row["can_copy"].as_i64().unwrap_or(0) != 0 {
+        profile["canCopy"] = json!(true);
+    }
     if !row["daily_minutes"].is_null() {
         profile["dailyMinutes"] = row["daily_minutes"].clone();
     }
@@ -675,6 +682,10 @@ async fn update_profile(
         if let Some(minutes) = body["extraMinutes"].as_i64().filter(|minutes| (1..=1440).contains(minutes)) {
             crate::screen_time::add(db, id, minutes as f64 * -60.0)?;
         }
+        let copy = match body.get("canCopy") {
+            None => current["can_copy"] != 0,
+            Some(value) => value.as_bool().ok_or_else(|| ApiError::bad("bad canCopy"))?,
+        };
         if from.is_some() != to.is_some() || (from.is_some() && from == to) {
             return Err(ApiError::bad("set both allowed hours, with different start and end"));
         }
@@ -699,10 +710,10 @@ async fn update_profile(
         let string = |value: Option<Option<String>>, column: &str| value.unwrap_or_else(|| current[column].as_str().map(str::to_owned));
         db.execute(
             "UPDATE profiles SET name=?, kids=?, max_rating=?, libraries=?, avatar=?, max_streams=?, max_height=?,
-             hours_from=?, hours_to=?, library_ids=?, daily_minutes=? WHERE id=?",
+             hours_from=?, hours_to=?, library_ids=?, daily_minutes=?, can_copy=? WHERE id=?",
             params![patch.name.as_deref().or(current["name"].as_str()), patch.kids.unwrap_or(current["kids"] != 0),
                 string(patch.rating, "max_rating"), string(patch.libraries, "libraries"), string(patch.avatar, "avatar"),
-                streams, height, from, to, library_ids, daily, id],
+                streams, height, from, to, library_ids, daily, copy, id],
         )?;
         Ok(Json(profile_json(&profile_by_id(db, id)?)))
     }).await

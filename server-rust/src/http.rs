@@ -391,6 +391,7 @@ pub fn start_background(
     workers.push(crate::live::start_refresh(state));
     workers.push(crate::trash::worker(state));
     workers.push(crate::app_files::worker(state));
+    workers.push(crate::copies::resume(state));
     let recorder = crate::recordings::start(state);
     workers.extend(crate::remotes::start(state));
     workers.push(crate::remote_access::start(state));
@@ -513,6 +514,7 @@ pub fn router(state: Shared, web: PathBuf) -> Router {
     crate::file_ops::routes(&mut api);
     catalog::routes(&mut api);
     crate::content::routes(&mut api);
+    crate::copies::routes(&mut api);
     crate::direct::routes(&mut api);
     crate::lists::routes(&mut api);
     crate::live::routes(&mut api);

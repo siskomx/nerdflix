@@ -265,7 +265,7 @@ pub(crate) async fn combined_library(
         const op = {};
         if (globalThis.__nfCombined?.name !== name) {{
           if ({mesh_peer} ? op !== "authorize" : !["home","search","watchlist","movies","shows","episodes"].includes(op)) return false;
-          globalThis.__nfCombined = {{name, run: ({factory})()}};
+          globalThis.__nfCombined = {{name, run: ({factory})(true)}};
         }}
         if ({mesh_peer} && op !== "authorize" && !globalThis.__nfCombined.run.authorized()) return false;
         const key = {key};

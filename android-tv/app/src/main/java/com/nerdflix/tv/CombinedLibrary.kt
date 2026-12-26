@@ -126,7 +126,8 @@ internal fun CombinedPinDialog(label: String, session: SourceConnection, onCance
     }
 }
 
-internal data class SourceTitles(val recent: List<Item>, val continuing: List<Item>, val pinRequired: Boolean = false)
+internal data class SourceTitles(val recent: List<Item>, val continuing: List<Item>, val pinRequired: Boolean = false,
+    val canCopy: Boolean = false, val canSave: Boolean = false)
 
 private fun Item.libraryCard(source: CombinedSource) = LibraryCard(source, this, LibraryItem(
     type, id.toString(), tmdbId?.takeIf { it > 0 }?.toString(),
@@ -177,6 +178,17 @@ internal fun CombinedLibrary(
     val currentQuery = if (showWatchlist) "" else state.query
     val results = state.results
     var pinFor by remember(sources, currentQuery, showWatchlist) { mutableStateOf<CombinedSource?>(null) }
+    var copyFor by remember(sources, currentQuery, showWatchlist) { mutableStateOf<Pair<LibraryVariant<Item>, List<CombinedSource>>?>(null) }
+    // Only between servers, and only to one that does not have the title yet. A library on this TV cannot be reached.
+    fun copyTargets(choice: LibraryVariant<Item>, owned: List<LibraryVariant<Item>>): List<CombinedSource> {
+        val from = choice.card.source.session.owner.serverId
+        if (choice.card.item.type !in setOf("movie", "episode") || from.startsWith("local:") || results[from]?.data?.canCopy != true) return emptyList()
+        val having = owned.map { it.card.source.session.owner.serverId }
+        return sources.filter { target ->
+            val id = target.session.owner.serverId
+            !id.startsWith("local:") && id !in having && results[id]?.data?.canSave == true
+        }
+    }
     var watchlistFor by remember(sources, currentQuery, showWatchlist) { mutableStateOf<LibraryVariant<Item>?>(null) }
     val mode = if (showWatchlist) "watchlist" else if (currentQuery.isBlank()) "home" else "search"
     val mainSection = when (mode) { "watchlist" -> "saved"; "search" -> "results"; else -> "recent" }
@@ -214,19 +226,21 @@ internal fun CombinedLibrary(
                 if (locked && connection !in authorized) {
                     return@combinedSources SourceTitles(emptyList(), emptyList(), pinRequired = true)
                 }
+                val manager = viewer["kind"]?.jsonPrimitive?.contentOrNull.let { it == "admin" || it == "manager" }
+                val canCopy = manager || viewer["canCopy"]?.jsonPrimitive?.booleanOrNull == true
                 if (showWatchlist) {
                     val items = libraryJson.decodeFromString<List<Item>>(connection.combinedRequest("GET", "/api/watchlist"))
-                    SourceTitles(items, emptyList())
+                    SourceTitles(items, emptyList(), canCopy = canCopy, canSave = manager)
                 } else if (currentQuery.isBlank()) {
                     val home = libraryJson.parseToJsonElement(connection.combinedRequest("GET", "/api/home")).jsonObject
                     fun items(key: String) = home[key]?.jsonArray.orEmpty().mapNotNull {
                         runCatching { libraryJson.decodeFromJsonElement<Item>(it) }.getOrNull()
                     }.take(30)
-                    SourceTitles(items("recentlyAdded").ifEmpty { items("movies") }, items("continueWatching"))
+                    SourceTitles(items("recentlyAdded").ifEmpty { items("movies") }, items("continueWatching"), canCopy = canCopy, canSave = manager)
                 } else {
                     val encoded = java.net.URLEncoder.encode(currentQuery, "UTF-8")
                     val find = libraryJson.decodeFromString<Found>(connection.combinedRequest("GET", "/api/search?q=$encoded"))
-                    SourceTitles(find.items.take(30), emptyList())
+                    SourceTitles(find.items.take(30), emptyList(), canCopy = canCopy, canSave = manager)
                 }
             }.collect { result -> results[result.source.session.owner.serverId] = result }
         }
@@ -312,12 +326,19 @@ internal fun CombinedLibrary(
                                 Pill("Watchlist", modifier = Modifier.semantics {
                                     contentDescription = "Watchlist for ${item.label} on ${choice.card.source.label}"
                                 }) { watchlistFor = choice }
+                                val targets = copyTargets(choice, group.variants)
+                                if (targets.isNotEmpty()) Pill("Save a copy", modifier = Modifier.semantics {
+                                    contentDescription = "Save a copy of ${item.label} from ${choice.card.source.label}"
+                                }) { copyFor = choice to targets }
                             }
                         }
                     }
                 }
             }
         }
+    }
+    copyFor?.let { (choice, targets) ->
+        CombinedCopyDialog(choice.card.item.label, choice.reference.id, choice.card.source, targets) { copyFor = null }
     }
     pinFor?.let { source ->
         CombinedPinDialog(source.label, source.session, onCancel = { pinFor = null }) { grant ->
