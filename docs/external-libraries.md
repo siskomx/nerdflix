@@ -15,7 +15,7 @@
 - Shares remount at server start. A share that is down shows as *offline* with a **Retry** button and its files stay in the library (see Offline shares below).
 - The container needs FUSE: `docker-compose.yml` grants `SYS_ADMIN`, `/dev/fuse` and `apparmor:unconfined` to `server`. If you do not want that, remove those lines; remote shares are then disabled and you can mount shares on the host instead (below).
 - Cloud drives that need a browser sign-in (Google Drive, OneDrive) are not supported yet.
-- Tested: SMB guest access to an Unraid share from Docker Desktop (mount, scan, HEVC transcode, remount after restart, remove). SFTP, FTP, WebDAV and S3 share the same code path but have not been run against a real server.
+- Tested: SMB guest access to an Unraid share from Docker Desktop (mount, scan, HEVC transcode, remount after restart, remove). SFTP, FTP, WebDAV and S3 against rclone's own servers in Docker (mount, scan, play). They have not been run against a NAS or a cloud provider.
 
 ## Host mounts (alternative)
 

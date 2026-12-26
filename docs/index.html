@@ -56,6 +56,11 @@ pre:focus-visible { outline-offset: 4px; }
 .facts h3 { font-size: 1.5rem; letter-spacing: -.02em; margin-bottom: .6rem; }
 .facts ul { margin: 0; padding: 0; list-style: none; }
 .facts li { padding: .3rem 0; line-height: 1.45; }
+.look { display: grid; grid-template-columns: 1fr 1fr; gap: clamp(2rem, 4vw, 3.5rem) clamp(1.25rem, 3vw, 2.5rem); max-width: 1180px; margin-top: 2.5rem; }
+.look figure { margin: 0; }
+.look figure:first-child { grid-column: 1 / -1; }
+.look img { display: block; width: 100%; height: auto; border-radius: 14px; }
+.look figcaption { margin-top: .8rem; line-height: 1.45; }
 .asks { max-width: 62ch; margin-top: 2rem; }
 details { border-top: 2px solid var(--ink); padding: 1.1rem 0; }
 summary { cursor: pointer; font-weight: 650; font-size: 1.2rem; }
@@ -65,6 +70,7 @@ footer p { margin-right: auto; }
 footer :focus-visible { outline-color: #fff; }
 @media (max-width: 700px) {
   .apps li { grid-template-columns: 1fr; }
+  .look { grid-template-columns: 1fr; }
   .small { bottom: -64px; }
   .credit { padding-top: 5.5rem; }
 }
@@ -114,6 +120,20 @@ cp .env.example .env
 docker compose up -d --build
 docker compose logs server</code></pre>
   <p>The last command prints your admin token. Open <code>http://127.0.0.1:8080</code> and paste it in. The <a href="https://github.com/siskomx/nerdflix#readme">full guide</a> covers other devices, remote access and Windows without Docker.</p>
+</section>
+
+<section>
+  <h2>Take a look around</h2>
+  <div class="look">
+    <figure><img src="site/guide.webp" width="1920" height="1200" loading="lazy" alt="The Live TV guide, with a preview of the channel on now and buttons to record"><figcaption>See what's on, preview a channel, and record it.</figcaption></figure>
+    <figure><img src="site/lyrics.webp" width="1280" height="800" loading="lazy" alt="Song lyrics over moving colored bars"><figcaption>Lyrics follow the song, over one of the visualizers.</figcaption></figure>
+    <figure><img src="site/player.webp" width="1280" height="800" loading="lazy" alt="A silent film playing, with a Skip intro button"><figcaption>Skip the intro when an episode has one marked.</figcaption></figure>
+    <figure><img src="site/send.webp" width="1280" height="800" loading="lazy" alt="The Connect to TV window, with a button to play on Living room TV"><figcaption>Start on one screen, then send it to another.</figcaption></figure>
+    <figure><img src="site/reader.webp" width="1280" height="800" loading="lazy" alt="Alice in Wonderland open in the book reader"><figcaption>Read books, with the text size and colors you like.</figcaption></figure>
+    <figure><img src="site/comic.webp" width="1280" height="800" loading="lazy" alt="A comic page open in the reader"><figcaption>Open comics and turn the pages.</figcaption></figure>
+    <figure><img src="site/profiles.webp" width="1280" height="800" loading="lazy" alt="The Who's watching screen, with three profiles, one marked Kids"><figcaption>Give everyone a profile, and kids their own space.</figcaption></figure>
+  </div>
+  <p>These are real screens from Nerdflix. The channels, song, comic and profiles are samples made for this page.</p>
 </section>
 
 <section>
