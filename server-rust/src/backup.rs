@@ -62,7 +62,7 @@ const TABLES: &[(&str, &str)] = &[
     ),
     (
         "devices",
-        "SELECT d.name,d.token_hash,d.created_at,d.last_seen,p.name profile FROM devices d JOIN profiles p ON p.id=d.profile_id",
+        "SELECT d.name,d.token_hash,d.created_at,d.last_seen,p.name profile FROM devices d JOIN profiles p ON p.id=d.profile_id WHERE d.opened=0",
     ),
 ];
 

@@ -130,7 +130,7 @@ try {
     "/connect/devices": ["get"], "/connect/status": ["get"], "/connect/poll": ["post"], "/connect/send": ["post"],
     "/profile/bookmarks": ["get", "put"], "/profile/langs": ["get", "put"],
     "/profile/navigation": ["get", "put"], "/profile/look": ["get", "put"], "/profile/tv-open": ["get", "post"],
-    "/live/check": ["post"], "/vpn": ["delete", "get", "put"], "/vpn/test": ["post"],
+    "/profile/switch": ["get", "post"], "/live/check": ["post"], "/vpn": ["delete", "get", "put"], "/vpn/test": ["post"],
     "/web/search": ["get"], "/web/sources": ["get", "post"],
     "/web/sources/{id}": ["delete", "put"], "/web/sources/{id}/refresh": ["post"],
     "/web/sources/{id}/items": ["get"], "/web/sources/{id}/kinds": ["get"],

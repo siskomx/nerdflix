@@ -11,6 +11,9 @@ import com.nerdflix.host.checkedOrigin
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -98,7 +101,22 @@ internal data class LivePages(val channels: List<LiveChannel> = emptyList(), val
 // ponytail: HomeMedia's /api/me has no profileKids. Its profile 1 cannot be restricted; other profiles
 // stay read-only until the server says whether they are for kids.
 internal fun Me.withKnownKids() = if (profileKids == null && profile == 1) copy(profileKids = false) else this
-@Serializable data class Account(val name: String, val token: String)
+@Serializable data class Account(val name: String, val token: String, val profile: Int? = null)
+/** A profile this TV may switch to. The admin marks the TV as shared in the web app; [allowed] is false for a child without a PIN to enter. */
+@Serializable data class SharedProfile(val id: Int, val name: String, val kids: Boolean = false, val locked: Boolean = false, val allowed: Boolean = true)
+@Serializable data class SharedProfiles(val shared: Boolean = false, val profiles: List<SharedProfile> = emptyList())
+/** One picture on the Who's watching screen: saved on this TV, offered by a shared TV's server, or both. */
+data class ProfileTile(val name: String, val account: Account? = null, val offered: SharedProfile? = null)
+
+/** Saved profiles first, each once, then the ones a shared TV has not opened yet. Accounts carry the profile they were last seen on. */
+internal fun profileTiles(accounts: List<Account>, current: String, offered: List<SharedProfile>): List<ProfileTile> {
+    val saved = accounts.filter { account ->
+        account.profile == null || account == (accounts.firstOrNull { it.profile == account.profile && it.token == current }
+            ?: accounts.first { it.profile == account.profile })
+    }
+    return saved.map { account -> offered.firstOrNull { it.id == account.profile }.let { ProfileTile(it?.name ?: account.name, account, it) } } +
+        offered.filter { profile -> saved.none { it.profile == profile.id } }.map { ProfileTile(it.name, offered = it) }
+}
 @Serializable data class Pairing(val code: String, val pollSecret: String)
 @Serializable data class Poll(val status: String, val token: String? = null)
 @Serializable data class Track(val index: Int, val label: String = "", val lang: String? = null, val url: String? = null)
@@ -197,7 +215,7 @@ object Api {
         base = server.origin
         alt = if (server.local) emptyList() else savedEndpoints?.getString(server.id, "").orEmpty()
             .split(' ').mapNotNull(::checkedOrigin).filter { it != base }
-        accounts = server.profiles.map { Account(it.label, it.credential) }
+        accounts = server.profiles.map { Account(it.label, it.credential, it.serverProfileId?.toIntOrNull()) }
         token = server.profiles.firstOrNull { it.id == server.selectedProfile }?.credential.orEmpty()
     }
 
@@ -265,8 +283,8 @@ object Api {
             val selected = sources.selected() ?: return
             val profiles = accounts.map { account ->
                 selected.profiles.firstOrNull { it.credential == account.token }
-                    ?.copy(label = account.name)
-                    ?: RegisteredProfile(account.name, UUID.randomUUID().toString(), account.token)
+                    ?.let { it.copy(label = account.name, serverProfileId = account.profile?.toString() ?: it.serverProfileId) }
+                    ?: RegisteredProfile(account.name, UUID.randomUUID().toString(), account.token, account.profile?.toString())
             }
             sources.update(selected.copy(profiles = profiles,
                 selectedProfile = profiles.firstOrNull { it.credential == token }?.id))
@@ -284,8 +302,12 @@ object Api {
     }
     fun switchTo(c: Context, a: Account) { token = a.token; save(c) }
     suspend fun remember(c: Context) {
-        val name = runCatching { me().profileName }.getOrDefault("Profile")
-        accounts = accounts.filter { it.token != token && (registry != null || it.name != name) } + Account(name, token)
+        val me = runCatching { me() }.getOrNull()
+        val name = me?.profileName ?: "Profile"
+        val profile = me?.profile?.takeIf { it > 0 }
+        accounts = accounts.filter {
+            it.token != token && (registry != null || it.name != name) && (profile == null || it.profile != profile)
+        } + Account(name, token, profile)
         save(c)
         refreshEndpoints()
     }
@@ -392,6 +414,37 @@ object Api {
     /** Per-profile PIN (set in the web app): asked before switching to a saved profile that has one. Checked with that profile's own token. */
     suspend fun lockedFor(a: Account) = runCatching { json.decodeFromString<Me>(call("GET", "/api/me", tok = a.token)).locked }.getOrDefault(false)
     suspend fun verifyPin(a: Account, pin: String) = runCatching { call("POST", "/api/profile/pin/verify", """{"pin":"$pin"}""", a.token) }.isSuccess
+    /** The profiles for the picker. Null when the server cannot be asked, or this TV is not shared: the saved ones are all there is. */
+    internal suspend fun sharedTiles(): List<ProfileTile>? {
+        val saved = accounts
+        val current = token
+        val offered = runCatching { json.decodeFromString<SharedProfiles>(call("GET", "/api/profile/switch")) }.getOrNull()
+            ?.takeIf { it.shared } ?: return null
+        // The admin can move a device to another profile, so ask rather than trust what was saved.
+        val seen = coroutineScope {
+            saved.map { account ->
+                async {
+                    val profile = runCatching { json.decodeFromString<Me>(call("GET", "/api/me", tok = account.token)).profile }.getOrNull()
+                    account.copy(profile = profile?.takeIf { it > 0 } ?: account.profile)
+                }
+            }.awaitAll()
+        }
+        return profileTiles(seen, current, offered.profiles)
+    }
+
+    /** Signs this shared TV in to a profile it has not opened before. False when the server refuses, for example for a wrong PIN. */
+    internal suspend fun openProfile(c: Context, profile: SharedProfile, pin: String? = null): Boolean {
+        val credential = token
+        val server = selectedServer()?.id
+        val body = buildJsonObject { put("id", profile.id); if (pin != null) put("pin", pin) }.toString()
+        val opened = runCatching { json.decodeFromString<Opened>(call("POST", "/api/profile/switch", body)).token }.getOrNull() ?: return false
+        if (token != credential || selectedServer()?.id != server) return false
+        accounts = accounts.filter { it.profile != profile.id } + Account(profile.name, opened, profile.id)
+        token = opened
+        save(c)
+        return true
+    }
+    @Serializable private data class Opened(val token: String)
     suspend fun me() = json.decodeFromString<Me>(call("GET", "/api/me"))
     private val legacyLayout by lazy {
         val resource = checkNotNull(Api::class.java.getResourceAsStream("/home.json"))

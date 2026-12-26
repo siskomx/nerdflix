@@ -1501,7 +1501,7 @@ const views = {
       adult && can("admin") && devices && h("section", { class: "panel" }, secHead("Devices"),
         devices.length ? h("div", { class: "eps" }, devices.map((d) => h("div", { class: "ep" }, h("span", { class: "et" }, d.name + (d.admin === 1 ? " (admin)" : d.admin === 2 ? " (manager)" : ""), d.id === me.id ? h("span", { class: "chip", style: { marginLeft: "8px" } }, "This device") : null), h("span", { class: "ed" }, d.last_seen ? "seen " + new Date(d.last_seen).toLocaleDateString() : ""),
           admin ? btn("Rename", "pill", async () => { const n = prompt("Rename device", d.name); if (!n?.trim()) return; try { await session.action("/api/devices/" + d.id, { method: "PUT", body: { name: n } }); route(); } catch (e) { toast(e.message); } }) : null,
-          admin ? devProfile(d, profiles) : null, admin && me.root ? h("select", { "aria-label": "Role of " + d.name, onchange: async (e) => { const r = e.target.value; if (r !== "admin" || confirm(`Give “${d.name}” full admin rights? It can manage the server like you.`)) { await api("/api/devices/" + d.id, { method: "PUT", body: { role: r } }); } route(); } }, [["device", "Device"], ["manager", "Manager"], ["admin", "Admin"]].map(([v, t]) => h("option", { value: v, selected: (d.admin === 1 ? "admin" : d.admin === 2 ? "manager" : "device") === v }, t))) : d.admin ? h("span", { class: "ed" }, d.admin === 2 ? "manager" : "admin") : null, admin ? btn("Revoke", "", async () => { await api("/api/devices/" + d.id, { method: "DELETE" }); route(); }) : null))) : h("p", { class: "note" }, "No paired devices.")), remotePanels),
+          admin ? devProfile(d, profiles) : null, admin ? devShared(d) : null, admin && me.root ? h("select", { "aria-label": "Role of " + d.name, onchange: async (e) => { const r = e.target.value; if (r !== "admin" || confirm(`Give “${d.name}” full admin rights? It can manage the server like you.`)) { await api("/api/devices/" + d.id, { method: "PUT", body: { role: r } }); } route(); } }, [["device", "Device"], ["manager", "Manager"], ["admin", "Admin"]].map(([v, t]) => h("option", { value: v, selected: (d.admin === 1 ? "admin" : d.admin === 2 ? "manager" : "device") === v }, t))) : d.admin ? h("span", { class: "ed" }, d.admin === 2 ? "manager" : "admin") : null, admin ? btn("Revoke", "", async () => { await api("/api/devices/" + d.id, { method: "DELETE" }); route(); }) : null))) : h("p", { class: "note" }, "No paired devices.")), remotePanels),
     mgr && (!embedded || host.capabilities.dvr) ? tab("Live TV",
       !embedded && await optional(channelsPanel),
       await optional(() => liveSourcesPanel(admin && !embedded)),
@@ -1949,6 +1949,18 @@ function devProfile(d, profiles) {
     profiles.map((p) => h("option", { value: p.id }, p.name)));
   el.value = d.profile_id;
   return el;
+}
+// A shared TV switches between every profile without pairing each one.
+function devShared(d) {
+  const box = h("input", { type: "checkbox", checked: !!d.shared, onchange: async () => {
+    const ask = box.checked
+      ? `Let “${d.name}” open every profile? Anyone using it can then open any profile that has no PIN, except from a Kids profile.`
+      : `Stop sharing “${d.name}”? Profiles opened on it by switching will be signed out.`;
+    if (!confirm(ask)) { box.checked = !box.checked; return; }
+    try { await api("/api/devices/" + d.id, { method: "PUT", body: { shared: box.checked } }); toast("Saved"); } catch (e) { toast(e.message); }
+    route();
+  } });
+  return h("label", null, box, " Shared TV");
 }
 function prefSelect(prefs, key, options) {
   const el = h("select", { "aria-label": key, onchange: async () => { prefs[key] = el.value; try { await api("/api/settings", { method: "PUT", body: { [key]: el.value } }); toast("Saved"); } catch (e) { toast(e.message); } } },

@@ -524,10 +524,10 @@ fun AlbumScreen(album: Album, onPlay: (Item, List<Item>) -> Unit) {
     }
 }
 
-/** Who is watching: saved profiles on this TV, plus pairing another one or removing the current one. */
+/** Who is watching: the profiles this TV can open, plus pairing another one ([onAdd], not needed on a shared TV) or removing the current one. */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-fun ProfileScreen(onPick: (Account) -> Unit, onAdd: () -> Unit, onSignOut: () -> Unit,
+fun ProfileScreen(tiles: List<ProfileTile>, onPick: (ProfileTile) -> Unit, onAdd: (() -> Unit)?, onSignOut: () -> Unit, message: String = "",
     onManage: (() -> Unit)? = null, child: Boolean = false) {
     val firstFocus = remember { FocusRequester() }
     var confirming by remember { mutableStateOf(false) }
@@ -544,27 +544,30 @@ fun ProfileScreen(onPick: (Account) -> Unit, onAdd: () -> Unit, onSignOut: () ->
         Text("Who's watching?", fontWeight = FontWeight.Bold, fontSize = 34.sp)
         LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = TvDesign.gutter, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(22.dp, Alignment.CenterHorizontally)) {
-            items(Api.accounts.size + 1) { index ->
-                val account = Api.accounts.getOrNull(index)
-                val current = account?.token == Api.token
+            items(tiles.size + if (onAdd == null) 0 else 1, key = { index ->
+                tiles.getOrNull(index)?.let { it.account?.token ?: "profile-${it.offered?.id}" } ?: "add"
+            }) { index ->
+                val who = tiles.getOrNull(index)
+                val current = who?.account?.token == Api.token
                 var focused by remember { mutableStateOf(false) }
                 val focus = if (index == 0) Modifier.focusRequester(firstFocus) else Modifier
                 Column(focus.width(136.dp).onFocusChanged { focused = it.hasFocus }
                     .semantics { selected = current }
-                    .clickable { if (account == null) onAdd() else onPick(account) },
+                    .clickable { if (who == null) onAdd?.invoke() else onPick(who) },
                     horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Box(Modifier.size(136.dp).border(3.dp, if (focused) TvRing else Color.Transparent, frame)
                         .padding(7.dp), contentAlignment = Alignment.Center) {
-                        if (account != null) ProfileIllustration(account.name, child && current, Modifier.fillMaxSize())
+                        if (who != null) ProfileIllustration(who.name, who.offered?.kids ?: (child && current), Modifier.fillMaxSize())
                         else Box(Modifier.fillMaxSize().background(Color(0xFF1A212B), tile).border(1.dp, TvMuted.copy(alpha = .65f), tile),
                             contentAlignment = Alignment.Center) { Text("+", fontSize = 48.sp, color = Color.White) }
                     }
-                    Text(account?.name ?: "Add profile", fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    Text(who?.name ?: "Add profile", fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         color = if (focused) Color.White else TvMuted)
                     Text(if (current) "Current" else "", fontSize = TvDesign.caption, color = TvMuted)
                 }
             }
         }
+        if (message.isNotEmpty()) Text(message, color = MaterialTheme.colorScheme.error, fontSize = 18.sp)
         if (confirming) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Pill("Cancel") { confirming = false }
             Pill("Confirm sign out", onClick = onSignOut)

@@ -73,6 +73,13 @@ pub fn routes(api: &mut Api) {
         Profile,
         post(verify_profile_pin),
     );
+    api.route(
+        "/profile/switch",
+        Method::GET,
+        Profile,
+        get(shared_profiles),
+    );
+    api.route("/profile/switch", Method::POST, Profile, post(open_profile));
     api.route("/pin", Method::GET, Profile, get(get_admin_pin));
     api.route("/pin", Method::PUT, Adults, put(set_admin_pin));
     api.route("/pin/verify", Method::POST, Profile, post(verify_admin_pin));
@@ -231,7 +238,7 @@ async fn devices(
         let profile = (principal.role != Role::Admin).then_some(principal.profile);
         Ok(Json(json!(rows(
             db,
-            "SELECT id, name, created_at, last_seen, profile_id, admin FROM devices
+            "SELECT id, name, created_at, last_seen, profile_id, admin, shared IS NOT NULL shared FROM devices
              WHERE (?1 IS NULL OR profile_id = ?1) ORDER BY id",
             [profile]
         )?)))
@@ -259,6 +266,9 @@ async fn update_device(
             )?)
         })
         .await;
+    }
+    if let Some(shared) = body["shared"].as_bool() {
+        return share_device(state, id, shared).await;
     }
     let fallback = body["admin"]
         .as_bool()
@@ -310,9 +320,167 @@ async fn revoke_device(
 ) -> ApiResult {
     admin_only(principal)?;
     with_db(state, move |db, state| {
-        let count = db.execute("DELETE FROM devices WHERE id = ?", [id])?;
-        state.playback.stop_devices(&[id]);
-        changed(count)
+        // A shared TV is one device to its owner, so every profile opened on it goes too.
+        let revoked = removed_devices(
+            db,
+            "DELETE FROM devices WHERE id = ?1 OR shared = (SELECT shared FROM devices WHERE id = ?1) RETURNING id",
+            [id],
+        )?;
+        state.playback.stop_devices(&revoked);
+        changed(revoked.len())
+    })
+    .await
+}
+
+async fn share_device(state: Shared, id: i64, shared: bool) -> ApiResult {
+    with_db(state, move |db, state| {
+        if shared {
+            return changed(db.execute(
+                "UPDATE devices SET shared = coalesce(shared, ?) WHERE id = ?",
+                params![token::<16>(), id],
+            )?);
+        }
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let key: Option<String> = tx
+            .query_row("SELECT shared FROM devices WHERE id = ?", [id], |row| {
+                row.get(0)
+            })
+            .optional()?
+            .ok_or_else(ApiError::missing)?;
+        let revoked = removed_devices(
+            &tx,
+            "DELETE FROM devices WHERE shared = ? AND opened = 1 RETURNING id",
+            [&key],
+        )?;
+        tx.execute("UPDATE devices SET shared = NULL WHERE shared = ?", [&key])?;
+        tx.commit()?;
+        state.playback.stop_devices(&revoked);
+        Ok(ok())
+    })
+    .await
+}
+
+/// The key of the shared TV this device belongs to, if the admin marked it as one.
+fn shared_key(db: &Connection, principal: Principal) -> rusqlite::Result<Option<String>> {
+    Ok(db
+        .query_row(
+            "SELECT shared FROM devices WHERE id = ?",
+            [principal.id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten())
+}
+
+/// The PIN that guards a profile. The admin profile's is kept with the settings.
+fn stored_pin(db: &Connection, profile: i64) -> rusqlite::Result<Option<String>> {
+    let pin = if profile == 1 {
+        setting(db, "admin_pin")?
+    } else {
+        db.query_row("SELECT pin FROM profiles WHERE id = ?", [profile], |row| {
+            row.get(0)
+        })
+        .optional()?
+        .flatten()
+    };
+    Ok(pin.filter(|pin| !pin.is_empty()))
+}
+
+fn is_kids(db: &Connection, profile: i64) -> rusqlite::Result<Option<bool>> {
+    db.query_row(
+        "SELECT kids <> 0 FROM profiles WHERE id = ?",
+        [profile],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
+/// A child may not reach a grown-up's profile that has no PIN to stop them.
+fn may_open(from_kids: bool, to_kids: bool, locked: bool) -> bool {
+    !from_kids || to_kids || locked
+}
+
+async fn shared_profiles(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+) -> ApiResult {
+    with_db(state, move |db, _| {
+        if shared_key(db, principal)?.is_none() {
+            return Ok(Json(json!({ "shared": false, "profiles": [] })));
+        }
+        let from_kids = is_kids(db, principal.profile)?.unwrap_or(true);
+        let list = db
+            .prepare("SELECT id, name, kids <> 0 FROM profiles ORDER BY id")?
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, bool>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut profiles = Vec::with_capacity(list.len());
+        for (id, name, kids) in list {
+            let locked = stored_pin(db, id)?.is_some();
+            profiles.push(json!({
+                "id": id, "name": name, "kids": kids, "locked": locked,
+                "allowed": may_open(from_kids, kids, locked),
+            }));
+        }
+        Ok(Json(json!({ "shared": true, "profiles": profiles })))
+    })
+    .await
+}
+
+/// Signs a shared TV in to another profile. Never as an admin device, whatever the TV itself is.
+async fn open_profile(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Extension(ip): Extension<IpAddr>,
+    body: Option<Json<Value>>,
+) -> ApiResult {
+    let body = body.map_or(Value::Null, |Json(value)| value);
+    let id = integer(&body["id"]).ok_or_else(|| ApiError::bad("unknown profile"))?;
+    let stored = with_db(state.clone(), move |db, _| {
+        if shared_key(db, principal)?.is_none() {
+            return Err(ApiError::forbidden("this device is not a shared TV"));
+        }
+        let kids = is_kids(db, id)?.ok_or_else(|| ApiError::bad("unknown profile"))?;
+        let stored = stored_pin(db, id)?;
+        let from_kids = is_kids(db, principal.profile)?.unwrap_or(true);
+        if !may_open(from_kids, kids, stored.is_some()) {
+            return Err(ApiError::forbidden("add a PIN to this profile first"));
+        }
+        Ok(stored)
+    })
+    .await?;
+    if stored.is_some() {
+        rate_hit(&state, Limit::Pin, ip)?;
+        let _ = check_pin(stored, valid_pin(&body["pin"]).map(str::to_owned)).await?;
+    }
+    with_db(state, move |db, state| {
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Sharing may have been turned off while the PIN was checked.
+        let key = shared_key(&tx, principal)?
+            .ok_or_else(|| ApiError::forbidden("this device is not a shared TV"))?;
+        // One sign-in per profile, so repeated switching does not pile up devices.
+        let replaced = removed_devices(
+            &tx,
+            "DELETE FROM devices WHERE shared = ? AND opened = 1 AND profile_id = ? AND id <> ? RETURNING id",
+            params![key, id, principal.id],
+        )?;
+        let secret = token::<32>();
+        if tx.execute(
+            "INSERT INTO devices (name, token_hash, created_at, profile_id, invite_id, shared, opened)
+             SELECT d.name, ?1, ?2, p.id, d.invite_id, d.shared, 1 FROM devices d, profiles p WHERE d.id = ?3 AND p.id = ?4",
+            params![hex::encode(sha(&secret)), now_ms(), principal.id, id],
+        )? == 0
+        {
+            return Err(ApiError::bad("unknown profile"));
+        }
+        tx.commit()?;
+        state.playback.stop_devices(&replaced);
+        Ok(Json(json!({ "token": secret })))
     })
     .await
 }
@@ -706,17 +874,7 @@ async fn verify_profile_pin(
 ) -> ApiResult {
     rate_hit(&state, Limit::Pin, ip)?;
     let pin = body.and_then(|Json(value)| valid_pin(&value["pin"]).map(str::to_owned));
-    let stored = with_db(state, move |db, _| {
-        Ok(db
-            .query_row(
-                "SELECT pin FROM profiles WHERE id = ?",
-                [principal.profile],
-                |row| row.get::<_, Option<String>>(0),
-            )
-            .optional()?
-            .flatten())
-    })
-    .await?;
+    let stored = with_db(state, move |db, _| Ok(stored_pin(db, principal.profile)?)).await?;
     check_pin(stored, pin).await
 }
 

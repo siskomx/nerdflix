@@ -54,24 +54,24 @@ fun QrCode(text: String, size: androidx.compose.ui.unit.Dp) {
     }
 }
 
-/** Enter the server address, then approve the 6-digit code under Settings > Servers in the web app. */
+/** Enter the server address, then approve the 6-digit code under Settings > Servers in the web app. A known [server] is asked for its code at once. */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-fun PairScreen(onPaired: () -> Unit, onDevice: () -> Unit, onHost: (() -> Unit)? = null) {
+fun PairScreen(onPaired: () -> Unit, onDevice: () -> Unit, onHost: (() -> Unit)? = null, server: String? = null, onCancel: () -> Unit = {}) {
     val ctx = LocalContext.current
     val focus = LocalFocusManager.current
     val connectFocus = remember { FocusRequester() }
     val serverFocus = remember { FocusRequester() }
     val manualFocus = remember { FocusRequester() }
     val addressFocus = remember { FocusRequester() }
-    var connecting by remember { mutableStateOf(false) }
+    var connecting by remember { mutableStateOf(server != null) }
     var manual by remember { mutableStateOf(false) }
     val cancelFocus = remember { FocusRequester() }
     val pairFocus = remember { FocusRequester() }
     val scheme = MaterialTheme.colorScheme
     var address by remember { mutableStateOf(Api.base) }
     var addressFocused by remember { mutableStateOf(false) }
-    var pairingOrigin by remember { mutableStateOf<String?>(null) }
+    var pairingOrigin by remember { mutableStateOf(server) }
     var pairing by remember { mutableStateOf<Pairing?>(null) }
     var error by remember { mutableStateOf("") }
     var attempted by remember { mutableStateOf(false) }
@@ -97,7 +97,7 @@ fun PairScreen(onPaired: () -> Unit, onDevice: () -> Unit, onHost: (() -> Unit)?
     val pending = pairingOrigin != null
     BackHandler(enabled = connecting) {
         when {
-            pending -> cancelPairing()
+            pending -> if (server != null) onCancel() else cancelPairing()
             manual -> { manual = false; error = "" }
             else -> { connecting = false; error = ""; attempted = false }
         }
@@ -219,7 +219,7 @@ fun PairScreen(onPaired: () -> Unit, onDevice: () -> Unit, onHost: (() -> Unit)?
                     )
                 }
             }
-            if (pending) Pill("Cancel pairing", modifier = Modifier.focusRequester(cancelFocus), onClick = ::cancelPairing)
+            if (pending) Pill("Cancel pairing", modifier = Modifier.focusRequester(cancelFocus), onClick = { if (server != null) onCancel() else cancelPairing() })
             if (error.isNotEmpty()) Text(error, color = scheme.error)
         }
         val p = pairing

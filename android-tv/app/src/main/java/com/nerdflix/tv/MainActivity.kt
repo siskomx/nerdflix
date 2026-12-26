@@ -9,6 +9,7 @@ import com.nerdflix.host.HostEntry
 import com.nerdflix.host.CombinedSource
 import com.nerdflix.host.libraryQuery
 import com.nerdflix.host.LibraryMode
+import com.nerdflix.host.RegisteredServer
 import com.nerdflix.host.SourceConnection
 import com.nerdflix.host.selectLibrarySources
 import androidx.activity.ComponentActivity
@@ -171,7 +172,10 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
     var adding by remember { mutableStateOf(false) }
     var combined by remember { mutableStateOf<CombinedSelection?>(null) }
     var combinedPin by remember { mutableStateOf<CombinedEntryPin?>(null) }
-    var pinFor by remember { mutableStateOf<Account?>(null) }
+    var addingTo by remember { mutableStateOf<String?>(null) } // the server a new profile is paired with; null asks which one
+    var pinFor by remember { mutableStateOf<ProfileTile?>(null) }
+    var tiles by remember { mutableStateOf<List<ProfileTile>?>(null) } // null: not a shared TV, so only the saved profiles
+    var pickError by remember { mutableStateOf("") }
     var pinWrong by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     var rev by remember { mutableIntStateOf(0) } // bumps on profile change so every tab reloads for the new profile
@@ -336,6 +340,39 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
         Api.switchTo(ctx, account)
         rev++
     }
+    LaunchedEffect(picking, rev) {
+        pickError = ""
+        tiles = null
+        if (picking) tiles = Api.sharedTiles()
+    }
+    /** Switches to a saved profile, or signs a shared TV in to a new one. False when the server refuses. */
+    suspend fun openTile(tile: ProfileTile, pin: String? = null): Boolean {
+        val saved = tile.account
+        if (saved != null) {
+            if (pin != null && !Api.verifyPin(saved, pin)) return false
+            switchProfile(saved)
+            return true
+        }
+        val offered = tile.offered ?: return false
+        if (!Api.openProfile(ctx, offered, pin)) return false
+        resetProfileView()
+        rev++
+        return true
+    }
+    fun pickTile(tile: ProfileTile) {
+        pickError = ""
+        val saved = tile.account
+        val offered = tile.offered
+        when {
+            saved != null && saved.token == Api.token -> picking = false
+            saved == null && offered?.allowed == false ->
+                pickError = "${tile.name} has no PIN. Add one in the web app, or open it from a grown-up's profile."
+            else -> scope.launch {
+                if (offered?.locked ?: (saved != null && Api.lockedFor(saved))) pinFor = tile
+                else if (!openTile(tile)) pickError = "Couldn't open ${tile.name}. Try again."
+            }
+        }
+    }
     fun enterCombined(mesh: Boolean = false, search: String = "") {
         val a = activity ?: return
         fun unavailable(message: String) {
@@ -471,6 +508,7 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
 
     fun connectLibrary() {
         resetProfileView(keepPlayback = true)
+        addingTo = null
         adding = true
     }
 
@@ -553,10 +591,11 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
         val returnToPicker = picking
         resetProfileView()
         picking = returnToPicker
+        addingTo = Api.selectedServer()?.takeUnless(RegisteredServer::local)?.origin
         adding = true
     }
     Api.onSignedOut = signOut
-    Api.onChangeServer = addProfile
+    Api.onChangeServer = { addProfile(); addingTo = null }
     suspend fun tuneNumber(cur: Item, typed: String): Boolean {
         val owner = Api.playbackOwner(cur)
         fun target(): LiveChannel? {
@@ -740,6 +779,8 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
                 onPaired = { paired = true; adding = false; picking = false; rev++ },
                 onDevice = openDevice,
                 onHost = hostSettings,
+                server = addingTo.takeIf { adding },
+                onCancel = { adding = false },
             )
         }
         webv != null -> { BackHandler { webv = null }; WebPlayer(webv!!.first, webv!!.second, webv!!.third) }
@@ -778,7 +819,7 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
         }
         alb != null -> { BackHandler { album = null }; FadeIn { AlbumScreen(alb, onPlay = ::startPlayback) } }
         pinFor != null -> { val a = pinFor!!; BackHandler { pinFor = null; pinWrong = false }
-            PinScreen(a.name, pinWrong, onSubmit = { pin -> scope.launch { if (Api.verifyPin(a, pin)) switchProfile(a) else pinWrong = true } }, onCancel = { pinFor = null; pinWrong = false }) }
+            PinScreen(a.name, pinWrong, onSubmit = { pin -> scope.launch { if (!openTile(a, pin)) pinWrong = true } }, onCancel = { pinFor = null; pinWrong = false }) }
         combined != null -> {
             val selection = combined!!
             BackHandler { combined = null }
@@ -786,14 +827,10 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
         }
         picking -> { BackHandler { picking = false }
             ProfileScreen(
-                onPick = { account ->
-                    if (account.token == Api.token) {
-                        picking = false
-                    } else {
-                        scope.launch { if (Api.lockedFor(account)) pinFor = account else switchProfile(account) }
-                    }
-                },
-                onAdd = addProfile,
+                tiles = tiles ?: profileTiles(Api.accounts, Api.token, emptyList()),
+                onPick = ::pickTile,
+                onAdd = addProfile.takeIf { tiles == null },
+                message = pickError,
                 onSignOut = signOut,
                 child = childProfile,
                 onManage = if (adult) ({ picking = false; tab = "Settings" }) else null,

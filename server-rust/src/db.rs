@@ -109,6 +109,10 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
             ("profile_id", "INTEGER NOT NULL DEFAULT 1"),
             ("admin", "INTEGER NOT NULL DEFAULT 0"),
             ("invite_id", "INTEGER"),
+            // One random key for a shared TV and every profile opened from it.
+            ("shared", "TEXT"),
+            // Signed in by switching profiles on a shared TV, not by pairing.
+            ("opened", "INTEGER NOT NULL DEFAULT 0"),
         ],
     )?;
     add_columns(&tx, "libraries", &[("owner_profile", "INTEGER")])?;

@@ -894,6 +894,147 @@ async fn new_profile(router: &Router) -> i64 {
         .unwrap()
 }
 
+#[tokio::test]
+async fn a_shared_tv_opens_other_profiles_without_pairing_again() {
+    let work = TempDir::new().unwrap();
+    let router = app(&work);
+    let send = |method: &'static str, path: String, token: String, body: Option<Value>| {
+        let router = router.clone();
+        async move {
+            let reply = request(&router, method, &path, Some(&token), body).await;
+            let status = reply.status();
+            (status, json_body(reply, status).await)
+        }
+    };
+    let admin = || "test-admin".to_owned();
+    let switch = || "/api/profile/switch".to_owned();
+    let friend = new_profile(&router).await;
+    let (_, kids) = send(
+        "POST",
+        "/api/profiles".into(),
+        admin(),
+        Some(json!({"name": "Kid", "kids": true})),
+    )
+    .await;
+    let kids = kids["id"].as_i64().unwrap();
+    let (tv, tv_id) = pair(&router, friend).await;
+    let (_, bystander) = pair(&router, friend).await;
+    let device = format!("/api/devices/{tv_id}");
+
+    // Nothing is offered until the admin marks the TV, and the TV cannot mark itself.
+    let (_, list) = send("GET", switch(), tv.clone(), None).await;
+    assert_eq!(list, json!({"shared": false, "profiles": []}));
+    let open = |id: i64| Some(json!({"id": id}));
+    let shared = |on: bool| Some(json!({"shared": on}));
+    assert_eq!(
+        send("POST", switch(), tv.clone(), open(kids)).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        send("PUT", device.clone(), tv.clone(), shared(true))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        send("PUT", device.clone(), admin(), shared(true)).await.0,
+        StatusCode::OK
+    );
+    let (_, list) = send("GET", switch(), tv.clone(), None).await;
+    assert_eq!(list["profiles"].as_array().unwrap().len(), 3);
+
+    // Opening the admin profile never gives the TV admin rights.
+    let (_, opened) = send("POST", switch(), tv.clone(), open(1)).await;
+    let first = opened["token"].as_str().unwrap().to_owned();
+    let (_, me) = send("GET", "/api/me".into(), first.clone(), None).await;
+    assert_eq!((&me["kind"], &me["profile"]), (&json!("device"), &json!(1)));
+    // Opening it again replaces that sign-in.
+    let (_, opened) = send("POST", switch(), tv.clone(), open(1)).await;
+    let main = opened["token"].as_str().unwrap().to_owned();
+    assert_eq!(
+        send("GET", "/api/me".into(), first, None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // A child cannot reach a grown-up's profile that has no PIN, and needs the right one when it has.
+    let (_, opened) = send("POST", switch(), tv.clone(), open(kids)).await;
+    let child = opened["token"].as_str().unwrap().to_owned();
+    for id in [1, friend] {
+        assert_eq!(
+            send("POST", switch(), child.clone(), open(id)).await.0,
+            StatusCode::FORBIDDEN
+        );
+    }
+    send(
+        "PUT",
+        "/api/pin".into(),
+        admin(),
+        Some(json!({"pin": "4321"})),
+    )
+    .await;
+    let (_, list) = send("GET", switch(), child.clone(), None).await;
+    assert_eq!(list["profiles"][0]["locked"], true);
+    assert_eq!(list["profiles"][0]["allowed"], true);
+    assert_eq!(list["profiles"][1]["allowed"], false);
+    for (pin, expected) in [
+        (Value::Null, StatusCode::FORBIDDEN),
+        (json!("1111"), StatusCode::FORBIDDEN),
+        (json!("4321"), StatusCode::OK),
+    ] {
+        let body = Some(json!({"id": 1, "pin": pin}));
+        assert_eq!(
+            send("POST", switch(), child.clone(), body).await.0,
+            expected
+        );
+    }
+    // A profile the TV already has is unlocked with its own sign-in, admin profile included.
+    let verify = "/api/profile/pin/verify".to_owned();
+    let (_, opened) = send(
+        "POST",
+        switch(),
+        tv.clone(),
+        Some(json!({"id": 1, "pin": "4321"})),
+    )
+    .await;
+    let saved = opened["token"].as_str().unwrap().to_owned();
+    assert_ne!(saved, main);
+    let wrong = send("POST", verify, saved.clone(), Some(json!({"pin": "1111"}))).await;
+    assert_eq!(wrong.0, StatusCode::FORBIDDEN);
+
+    // Turning sharing off signs out what was opened and leaves the paired TV alone.
+    send("PUT", device.clone(), admin(), shared(false)).await;
+    for gone in [&child, &saved] {
+        assert_eq!(
+            send("GET", "/api/me".into(), gone.clone(), None).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    assert_eq!(
+        send("GET", "/api/me".into(), tv.clone(), None).await.0,
+        StatusCode::OK
+    );
+    // Revoking a shared TV revokes every profile on it, and no other device.
+    send("PUT", device.clone(), admin(), shared(true)).await;
+    let (_, opened) = send("POST", switch(), tv, open(kids)).await;
+    let child = opened["token"].as_str().unwrap().to_owned();
+    assert_eq!(
+        send("DELETE", device, admin(), None).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send("GET", "/api/me".into(), child, None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (_, left) = send("GET", "/api/devices".into(), admin(), None).await;
+    let ids: Vec<_> = left
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(ids, [bystander]);
+}
+
 async fn signed_link(router: &Router, token: &str) -> String {
     let offer = json_body(
         request(

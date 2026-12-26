@@ -54,6 +54,8 @@ Choose **Start server**, then **Add media from this device**. Open the local lib
 
 To pair a TV with the standalone server, sign in on your phone and choose **Pair a device** in the profile menu. You can also find it under **Settings → Servers & devices**. Enter the code shown on the TV and approve the profile you want to use.
 
+To let one TV open every profile without pairing each one, tick **Shared TV** next to it under **Settings → Servers & devices → Devices**. **Who’s watching?** on that TV then lists every profile. Profile PINs still apply, and a Kids profile cannot open a grown-up’s profile that has no PIN unless the TV has already opened it. Unticking it, or revoking the TV, signs out the profiles opened this way.
+
 #### Standalone Rust server
 
 Install stable Rust with the MSVC build tools and FFmpeg. From the repository root, set your media directory and start the server in PowerShell.
