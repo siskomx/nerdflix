@@ -4,7 +4,7 @@
 
 Nerdflix is a self-hosted media library for the web, Windows, Android phones and Android TV. Browse movies, shows, music, photos, books and Live TV from one server, or combine libraries from several paired servers.
 
-**[v0.2.14](https://github.com/siskomx/nerdflix/releases/tag/v0.2.14) is the current release.** Since v0.2.0, Rust is the default server for Docker Compose and the published AMD64 and ARM64 images. One Windows installer contains both the player and optional hosting. The Android phone and TV APKs also include optional hosting.
+**[v0.2.15](https://github.com/siskomx/nerdflix/releases/tag/v0.2.15) is the current release.** Since v0.2.0, Rust is the default server for Docker Compose and the published AMD64 and ARM64 images. One Windows installer contains both the player and optional hosting. The Android phone and TV APKs also include optional hosting.
 
 ## Choose a setup
 
@@ -130,7 +130,7 @@ Scanning uses the Rust server's private IPv4 network. Enable multicast between t
 Open **Video → Add-ons**. An admin turns on the **Internet Archive** with one click, or adds other add-ons in **Settings → My libraries → Add-ons**.
 
 - **Internet Archive:** curated film, TV and cartoon collections, limited to items that their uploader marked as public domain or Creative Commons. The uploader sets that label, so check the item page if it matters. With a TMDB key, films that match by name and year get their poster and description. **Show everything** adds uploads without a label, whose rights are unclear.
-- **Other add-ons:** paste a link in the open Stremio add-on format (`https://…/manifest.json`). Only direct http(s) video links play. Torrents, and add-ons on private network addresses, are not supported. Add-ons run no code on the server.
+- **Other add-ons:** paste the add-on's link (`https://…/manifest.json`). Only direct http(s) video links play. Torrents, and add-ons on private network addresses, are not supported. Add-ons run no code on the server.
 - **Save to library:** admins and managers can download a video into a writable library folder. Downloads run one at a time and resume after a dropped connection, but not after a server restart.
 
 Playing add-on videos needs a server that can convert video, such as the Docker image.
