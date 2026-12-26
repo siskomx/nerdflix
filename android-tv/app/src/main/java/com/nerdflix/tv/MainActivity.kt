@@ -356,6 +356,8 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
         if (Api.awayTooLong()) {
             combined = null // it keeps the PINs entered for its libraries
             combinedPin = null
+            // A paused video may come from a library that was opened there with its PIN.
+            if (playing?.let { !it.isAudioTrack && !sameSelectedProfile(it) } == true) stopPlayback()
             if (Api.needsPin()) closeProfile()
         }
         onStopOrDispose { Api.left() }

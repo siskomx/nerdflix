@@ -238,11 +238,16 @@ object Api {
     // Kept on the TV, so a profile with a PIN stays closed from the start and while the server is off. Hosting on this TV has its own check.
     private val pinned get() = appCtx?.getSharedPreferences("hmp", 0)
     private fun pinKey() = selectedServer()?.takeUnless(RegisteredServer::local)?.let { server -> server.selectedProfile?.let { "${server.id}/$it" } }
+    /** Servers on this TV where a child was the last one watching. */
+    private fun childServers() = pinned?.getStringSet("child_servers", null).orEmpty()
     fun needsPin() = token.isNotEmpty() && token != unlocked && pinKey() in pinned?.getStringSet("pinned", null).orEmpty()
 
     /** Remembers whether the open profile has a PIN. False when it has one that was not entered. */
     fun admit(hasPin: Boolean, child: Boolean): Boolean {
-        pinned?.edit()?.putBoolean("child", child)?.apply()
+        selectedServer()?.id?.let { server ->
+            val children = childServers()
+            if (server in children != child) pinned?.edit()?.putStringSet("child_servers", if (child) children + server else children - server)?.apply()
+        }
         val key = pinKey() ?: return true
         val known = pinned?.getStringSet("pinned", null).orEmpty()
         if (key in known != hasPin) pinned?.edit()?.putStringSet("pinned", if (hasPin) known + key else known - key)?.apply()
@@ -469,7 +474,7 @@ object Api {
             }.awaitAll()
         }
         // Signing out does not get a child past the server's rule for Kids profiles.
-        val child = current.isEmpty() && pinned?.getBoolean("child", false) == true
+        val child = current.isEmpty() && selectedServer()?.id in childServers()
         return profileTiles(seen, current, if (child) offered.profiles.map { it.copy(allowed = it.kids || it.locked) } else offered.profiles)
     }
 
