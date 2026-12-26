@@ -581,7 +581,9 @@ try {
     assert.equal(approved.status, "approved");
     assert.equal((await (await poll()).json()).status, "expired");
     assert.deepEqual(await (await call(base, "/api/me", "GET", undefined, approved.token)).json(),
-      { kind: "admin", id: 1, profile: 1, profileName: "Admin", profileKids: false, locked: false });
+      { kind: "admin", id: 1, profile: 1, profileName: "Admin", profileKids: false, locked: false,
+        // Postdates the TypeScript reference: tells a TV to ask for the PIN set earlier in this run.
+        ...(base === rustBase ? { adminPin: true } : {}) });
 
     for (const prefix of ["/api", "/api/v1"]) {
       const path = prefix + "/handoff";
