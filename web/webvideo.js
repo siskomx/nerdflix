@@ -242,7 +242,7 @@ export async function webSourcesPanel(session, scripts) {
   }
   draw();
   return h("section", { class: "panel" }, h("h2", null, "Add-ons"),
-    h("p", { class: "note" }, "Add-ons show videos from other places under Video, Add-ons. Nerdflix works with Stremio add-on links that lead straight to a video file. It does not use torrents."),
+    h("p", { class: "note" }, "Add-ons show videos from other places under Video, Add-ons. Nerdflix works with add-ons that link straight to a video file. It does not use torrents."),
     list, h("div", { class: "actions" }, archive),
     h("form", { class: "actions", onsubmit: e => {
       e.preventDefault();

@@ -12,7 +12,7 @@
 | S3 | endpoint (blank = AWS), access key, secret key, bucket/folder |
 
 - Credentials are encrypted (AES-256-GCM) with a key in the data volume (`remotes.key`) and are never returned by the API. They are not included in backups; re-enter them after a restore.
-- Shares remount at server start. A share that is down shows as *offline* with a **Retry** button and its files stay in the library (see Offline shares below).
+- Shares remount at server start. A share that is down, or a folder that does not exist, shows as *offline* with a **Retry** button and its files stay in the library (see Offline shares below).
 - The container needs FUSE: `docker-compose.yml` grants `SYS_ADMIN`, `/dev/fuse` and `apparmor:unconfined` to `server`. If you do not want that, remove those lines; remote shares are then disabled and you can mount shares on the host instead (below).
 - Cloud drives that need a browser sign-in (Google Drive, OneDrive) are not supported yet.
 - Tested: SMB guest access to an Unraid share from Docker Desktop (mount, scan, HEVC transcode, remount after restart, remove). SFTP, FTP, WebDAV and S3 against rclone's own servers in Docker (mount, scan, play). They have not been run against a NAS or a cloud provider.

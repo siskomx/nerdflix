@@ -1,5 +1,5 @@
 //! Add-ons for the Web section: the built-in Internet Archive, and remote add-ons that speak the
-//! open Stremio add-on format (JSON over HTTP). Add-ons never run code here, and only direct
+//! open add-on format (JSON over HTTP). Add-ons never run code here, and only direct
 //! http(s) video links are used. Torrent links are counted and skipped.
 use std::{
     collections::BTreeMap,

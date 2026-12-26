@@ -1270,6 +1270,59 @@ async fn a_profile_sees_only_the_libraries_chosen_for_it() {
 }
 
 #[tokio::test]
+async fn a_rescan_keeps_the_titles_from_song_tags() {
+    let work = TempDir::new().unwrap();
+    let router = app(&work);
+    std::fs::write(work.path().join("01 Low Tide.mp3"), b"song").unwrap();
+    let scan = async || call(&router, "test-admin", "POST", "/api/scan", json!({})).await;
+    scan().await;
+    let path = work.path().join("library.db");
+    // As if the tags had been read.
+    Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE media SET probed=1, title='Low Tide', year=2024, show_key='low tide', artist='Band' WHERE kind='audio'",
+            [],
+        )
+        .unwrap();
+    scan().await;
+    let song = || {
+        Connection::open(&path)
+            .unwrap()
+            .query_row(
+                "SELECT title, year, probed FROM media WHERE kind='audio'",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<i64>>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                },
+            )
+            .unwrap()
+    };
+    assert_eq!(song(), ("Low Tide".into(), Some(2024), 1));
+    let found = call(
+        &router,
+        "test-admin",
+        "GET",
+        "/api/search?q=low%20tide",
+        Value::Null,
+    )
+    .await;
+    assert!(found.to_string().contains("Low Tide"), "{found}");
+
+    // A library from before this was fixed is read again, once.
+    Connection::open(&path)
+        .unwrap()
+        .execute("DELETE FROM settings WHERE k='song_tags_reread'", [])
+        .unwrap();
+    db::open(&path).unwrap();
+    assert_eq!(song().2, 0);
+}
+
+#[tokio::test]
 async fn a_deleted_title_waits_in_the_trash_and_can_come_back() {
     let work = TempDir::new().unwrap();
     let router = app(&work);

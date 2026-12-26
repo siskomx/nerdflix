@@ -187,6 +187,11 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
          CREATE INDEX IF NOT EXISTS media_title ON media(title);
          CREATE INDEX IF NOT EXISTS media_added ON media(added_at);",
     )?;
+    // Rescans used to replace the titles and years from song tags. The next scan reads them again.
+    if setting(&tx, "song_tags_reread")?.is_none() {
+        tx.execute("UPDATE media SET probed = 0 WHERE kind = 'audio'", [])?;
+        set_setting(&tx, "song_tags_reread", "1")?;
+    }
     if setting(&tx, "devices_admin_migrated")?.is_none_or(|value| value.is_empty()) {
         tx.execute(
             "UPDATE devices SET admin = 1 WHERE admin = 0 AND profile_id = 1",

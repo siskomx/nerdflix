@@ -488,15 +488,19 @@ fn scan_root_transaction(
         let mut update = tx.prepare(
             "INSERT INTO media (path, title, kind, size, year, season, episode, show_key, added_at, lib_type, artist, taken)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(path) DO UPDATE SET title=excluded.title, size=excluded.size, year=excluded.year,
-                 season=excluded.season, episode=excluded.episode, show_key=excluded.show_key, missing=0, lib_type=excluded.lib_type,
+             ON CONFLICT(path) DO UPDATE SET size=excluded.size,
+                 title=CASE WHEN media.kind='audio' AND media.probed=1 THEN media.title ELSE excluded.title END,
+                 year=CASE WHEN media.kind='audio' AND media.probed=1 THEN media.year ELSE excluded.year END,
+                 show_key=CASE WHEN media.kind='audio' AND media.probed=1 THEN media.show_key ELSE excluded.show_key END,
+                 season=excluded.season, episode=excluded.episode, missing=0, lib_type=excluded.lib_type,
                  artist=CASE WHEN excluded.lib_type='musicvideos' THEN excluded.artist ELSE media.artist END,
                  taken=coalesce(excluded.taken,media.taken)
-             RETURNING id"
+             RETURNING id, show_key"
         )?;
         for file in files {
             let key = normalize_title(&file.name.title);
-            let id = update.query_row(
+            // A song that was read before keeps the title and year from its tags.
+            let (id, key): (i64, String) = update.query_row(
                 params![
                     file.path,
                     file.name.title,
@@ -511,7 +515,7 @@ fn scan_root_transaction(
                     file.artist,
                     file.taken
                 ],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )?;
             index_media(tx, id, &key)?;
         }

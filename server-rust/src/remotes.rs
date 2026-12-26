@@ -109,18 +109,41 @@ impl Mounts {
         self.unmount_inner(id, &point).await;
         let rclone = env::var_os("RCLONE").unwrap_or_else(|| "rclone".into());
         let mut command = Command::new(&rclone);
-        command
-            .kill_on_drop(true)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+        // A mount of a missing folder or server succeeds and looks empty, so list it first.
+        let mut check = Command::new(&rclone);
+        for command in [&mut command, &mut check] {
+            command
+                .kill_on_drop(true)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+        }
         let prefix = format!("RCLONE_CONFIG_R{id}_");
         command.env(format!("{prefix}TYPE"), kind);
+        check.env(format!("{prefix}TYPE"), kind);
         for (key, mut value) in config {
             if key == "pass" {
                 value = obscure(&rclone, &value).await?;
             }
-            command.env(format!("{prefix}{}", key.to_ascii_uppercase()), value);
+            let key = format!("{prefix}{}", key.to_ascii_uppercase());
+            command.env(&key, &value);
+            check.env(key, value);
+        }
+        check.args(["lsf", &format!("R{id}:{path}"), "--contimeout", "10s"]);
+        check.args([
+            "--timeout",
+            "10s",
+            "--retries",
+            "1",
+            "--low-level-retries",
+            "1",
+        ]);
+        match timeout(Duration::from_secs(20), check.status()).await {
+            Ok(Ok(status)) if status.success() => {}
+            Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err("rclone is not installed");
+            }
+            _ => return Err("could not open that folder. Check the address, sign-in and folder"),
         }
         tokio::fs::create_dir_all(&point)
             .await

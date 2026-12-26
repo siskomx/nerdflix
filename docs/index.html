@@ -55,6 +55,7 @@ pre:focus-visible { outline-offset: 4px; }
 .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 3rem 3.5rem; margin-top: 2.5rem; }
 .facts h3 { font-size: 1.5rem; letter-spacing: -.02em; margin-bottom: .6rem; }
 .facts ul { margin: 0; padding: 0; list-style: none; }
+.facts p { margin-top: .6rem; }
 .facts li { padding: .3rem 0; line-height: 1.45; }
 .look { display: grid; grid-template-columns: 1fr 1fr; gap: clamp(2rem, 4vw, 3.5rem) clamp(1.25rem, 3vw, 2.5rem); max-width: 1180px; margin-top: 2.5rem; }
 .look figure { margin: 0; }
@@ -145,8 +146,18 @@ docker compose logs server</code></pre>
     <div><h3>Photos, books and games</h3><ul><li>Photo albums and slideshows</li><li>Reader for EPUB books, and PDFs in the browser</li><li>Comics, page by page</li><li>Retro console games you own, using an emulator you add</li></ul></div>
     <div><h3>For the household</h3><ul><li>Profiles with PINs, and a simpler space for kids</li><li>Age ratings, viewing hours and screen limits per profile</li><li>Watch together from different places</li><li>Requests, so family can ask for a title</li><li>Sleep timer, picture in picture, and light or pure black themes</li></ul></div>
     <div><h3>Sharing and sending</h3><ul><li>Browse a friend's library next to yours</li><li>Save a copy to your server, if they allow it</li><li>Send video to a TV with Nerdflix, DLNA or AirPlay</li><li>Bookmarks shared between your devices, and sent to the TV</li></ul></div>
-    <div><h3>Finding more</h3><ul><li>Films and cartoons from the Internet Archive, labeled public domain or Creative Commons</li><li>Add-ons in the open Stremio format, for direct video links</li><li>Save add-on videos to your library</li><li>Alerts for new episodes, and a list of what's coming up</li></ul></div>
+    <div><h3>Finding more</h3><ul><li>Films and cartoons from the Internet Archive, labeled public domain or Creative Commons</li><li>Add-ons that link straight to a video</li><li>Save add-on videos to your library</li><li>Alerts for new episodes, and a list of what's coming up</li></ul></div>
     <div><h3>Running the server</h3><ul><li>Folders on a NAS or in the cloud: SMB, SFTP, FTP, WebDAV and S3</li><li>Private access away from home with Tailscale, or a Cloudflare tunnel</li><li>Nightly backups, and a trash to undo deletions</li><li>An open API and webhooks for your own scripts</li></ul></div>
+  </div>
+</section>
+
+<section>
+  <h2>What it can't do</h2>
+  <div class="facts">
+    <div><h3>Bring you content</h3><ul><li>It has no films, shows, channels or games of its own</li><li>It can't play Netflix, Disney+ or other paid streaming services</li><li>It can't open copy-protected files, such as Kindle books or rented films</li><li>Add-ons work only if they link straight to a video file</li></ul></div>
+    <div><h3>Run on everything</h3><ul><li>No app for iPhone, iPad, Apple TV, Mac or Linux. Use the browser there</li><li>No Google Play listing. You install the Android apps yourself</li><li>No Google Drive or OneDrive folders</li></ul></div>
+    <div><h3>Run itself</h3><ul><li>There's no Nerdflix cloud. Your server has to be on for you to watch from it</li><li>Watching away from home takes extra setup</li><li>Posters, extra subtitles and listening history need your own free accounts</li><li>Backups cover your settings and history, not your media files</li></ul></div>
+    <div><h3>Not yet tried on real equipment</h3><ul><li>HDHomeRun tuners and Xtream providers</li><li>Chromecast, AirPlay and DLNA televisions</li><li>Retro game emulators</li></ul><p>These are built, but have been tested only with stand-ins or not at all.</p></div>
   </div>
 </section>
 
@@ -155,7 +166,6 @@ docker compose logs server</code></pre>
   <div class="asks">
     <details><summary>Does Nerdflix come with films or channels?</summary><p>No. You add your own files and live sources. The Internet Archive is optional and off until you turn it on.</p></details>
     <details><summary>Does it cost anything?</summary><p>No. There's no subscription, and the code is open under the MIT License.</p></details>
-    <details><summary>Does it work on iPhone or Apple TV?</summary><p>There's no app for them. On an iPhone you can open your server in the browser.</p></details>
   </div>
 </section>
 </main>
