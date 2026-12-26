@@ -948,6 +948,15 @@ async fn a_shared_tv_opens_other_profiles_without_pairing_again() {
     let first = opened["token"].as_str().unwrap().to_owned();
     let (_, me) = send("GET", "/api/me".into(), first.clone(), None).await;
     assert_eq!((&me["kind"], &me["profile"]), (&json!("device"), &json!(1)));
+    // Nor can it approve a device that would outlive the shared TV. The paired TV still can.
+    for (token, expected) in [
+        (&first, StatusCode::FORBIDDEN),
+        (&tv, StatusCode::NOT_FOUND),
+    ] {
+        let code = Some(json!({"code": "000000"}));
+        let reply = send("POST", "/api/pair/approve".into(), token.clone(), code).await;
+        assert_eq!(reply.0, expected);
+    }
     // Opening it again replaces that sign-in.
     let (_, opened) = send("POST", switch(), tv.clone(), open(1)).await;
     let main = opened["token"].as_str().unwrap().to_owned();
@@ -998,6 +1007,12 @@ async fn a_shared_tv_opens_other_profiles_without_pairing_again() {
     .await;
     let saved = opened["token"].as_str().unwrap().to_owned();
     assert_ne!(saved, main);
+    // The TV learns that the admin profile has a PIN even when it cannot load the list.
+    let (_, me) = send("GET", "/api/me".into(), saved.clone(), None).await;
+    assert_eq!(
+        (&me["adminPin"], &me["locked"]),
+        (&json!(true), &json!(false))
+    );
     let wrong = send("POST", verify, saved.clone(), Some(json!({"pin": "1111"}))).await;
     assert_eq!(wrong.0, StatusCode::FORBIDDEN);
 

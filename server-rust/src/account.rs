@@ -172,6 +172,10 @@ async fn me(State(state): State<Shared>, Extension(principal): Extension<Princip
                 .and_then(|row| row.1.as_deref())
                 .is_some_and(|pin| !pin.is_empty())
         );
+        // Kept apart from `locked`, which would shut the admin out of Settings.
+        if principal.profile == 1 && stored_pin(db, 1)?.is_some() {
+            result["adminPin"] = json!(true);
+        }
         Ok(Json(result))
     })
     .await
@@ -213,6 +217,19 @@ async fn pair_approve(
         ));
     }
     with_db(state, move |db, state| {
+        // A device approved from here would outlive the shared TV's own sign-in.
+        let opened = db
+            .query_row(
+                "SELECT opened FROM devices WHERE id = ?",
+                [principal.id],
+                |row| row.get::<_, bool>(0),
+            )
+            .optional()?;
+        if opened == Some(true) {
+            return Err(ApiError::forbidden(
+                "a profile opened on a shared TV cannot approve devices",
+            ));
+        }
         if !profile_exists(db, profile)? {
             return Err(ApiError::bad("unknown profile"));
         }

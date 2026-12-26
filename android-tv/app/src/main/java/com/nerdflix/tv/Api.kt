@@ -94,6 +94,7 @@ internal data class LivePages(val channels: List<LiveChannel> = emptyList(), val
 @Serializable data class Me(
     val profileName: String = "Profile",
     val locked: Boolean = false,
+    val adminPin: Boolean = false, // the admin profile's PIN, which does not make it locked
     val profile: Int = 0,
     val kind: String? = null,
     val profileKids: Boolean? = null,
@@ -411,8 +412,12 @@ object Api {
         callOnce("POST", "/api/pair/start", buildJsonObject { put("name", name) }.toString(), tok = "", origin = origin))
     suspend fun poll(origin: String, p: Pairing) = json.decodeFromString<Poll>(
         callOnce("POST", "/api/pair/poll", json.encodeToString(p), tok = "", origin = origin))
-    /** Per-profile PIN (set in the web app): asked before switching to a saved profile that has one. Checked with that profile's own token. */
-    suspend fun lockedFor(a: Account) = runCatching { json.decodeFromString<Me>(call("GET", "/api/me", tok = a.token)).locked }.getOrDefault(false)
+    /** Per-profile PIN (set in the web app): asked before switching to a saved profile that has one. Checked with that profile's own token.
+     *  Null when the server didn't say: don't open the profile. A sign-in the server no longer accepts has nothing left to guard. */
+    suspend fun lockedFor(a: Account): Boolean? = try {
+        val me = json.decodeFromString<Me>(call("GET", "/api/me", tok = a.token))
+        me.locked || me.adminPin
+    } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Unauthorized) { false } catch (_: Exception) { null }
     suspend fun verifyPin(a: Account, pin: String) = runCatching { call("POST", "/api/profile/pin/verify", """{"pin":"$pin"}""", a.token) }.isSuccess
     /** The profiles for the picker. Null when the server cannot be asked, or this TV is not shared: the saved ones are all there is. */
     internal suspend fun sharedTiles(): List<ProfileTile>? {

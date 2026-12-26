@@ -368,7 +368,11 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
             saved == null && offered?.allowed == false ->
                 pickError = "${tile.name} has no PIN. Add one in the web app, or open it from a grown-up's profile."
             else -> scope.launch {
-                if (offered?.locked ?: (saved != null && Api.lockedFor(saved))) pinFor = tile
+                val locked = if (offered != null) offered.locked else saved != null && (Api.lockedFor(saved) ?: run {
+                    pickError = "Couldn't reach the server to open ${tile.name}. Try again."
+                    return@launch
+                })
+                if (locked) pinFor = tile
                 else if (!openTile(tile)) pickError = "Couldn't open ${tile.name}. Try again."
             }
         }
