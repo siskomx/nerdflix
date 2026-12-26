@@ -26,7 +26,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -81,7 +80,7 @@ class MainActivity : ComponentActivity() {
             hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
         }
         HostEntry.track(this)
-        if (savedInstanceState == null) Api.unlocked = "" // opened anew, even if the app was still in memory
+        if (savedInstanceState == null || Api.awayTooLong()) Api.unlocked = "" // opened anew, even if the app was still in memory
         Api.load(this)
         if (savedInstanceState == null) homePress = WatchNext.request(intent)
         if (Api.token.isNotEmpty()) lifecycleScope.launch { Api.refreshEndpoints() }
@@ -353,14 +352,13 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
         paired = false
         rev++
     }
-    // Someone else may be holding the remote after a while away.
-    var leftAt by remember { mutableLongStateOf(0L) }
     androidx.lifecycle.compose.LifecycleStartEffect(Unit) {
-        if (leftAt > 0 && android.os.SystemClock.elapsedRealtime() - leftAt > 5 * 60_000L) {
-            Api.unlocked = ""
+        if (Api.awayTooLong()) {
+            combined = null // it keeps the PINs entered for its libraries
+            combinedPin = null
             if (Api.needsPin()) closeProfile()
         }
-        onStopOrDispose { leftAt = android.os.SystemClock.elapsedRealtime() }
+        onStopOrDispose { Api.left() }
     }
     LaunchedEffect(picking, signedOut, rev) {
         pickError = ""
@@ -668,13 +666,15 @@ private fun Root(hostSelection: HostEntry.Selection?, look: TvLook, changeLook: 
     val childProfile = viewer?.profileKids == true
     val adult = viewer?.let { it.profileKids == false && !it.locked } == true
     LaunchedEffect(featureOwner, paired) {
-        if (paired) try {
+        // Keep asking until the server says whether this profile has a PIN.
+        while (paired && viewer == null) try {
             val me = Api.profileViewer(featureOwner)
-            if (featureOwner.credential == Api.token && !Api.admit(me.hasPin)) { closeProfile(); return@LaunchedEffect }
+            if (featureOwner.credential == Api.token && !Api.admit(me.hasPin, me.profileKids == true)) { closeProfile(); return@LaunchedEffect }
             viewer = me
             if (viewer?.profileKids == true && tab !in listOf("Home", "Movies", "Shows", "Search")) tab = "Home"
         } catch (e: CancellationException) { throw e }
-        catch (_: Exception) { /* Content visibility remains enforced by the server. */ }
+        catch (_: Api.Unauthorized) { return@LaunchedEffect }
+        catch (_: Exception) { delay(5_000) /* Content visibility remains enforced by the server. */ }
     }
     var profileFeatures by remember(featureOwner) { mutableStateOf(false) }
     LaunchedEffect(featureOwner) {

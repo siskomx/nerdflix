@@ -226,13 +226,23 @@ object Api {
 
     /** The sign-in someone may use without entering its PIN again: the one last opened with it, until the app is opened anew. */
     var unlocked = ""
+    private var leftAt = 0L
+    fun left() { leftAt = android.os.SystemClock.elapsedRealtime() }
+    /** True after five minutes away from the app: someone else may be holding the remote, so entered PINs no longer count. */
+    fun awayTooLong(): Boolean {
+        val expired = leftAt > 0 && android.os.SystemClock.elapsedRealtime() - leftAt > 5 * 60_000L
+        leftAt = 0
+        if (expired) unlocked = ""
+        return expired
+    }
     // Kept on the TV, so a profile with a PIN stays closed from the start and while the server is off. Hosting on this TV has its own check.
     private val pinned get() = appCtx?.getSharedPreferences("hmp", 0)
     private fun pinKey() = selectedServer()?.takeUnless(RegisteredServer::local)?.let { server -> server.selectedProfile?.let { "${server.id}/$it" } }
     fun needsPin() = token.isNotEmpty() && token != unlocked && pinKey() in pinned?.getStringSet("pinned", null).orEmpty()
 
     /** Remembers whether the open profile has a PIN. False when it has one that was not entered. */
-    fun admit(hasPin: Boolean): Boolean {
+    fun admit(hasPin: Boolean, child: Boolean): Boolean {
+        pinned?.edit()?.putBoolean("child", child)?.apply()
         val key = pinKey() ?: return true
         val known = pinned?.getStringSet("pinned", null).orEmpty()
         if (key in known != hasPin) pinned?.edit()?.putStringSet("pinned", if (hasPin) known + key else known - key)?.apply()
@@ -458,7 +468,9 @@ object Api {
                 }
             }.awaitAll()
         }
-        return profileTiles(seen, current, offered.profiles)
+        // Signing out does not get a child past the server's rule for Kids profiles.
+        val child = current.isEmpty() && pinned?.getBoolean("child", false) == true
+        return profileTiles(seen, current, if (child) offered.profiles.map { it.copy(allowed = it.kids || it.locked) } else offered.profiles)
     }
 
     /** After signing out no profile is open, so any saved one speaks for the shared TV. */
