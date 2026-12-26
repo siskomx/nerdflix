@@ -277,6 +277,8 @@ async function verifyPlaybackCodecs(player) {
     const movie = movies.find((item) => item.title === fixture.title);
     assert.ok(movie, fixture.title + " missing from " + movies.map((item) => item.title).join(", "));
     await player.goto(new URL("/#/title/" + movie.id, player.url()).href);
+    // The app keeps the previous title on screen, with its own Play button, until this one loads.
+    await player.getByRole("heading", { name: fixture.title }).waitFor();
     const endpoint = "/api/media/" + movie.id + "/playback";
     const offer = player.waitForResponse(response =>
       new URL(response.url()).pathname === endpoint && response.request().method() === "POST");
