@@ -52,7 +52,10 @@ section > p { margin-top: 1rem; }
 .run { background: var(--blush); margin-top: clamp(4rem, 9vw, 8rem); padding-bottom: clamp(4rem, 9vw, 8rem); }
 pre { margin: 2rem 0 1rem; padding: 1.5rem; background: var(--ink); color: #fff; border-radius: 10px; overflow-x: auto; font: .95rem/1.7 "Cascadia Code", ui-monospace, Consolas, monospace; max-width: 860px; }
 pre:focus-visible { outline-offset: 4px; }
-.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)); gap: 2.25rem 4rem; margin-top: 2.5rem; }
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 3rem 3.5rem; margin-top: 2.5rem; }
+.facts h3 { font-size: 1.5rem; letter-spacing: -.02em; margin-bottom: .6rem; }
+.facts ul { margin: 0; padding: 0; list-style: none; }
+.facts li { padding: .3rem 0; line-height: 1.45; }
 .asks { max-width: 62ch; margin-top: 2rem; }
 details { border-top: 2px solid var(--ink); padding: 1.1rem 0; }
 summary { cursor: pointer; font-weight: 650; font-size: 1.2rem; }
@@ -78,7 +81,7 @@ footer :focus-visible { outline-color: #fff; }
   </nav>
   <div class="pitch">
     <h1>Your films, your server</h1>
-    <p>Nerdflix plays the films, shows, music and photos you already have, on every screen at home. It's free and open source.</p>
+    <p>Nerdflix plays the films, shows, music, photos and books you already have, plus Live TV, on every screen at home. It's free and open source.</p>
     <a class="go" href="#get">Download Nerdflix</a>
   </div>
 </header>
@@ -116,12 +119,14 @@ docker compose logs server</code></pre>
 <section>
   <h2>What you get</h2>
   <div class="facts">
-    <div><h3>More than films</h3><p>Shows, music, photos, books and Live TV sit in the same library.</p></div>
-    <div><h3>A profile for everyone</h3><p>Each person keeps their own place and watchlist. Kids profiles have their own limits, and any profile can have a PIN.</p></div>
-    <div><h3>Libraries side by side</h3><p>Pair with a friend's server to browse both together. If they allow it, save a copy to yours.</p></div>
-    <div><h3>Old films, included</h3><p>Turn on the Internet Archive to watch films and cartoons labeled public domain or Creative Commons.</p></div>
-    <div><h3>Send it to the TV</h3><p>Start on your phone or computer, then move it to a TV running Nerdflix.</p></div>
-    <div><h3>Watch away from home</h3><p>Connect privately with Tailscale, or use a Cloudflare tunnel.</p></div>
+    <div><h3>Films and shows</h3><ul><li>Posters, cast and ratings, once you add a free TMDB key</li><li>Continue watching on another device</li><li>Skip intros and credits, and play the next episode</li><li>Find missing subtitles through OpenSubtitles</li><li>Video converted as needed for each screen, with help from NVIDIA, Intel or AMD graphics</li><li>Downloads for watching offline</li></ul></div>
+    <div><h3>Live TV</h3><ul><li>Channels from an antenna tuner (HDHomeRun), M3U list or Xtream provider</li><li>A full TV guide, favorites and fast channel changing</li><li>Record a program, or every airing of it</li><li>Your own channels, scheduled from films and shows you have</li></ul></div>
+    <div><h3>Music and listening</h3><ul><li>Synced lyrics, playlists and visualizers</li><li>Equalizer and even volume between songs</li><li>Internet radio, podcasts and free LibriVox audiobooks</li><li>Listening history sent to ListenBrainz, if you want it</li></ul></div>
+    <div><h3>Photos, books and games</h3><ul><li>Photo albums and slideshows</li><li>Reader for EPUB books, and PDFs in the browser</li><li>Comics, page by page</li><li>Retro console games you own, using an emulator you add</li></ul></div>
+    <div><h3>For the household</h3><ul><li>Profiles with PINs, and a simpler space for kids</li><li>Age ratings, viewing hours and screen limits per profile</li><li>Watch together from different places</li><li>Requests, so family can ask for a title</li><li>Sleep timer, picture in picture, and light or pure black themes</li></ul></div>
+    <div><h3>Sharing and sending</h3><ul><li>Browse a friend's library next to yours</li><li>Save a copy to your server, if they allow it</li><li>Send video to a TV with Nerdflix, DLNA or AirPlay</li><li>Bookmarks shared between your devices, and sent to the TV</li></ul></div>
+    <div><h3>Finding more</h3><ul><li>Films and cartoons from the Internet Archive, labeled public domain or Creative Commons</li><li>Add-ons in the open Stremio format, for direct video links</li><li>Save add-on videos to your library</li><li>Alerts for new episodes, and a list of what's coming up</li></ul></div>
+    <div><h3>Running the server</h3><ul><li>Folders on a NAS or in the cloud: SMB, SFTP, FTP, WebDAV and S3</li><li>Private access away from home with Tailscale, or a Cloudflare tunnel</li><li>Nightly backups, and a trash to undo deletions</li><li>An open API and webhooks for your own scripts</li></ul></div>
   </div>
 </section>
 
@@ -131,7 +136,6 @@ docker compose logs server</code></pre>
     <details><summary>Does Nerdflix come with films or channels?</summary><p>No. You add your own files and live sources. The Internet Archive is optional and off until you turn it on.</p></details>
     <details><summary>Does it cost anything?</summary><p>No. There's no subscription, and the code is open under the MIT License.</p></details>
     <details><summary>Does it work on iPhone or Apple TV?</summary><p>There's no app for them. On an iPhone you can open your server in the browser.</p></details>
-    <details><summary>Can it play torrents?</summary><p>No.</p></details>
   </div>
 </section>
 </main>
