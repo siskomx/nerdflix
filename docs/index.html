@@ -70,6 +70,19 @@ pre:focus-visible { outline-offset: 4px; }
 .look img { display: block; width: 100%; height: auto; border-radius: 14px; }
 .look figcaption { margin-top: .8rem; line-height: 1.45; }
 #admin .facts { grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); }
+.roles { width: 100%; max-width: 1180px; margin-top: 2.25rem; border-collapse: collapse; text-align: left; line-height: 1.45; }
+.roles th, .roles td { padding: 1.1rem 2rem 1.1rem 0; vertical-align: top; }
+.roles tr > :last-child { padding-right: 0; }
+.roles tbody tr { border-top: 2px solid var(--ink); }
+.roles thead th { padding: 0 2rem .6rem 0; font-size: 1rem; font-weight: 650; }
+.roles tbody th { width: 19%; font-size: 1.25rem; letter-spacing: -.02em; line-height: 1.3; }
+.mesh { max-width: 1180px; margin: 2.5rem 0 0; }
+.mesh ul { list-style: none; display: grid; grid-template-columns: repeat(3, 1fr); gap: 1.25rem; margin: 0; padding: 0; }
+.mesh li { position: relative; padding: 1.1rem 1.25rem; margin-bottom: 2.5rem; background: var(--blush); border-radius: 10px; line-height: 1.45; }
+.mesh li::after { content: ""; position: absolute; left: 50%; top: 100%; width: 3px; height: 2.5rem; background: var(--ink); }
+.mesh b { display: block; font-size: 1.2rem; letter-spacing: -.02em; }
+.mesh figcaption { padding: 1.4rem 1.25rem; background: var(--ink); color: #fff; border-radius: 10px; line-height: 1.45; text-align: center; }
+.mesh figcaption b { font-size: 1.6rem; }
 .panel { margin: 2.5rem 0 0; max-width: 1180px; }
 .panel img { display: block; width: 100%; height: auto; border-radius: 14px; }
 .asks { max-width: 62ch; margin-top: 2rem; }
@@ -82,6 +95,14 @@ footer :focus-visible { outline-color: #fff; }
 @media (max-width: 700px) {
   .apps li { grid-template-columns: 1fr; }
   .look { grid-template-columns: 1fr; }
+  .roles, .roles tbody, .roles tr, .roles th, .roles td { display: block; width: auto; }
+  .roles thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .roles tbody tr { padding: 1.1rem 0; }
+  .roles tbody th, .roles td { width: auto; padding: 0 0 .5rem; }
+  .roles td::before { content: attr(data-l) ": "; font-weight: 650; }
+  .mesh ul { grid-template-columns: 1fr; gap: 0; }
+  .mesh li { margin-bottom: 1.25rem; }
+  .mesh li::after { height: 1.25rem; }
   .small { bottom: -64px; }
   .credit { padding-top: 5.5rem; }
 }
@@ -93,6 +114,7 @@ footer :focus-visible { outline-color: #fff; }
   <nav class="bar" aria-label="Main">
     <a class="brand" href="#top" id="top"><svg viewBox="0 0 60 56" aria-hidden="true"><path fill="#100f16" d="M2 16Q2 7 11 7H20L39 32V7H49Q58 7 58 16V40Q58 49 49 49H40L21 24V49H11Q2 49 2 40Z"/><path fill="#ff3a52" d="M8 19L8 37L21 28Z"/></svg>Nerdflix</a>
     <a href="#get">Download</a>
+    <a href="#share">Share and connect</a>
     <a href="#server">Set up a server</a>
     <a href="#admin">Admin</a>
     <a href="https://github.com/siskomx/nerdflix">GitHub</a>
@@ -115,12 +137,62 @@ footer :focus-visible { outline-color: #fff; }
   <h2>Put it on your screens</h2>
   <p>The Windows and Android apps can connect to a server or share files from the device itself.</p>
   <ul class="apps">
-    <li><h3>Windows</h3><p>Watch, or share a folder from this PC.</p><a class="get" href="https://github.com/siskomx/nerdflix/releases/latest/download/desktop.exe">Download for Windows</a></li>
-    <li><h3>Android TV</h3><p>Built for the remote. Pair it with a 6-digit code.</p><a class="get" href="https://github.com/siskomx/nerdflix/releases/latest/download/nerdflix-tv.apk">Download for TV</a></li>
-    <li><h3>Android phone</h3><p>Watch, approve new devices, and send video to the TV.</p><a class="get" href="https://github.com/siskomx/nerdflix/releases/latest/download/nerdflix-phone.apk">Download for phone</a></li>
+    <li><h3>Windows</h3><p>Watch, share folders from this PC, and play or import discs.</p><a class="get" href="https://github.com/siskomx/nerdflix/releases/latest/download/desktop.exe">Download for Windows</a></li>
+    <li><h3>Android TV</h3><p>Built for the remote. Plays USB drives, and can be a server itself.</p><a class="get" href="https://github.com/siskomx/nerdflix/releases/latest/download/nerdflix-tv.apk">Download for TV</a></li>
+    <li><h3>Android phone</h3><p>Watch, approve new devices, send video to the TV, or share what's on the phone.</p><a class="get" href="https://github.com/siskomx/nerdflix/releases/latest/download/nerdflix-phone.apk">Download for phone</a></li>
     <li><h3>Any browser</h3><p>Open your server's address. There's nothing to install.</p><a class="get" href="#server">Set up a server</a></li>
   </ul>
   <p>The Android apps aren't on Google Play, so Android asks you to allow the install. After that, they get updates from your server.</p>
+</section>
+
+<section id="share">
+  <h2>Any device can be the server</h2>
+  <p>You don't need a separate box. A TV with a USB drive can serve the whole house, and so can a PC or a phone.</p>
+  <table class="roles" aria-label="What each device can share">
+    <thead><tr><th scope="col">Device</th><th scope="col">Shares</th><th scope="col">Good to know</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">Home server</th><td data-l="Shares">Folders on the machine, a NAS, or cloud storage</td><td data-l="Good to know">Runs on Docker, Linux or Windows. The full version: it's always on, converts video and records TV.</td></tr>
+      <tr><th scope="row">Windows PC</th><td data-l="Shares">Folders and drives you choose, or a NAS over WebDAV</td><td data-l="Good to know">Can start with Windows and share again by itself. Converts video once you add FFmpeg.</td></tr>
+      <tr><th scope="row">Android TV</th><td data-l="Shares">A folder on the TV, a USB drive, or a NAS over WebDAV</td><td data-l="Good to know">Shares while Nerdflix is on screen, and sends files as they are. Some TVs don't have a folder picker.</td></tr>
+      <tr><th scope="row">Android phone</th><td data-l="Shares">Folders on the phone, or a NAS over WebDAV</td><td data-l="Good to know">Shares while the app is open. Needs enough battery, or a charger.</td></tr>
+    </tbody>
+  </table>
+  <p>Windows, TV and phone can also take channels from an HDHomeRun tuner and record them. Your files are only read, never changed, and each new device needs your approval.</p>
+</section>
+
+<section id="mesh">
+  <h2>Join them into one library</h2>
+  <p>Pair with each server once, then open All libraries. It works like a mesh: every server shares its own content, and no server is in charge.</p>
+  <figure class="mesh">
+    <ul>
+      <li><b>Your home server</b>Films, music and photos</li>
+      <li><b>The living room TV</b>Films on a USB drive</li>
+      <li><b>A relative's server</b>Shows they share with you</li>
+    </ul>
+    <figcaption><b>All libraries</b>One home page, one search and one watchlist</figcaption>
+  </figure>
+  <div class="facts">
+    <div><h3>One tidy list</h3><ul><li>The same film on two servers shows once, and you pick which copy to play</li><li>A show split between servers opens as one page with every episode</li><li>If one server is off, the others keep working</li></ul></div>
+    <div><h3>Everyone keeps control</h3><ul><li>Files stay where they are, unless the owner lets you save a copy</li><li>Each server keeps its own profiles, progress and permissions</li><li>Nothing you're lent is passed on to anyone else</li></ul></div>
+    <div><h3>Share without a server</h3><ul><li>A relative's Windows PC can lend you its folders or HDHomeRun channels</li><li>It connects out to your server, so they don't need a VPN or router changes</li><li>TV is made smaller before it's sent, to suit a home connection</li></ul></div>
+  </div>
+</section>
+
+<section id="connect">
+  <h2>Choose how you connect</h2>
+  <p>At home, apps can find a server on the network, or you can type its address. To reach a home server from outside, pick one of these in Settings. Every device still has to be approved.</p>
+  <table class="roles" aria-label="Ways to connect">
+    <thead><tr><th scope="col">Connection</th><th scope="col">Best for</th><th scope="col">What it takes</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">Home network</th><td data-l="Best for">Watching at home</td><td data-l="What it takes">Nothing extra. Turn on discovery to use a name such as nerdflix.local.</td></tr>
+      <tr><th scope="row">Tailscale</th><td data-l="Best for">Your own devices, privately</td><td data-l="What it takes">A free account, and the Tailscale app on each device. Nothing is public.</td></tr>
+      <tr><th scope="row">Your own domain</th><td data-l="Best for">Family who shouldn't have to install anything</td><td data-l="What it takes">A domain on Cloudflare DNS. Nerdflix handles the certificate and asks the router to open the port. Your home IP address is public.</td></tr>
+      <tr><th scope="row">Cloudflare tunnel</th><td data-l="Best for">A public address without opening a port</td><td data-l="What it takes">A domain on Cloudflare. Check its terms, which limit streaming video.</td></tr>
+      <tr><th scope="row">Quick tunnel</th><td data-l="Best for">Trying it out</td><td data-l="What it takes">Nothing. You get a temporary Cloudflare address that changes each time.</td></tr>
+      <tr><th scope="row">Pangolin</th><td data-l="Best for">A public address that hides your home IP</td><td data-l="What it takes">A Pangolin account, or your own Pangolin server.</td></tr>
+    </tbody>
+  </table>
+  <p>A Windows PC that acts as the server can be shared over your home network or Tailscale. Android TVs and phones share on the home network only.</p>
 </section>
 
 <section class="run" id="server">
@@ -156,8 +228,18 @@ docker compose logs server</code></pre>
     <div><h3>Music and listening</h3><ul><li>Synced lyrics, playlists and visualizers</li><li>Equalizer and even volume between songs</li><li>Internet radio, podcasts and free LibriVox audiobooks</li><li>Listening history sent to ListenBrainz, if you want it</li></ul></div>
     <div><h3>Photos, books and games</h3><ul><li>Photo albums and slideshows</li><li>Reader for EPUB books, and PDFs in the browser</li><li>Comics, page by page</li><li>Retro console games you own, using an emulator you add</li></ul></div>
     <div><h3>For the household</h3><ul><li>Profiles with PINs, and a simpler space for kids</li><li>Age ratings, viewing hours and screen limits per profile</li><li>Watch together from different places</li><li>Requests, so family can ask for a title</li><li>Sleep timer, picture in picture, and light or pure black themes</li></ul></div>
-    <div><h3>Sharing and sending</h3><ul><li>Browse a friend's library next to yours</li><li>Save a copy to your server, if they allow it</li><li>Send video to a TV with Nerdflix, DLNA or AirPlay</li><li>Bookmarks shared between your devices, and sent to the TV</li></ul></div>
-    <div><h3>Finding more</h3><ul><li>Films and cartoons from the Internet Archive, labeled public domain or Creative Commons</li><li>Add-ons that link straight to a video</li><li>Save add-on videos to your library</li><li>Alerts for new episodes, and a list of what's coming up</li></ul></div>
+    <div><h3>Sharing and sending</h3><ul><li>Join several servers in one library</li><li>Save a copy from a friend's server, if they allow it</li><li>Send video to a TV with Nerdflix, DLNA or AirPlay</li><li>Bookmarks shared between your devices, and sent to the TV</li></ul></div>
+    <div><h3>Finding more</h3><ul><li>Films and cartoons from the Internet Archive, labeled public domain or Creative Commons</li><li>Add-ons that link straight to a video</li><li>Save add-on videos to your library</li><li>YouTube search and playback</li><li>Alerts for new episodes, and a list of what's coming up</li></ul></div>
+  </div>
+</section>
+
+<section id="apps">
+  <h2>What each app adds</h2>
+  <div class="facts">
+    <div><h3>Windows: discs</h3><ul><li>Notices a CD, DVD or Blu-ray when you put it in</li><li>Plays DVDs and Blu-rays, from a disc or a folder</li><li>Imports audio CDs as FLAC</li><li>Imports the DVD or Blu-ray titles you pick, named as a film or as episodes</li><li>Sends the result to your server's library</li></ul><p>These use free or trial tools such as mpv, MakeMKV and cyanrip, which you install from the app.</p></div>
+    <div><h3>Windows: the rest</h3><ul><li>Opens folders on this PC, with no server</li><li>Uploads files to a library</li><li>Has a web browser with an ad filter and shared bookmarks</li><li>Stays in the tray, keeps the PC awake while you watch or share, and offers updates</li><li>Remembers several servers, with a second address for each</li></ul></div>
+    <div><h3>Android TV</h3><ul><li>Plays files on the TV or a USB drive, with no server</li><li>Adds a Continue watching row to the TV's home screen</li><li>Has a web browser you control with the remote, and saves downloads to a folder or USB drive</li><li>Searches and plays YouTube, with your subscriptions if you sign in</li><li>Takes video sent from your phone or computer</li></ul></div>
+    <div><h3>Android phone</h3><ul><li>Plays files on the phone, with no server</li><li>Keeps music playing in the background</li><li>Has its own browser, and sends pages and videos to the TV</li><li>Finds servers nearby, and combines their libraries</li></ul></div>
   </div>
 </section>
 
@@ -180,8 +262,8 @@ docker compose logs server</code></pre>
   <div class="facts">
     <div><h3>Bring you content</h3><ul><li>It has no films, shows, channels or games of its own</li><li>It can't play Netflix, Disney+ or other paid streaming services</li><li>It can't open copy-protected files, such as Kindle books or rented films</li><li>Add-ons work only if they link straight to a video file</li></ul></div>
     <div><h3>Run on everything</h3><ul><li>No app for iPhone, iPad, Apple TV, Mac or Linux. Use the browser there</li><li>No Google Play listing. You install the Android apps yourself</li><li>No Google Drive or OneDrive folders</li></ul></div>
-    <div><h3>Run itself</h3><ul><li>There's no Nerdflix cloud. Your server has to be on for you to watch from it</li><li>Watching away from home takes extra setup</li><li>Posters, extra subtitles and listening history need your own free accounts</li><li>Backups cover your settings and history, not your media files</li></ul></div>
-    <div><h3>Not yet tried on real equipment</h3><ul><li>Xtream providers</li><li>Chromecast, AirPlay and DLNA televisions</li><li>Retro game emulators</li></ul><p>These are built, but have been tested only with stand-ins or not at all.</p></div>
+    <div><h3>Run itself</h3><ul><li>There's no Nerdflix cloud. Your server has to be on for you to watch from it</li><li>Watching away from home takes extra setup</li><li>A TV or phone stops sharing when you leave Nerdflix</li><li>Posters, extra subtitles and listening history need your own free accounts</li><li>Backups cover your settings and history, not your media files</li></ul></div>
+    <div><h3>Not yet tried on real equipment</h3><ul><li>Xtream providers</li><li>Chromecast, AirPlay and DLNA televisions</li><li>Retro game emulators</li><li>Importing from a real CD, DVD or Blu-ray</li><li>A Cloudflare tunnel on your own domain</li><li>Signing in to YouTube on the TV</li></ul><p>These are built, but have been tested only with stand-ins or not at all.</p></div>
   </div>
 </section>
 
