@@ -37,6 +37,13 @@ p { margin: 0; max-width: 62ch; }
 /* The app sits on the seam between the red and the page. */
 .screens { position: relative; padding: 0 var(--edge); background: linear-gradient(var(--red) 62%, var(--paper) 62%); }
 .screens img { display: block; height: auto; }
+.screens canvas { display: block; width: 100%; height: clamp(290px, 54vw, 820px); touch-action: pan-y; cursor: grab; }
+.screens canvas:active { cursor: grabbing; }
+.screens.live { padding: 0; background: linear-gradient(var(--red) var(--seam), var(--paper) var(--seam)); }
+.screens.live img { position: absolute; inset: 0 auto auto 0; width: 1px; opacity: 0; outline: 0; }
+.drag { display: none; }
+.live + .credit { padding-top: 0; }
+.live + .credit .drag { display: inline; }
 .wide { width: min(100%, 1180px); border-radius: 14px; }
 .small { position: absolute; right: var(--edge); bottom: -48px; width: clamp(110px, 19vw, 270px); border-radius: clamp(14px, 2vw, 28px); outline: clamp(5px, .7vw, 9px) solid var(--ink); }
 .credit { padding: 1rem var(--edge) 0; font-size: .95rem; color: #5b5664; max-width: calc(48ch + var(--edge)); }
@@ -62,6 +69,9 @@ pre:focus-visible { outline-offset: 4px; }
 .look figure:first-child { grid-column: 1 / -1; }
 .look img { display: block; width: 100%; height: auto; border-radius: 14px; }
 .look figcaption { margin-top: .8rem; line-height: 1.45; }
+#admin .facts { grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); }
+.panel { margin: 2.5rem 0 0; max-width: 1180px; }
+.panel img { display: block; width: 100%; height: auto; border-radius: 14px; }
 .asks { max-width: 62ch; margin-top: 2rem; }
 details { border-top: 2px solid var(--ink); padding: 1.1rem 0; }
 summary { cursor: pointer; font-weight: 650; font-size: 1.2rem; }
@@ -84,6 +94,7 @@ footer :focus-visible { outline-color: #fff; }
     <a class="brand" href="#top" id="top"><svg viewBox="0 0 60 56" aria-hidden="true"><path fill="#100f16" d="M2 16Q2 7 11 7H20L39 32V7H49Q58 7 58 16V40Q58 49 49 49H40L21 24V49H11Q2 49 2 40Z"/><path fill="#ff3a52" d="M8 19L8 37L21 28Z"/></svg>Nerdflix</a>
     <a href="#get">Download</a>
     <a href="#server">Set up a server</a>
+    <a href="#admin">Admin</a>
     <a href="https://github.com/siskomx/nerdflix">GitHub</a>
   </nav>
   <div class="pitch">
@@ -98,7 +109,7 @@ footer :focus-visible { outline-color: #fff; }
   <img class="wide" src="site/library.webp" width="1920" height="1200" alt="Nerdflix on a computer, showing Buster Keaton films from the Internet Archive">
   <img class="small" src="site/phone.webp" width="780" height="1560" alt="The same page on a phone">
 </div>
-<p class="credit">Shown: Buster Keaton films from the Internet Archive, which you can turn on inside Nerdflix.</p>
+<p class="credit"><span class="drag">Drag to look around. </span>Shown: Buster Keaton films from the Internet Archive, which you can turn on inside Nerdflix, and samples made for this page.</p>
 
 <section id="get">
   <h2>Put it on your screens</h2>
@@ -141,13 +152,26 @@ docker compose logs server</code></pre>
   <h2>What you get</h2>
   <div class="facts">
     <div><h3>Films and shows</h3><ul><li>Posters, cast and ratings, once you add a free TMDB key</li><li>Continue watching on another device</li><li>Skip intros and credits, and play the next episode</li><li>Find missing subtitles through OpenSubtitles</li><li>Video converted as needed for each screen, with help from NVIDIA, Intel or AMD graphics</li><li>Downloads for watching offline</li></ul></div>
-    <div><h3>Live TV</h3><ul><li>Channels from an antenna tuner (HDHomeRun), M3U list or Xtream provider</li><li>A full TV guide, favorites and fast channel changing</li><li>Record a program, or every airing of it</li><li>Your own channels, scheduled from films and shows you have</li></ul></div>
+    <div><h3>Live TV</h3><ul><li>Channels from an HDHomeRun antenna tuner, an M3U playlist such as iptv-org, or an Xtream provider</li><li>A full TV guide, favorites and fast channel changing</li><li>Record a program, or every airing of it</li><li>Your own channels, scheduled from films and shows you have</li></ul></div>
     <div><h3>Music and listening</h3><ul><li>Synced lyrics, playlists and visualizers</li><li>Equalizer and even volume between songs</li><li>Internet radio, podcasts and free LibriVox audiobooks</li><li>Listening history sent to ListenBrainz, if you want it</li></ul></div>
     <div><h3>Photos, books and games</h3><ul><li>Photo albums and slideshows</li><li>Reader for EPUB books, and PDFs in the browser</li><li>Comics, page by page</li><li>Retro console games you own, using an emulator you add</li></ul></div>
     <div><h3>For the household</h3><ul><li>Profiles with PINs, and a simpler space for kids</li><li>Age ratings, viewing hours and screen limits per profile</li><li>Watch together from different places</li><li>Requests, so family can ask for a title</li><li>Sleep timer, picture in picture, and light or pure black themes</li></ul></div>
     <div><h3>Sharing and sending</h3><ul><li>Browse a friend's library next to yours</li><li>Save a copy to your server, if they allow it</li><li>Send video to a TV with Nerdflix, DLNA or AirPlay</li><li>Bookmarks shared between your devices, and sent to the TV</li></ul></div>
     <div><h3>Finding more</h3><ul><li>Films and cartoons from the Internet Archive, labeled public domain or Creative Commons</li><li>Add-ons that link straight to a video</li><li>Save add-on videos to your library</li><li>Alerts for new episodes, and a list of what's coming up</li></ul></div>
-    <div><h3>Running the server</h3><ul><li>Folders on a NAS or in the cloud: SMB, SFTP, FTP, WebDAV and S3</li><li>Private access away from home with Tailscale, or a Cloudflare tunnel</li><li>Nightly backups, and a trash to undo deletions</li><li>An open API and webhooks for your own scripts</li></ul></div>
+  </div>
+</section>
+
+<section class="run" id="admin">
+  <h2>What the admin controls</h2>
+  <p>All of this is in Settings, with a search box and a short checklist to get you started.</p>
+  <figure class="panel"><img src="site/settings.webp" width="1280" height="800" loading="lazy" alt="The Settings page, listing three profiles with buttons for limits, libraries, copying and invites"></figure>
+  <div class="facts">
+    <div><h3>People</h3><ul><li>Add profiles, each with its own picture and PIN</li><li>Set a rating limit, viewing hours, daily minutes and top video quality for each one</li><li>Choose which libraries each person sees, and who may save copies</li><li>Send a one-time invite link</li><li>See who's watching now, and recent activity</li></ul></div>
+    <div><h3>Devices</h3><ul><li>Approve new devices with a 6-digit code</li><li>Make a device a manager or an admin, or remove it</li><li>Share one TV between every profile</li><li>Rename devices and see when they were last used</li></ul></div>
+    <div><h3>Libraries</h3><ul><li>Add several folders, for everyone or one person</li><li>Connect a NAS or cloud folder: SMB, SFTP, FTP, WebDAV or S3</li><li>Upload files from the browser</li><li>Fix a wrong match, find intros, and refresh posters and details</li><li>Spot duplicate songs, and restore deleted titles for 30 days</li></ul></div>
+    <div><h3>Live TV sources</h3><ul><li>Add tuners, playlists and guides, and refresh them</li><li>Limit how many streams run at once</li><li>Make your own channels from your library</li><li>Send live channels through a WireGuard VPN</li><li>Use a tuner or folders that a relative shares with you</li></ul></div>
+    <div><h3>Access from outside</h3><ul><li>Tailscale, for a private connection</li><li>A Cloudflare tunnel, quick or on your own domain</li><li>Direct access with your own domain and certificate</li><li>Pangolin, if you run your own gateway</li></ul></div>
+    <div><h3>Upkeep</h3><ul><li>Nightly backups, plus download and restore</li><li>Turn add-ons and the Internet Archive on or off</li><li>Ad blocking for the TV browser through NextDNS</li><li>Set keys for posters and subtitles</li><li>An open API and webhooks for your own scripts</li></ul></div>
   </div>
 </section>
 
@@ -157,7 +181,7 @@ docker compose logs server</code></pre>
     <div><h3>Bring you content</h3><ul><li>It has no films, shows, channels or games of its own</li><li>It can't play Netflix, Disney+ or other paid streaming services</li><li>It can't open copy-protected files, such as Kindle books or rented films</li><li>Add-ons work only if they link straight to a video file</li></ul></div>
     <div><h3>Run on everything</h3><ul><li>No app for iPhone, iPad, Apple TV, Mac or Linux. Use the browser there</li><li>No Google Play listing. You install the Android apps yourself</li><li>No Google Drive or OneDrive folders</li></ul></div>
     <div><h3>Run itself</h3><ul><li>There's no Nerdflix cloud. Your server has to be on for you to watch from it</li><li>Watching away from home takes extra setup</li><li>Posters, extra subtitles and listening history need your own free accounts</li><li>Backups cover your settings and history, not your media files</li></ul></div>
-    <div><h3>Not yet tried on real equipment</h3><ul><li>HDHomeRun tuners and Xtream providers</li><li>Chromecast, AirPlay and DLNA televisions</li><li>Retro game emulators</li></ul><p>These are built, but have been tested only with stand-ins or not at all.</p></div>
+    <div><h3>Not yet tried on real equipment</h3><ul><li>Xtream providers</li><li>Chromecast, AirPlay and DLNA televisions</li><li>Retro game emulators</li></ul><p>These are built, but have been tested only with stand-ins or not at all.</p></div>
   </div>
 </section>
 
@@ -176,5 +200,6 @@ docker compose logs server</code></pre>
   <a href="https://github.com/siskomx/nerdflix/releases">All releases</a>
   <a href="https://github.com/siskomx/nerdflix/issues">Report a problem</a>
 </footer>
+<script type="module" src="site/scene.js"></script>
 </body>
 </html>

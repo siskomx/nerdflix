@@ -160,11 +160,11 @@ Put `.epub` or `.pdf` files anywhere in the media folder and scan. Books appear 
 
 Admin > Settings > Live sources. Live channels appear on the TV page next to channels made from your library (filter "My channels"). Three types:
 
-- **HDHomeRun:** enter the box's IP. Auto-discovery (UDP) does not cross Docker Desktop's NAT, so type the IP. The guide comes from SiliconDust's cloud (`api.hdhomerun.com`), asked with the device's own guide key, so the server needs internet; nothing else is sent. Guide fetch is untested against the real service.
+- **HDHomeRun:** enter the box's IP. Auto-discovery (UDP) does not cross Docker Desktop's NAT, so type the IP. The guide comes from SiliconDust's cloud (`api.hdhomerun.com`), asked with the device's own guide key, so the server needs internet; nothing else is sent.
 - **IPTV (Xtream Codes):** server URL, username, password. The provider's connection limit is respected.
 - **M3U:** URL or pasted list; guide comes from the list's `x-tvg-url` or an XMLTV URL you set.
 
-Streams are transcoded to HLS by the server; provider URLs and credentials are never sent to clients. Private addresses are refused unless they are the source's own host. Kids profiles never see Live TV. Untested on real HDHomeRun/IPTV hardware.
+Streams are transcoded to HLS by the server; provider URLs and credentials are never sent to clients. Private addresses are refused unless they are the source's own host. Kids profiles never see Live TV. Checked with a real HDHomeRun and the iptv-org playlists. Not yet tried with an Xtream provider.
 
 ## Development and releases
 
