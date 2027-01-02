@@ -10,16 +10,16 @@ if [ -z "${KEEP:-}" ]; then # KEEP=1 starts the same device again
 fi
 offset=$(($(sgdisk -i 2 "$img" | sed -n 's/^First sector: \([0-9]*\).*/\1/p') * 512))
 
-mkdir -p seed
+mkdir -p seed; tty=ttyS0
 printf '[Service]\nExecStart=\nExecStart=-/sbin/agetty --autologin root --keep-baud 115200 ttyS0 dumb\n' > seed/autologin
 printf 'NERDFLIX_BROWSER_FLAGS=--remote-debugging-port=9222 %s\n' "${BROWSER_FLAGS:-}" > seed/kiosk.env
 printf '[Socket]\nListenStream=9333\n[Install]\nWantedBy=sockets.target\n' > seed/socket
 printf '[Service]\nExecStart=/usr/lib/systemd/systemd-socket-proxyd 127.0.0.1:9222\n' > seed/service
-debugfs -w -f - "vm.img?offset=$offset" >/dev/null 2>&1 <<'CMD'
-mkdir /etc/systemd/system/serial-getty@ttyS0.service.d
-write seed/autologin /etc/systemd/system/serial-getty@ttyS0.service.d/test.conf
+debugfs -w -f - "vm.img?offset=$offset" >/dev/null 2>&1 <<CMD
+mkdir /etc/systemd/system/serial-getty@$tty.service.d
+write seed/autologin /etc/systemd/system/serial-getty@$tty.service.d/test.conf
 mkdir /etc/systemd/system/getty.target.wants
-symlink /etc/systemd/system/getty.target.wants/serial-getty@ttyS0.service /usr/lib/systemd/system/serial-getty@.service
+symlink /etc/systemd/system/getty.target.wants/serial-getty@$tty.service /usr/lib/systemd/system/serial-getty@.service
 mkdir /etc/nerdflix
 write seed/kiosk.env /etc/nerdflix/kiosk.env
 write seed/socket /etc/systemd/system/test-browser.socket

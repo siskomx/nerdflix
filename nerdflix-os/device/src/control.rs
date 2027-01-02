@@ -300,7 +300,7 @@ fn about() -> Value {
         "memory": field("/proc/meminfo", "MemTotal").and_then(|v| v.split(' ').next()?.parse::<i64>().ok()).map(|kb| kb * 1024),
         "address": run("hostname", &["-I"]).ok().and_then(|text| text.split_whitespace().next().map(str::to_owned)),
         "code": read(OWNER_CODE),
-        "local": Path::new(ADMIN_TOKEN).exists(),
+        "own": Path::new(ADMIN_TOKEN).exists(),
         "sharing": fs::read_to_string("/etc/nerdflix/server.env").is_ok_and(|text| text.contains("BIND=0.0.0.0")),
         "streaming": Path::new(WIDEVINE).exists(),
         "update": update(),

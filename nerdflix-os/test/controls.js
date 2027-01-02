@@ -11,7 +11,7 @@ function device(token) {
   const drives = () => [...Array(d.drives)].map(() => ({ device: "/dev/sdb1", disk: "/dev/sdb", name: "Holiday films", size: 64e9, folder: "/media/HOLIDAY" }));
   const does = {
     status: () => d, "sign-in": () => token, ready: () => { d.ready = true; }, screen: () => d,
-    about: () => ({ version: "0.2.15", model: "Test laptop", base: "Debian", memory: 4e9, code: "abcd-efgh", local: true, sharing: d.sharing, streaming: d.streaming, update: {} }),
+    about: () => ({ version: "0.2.15", model: "Test laptop", base: "Debian", memory: 4e9, code: "abcd-efgh", own: true, sharing: d.sharing, streaming: d.streaming, update: {} }),
     wifi: () => ({ card: true, on: d.on, networks: d.on ? [["Home", 82, false], ["A network with a remarkably long name", 55, false], ["Cafe", 30, true]].map(([name, signal, open]) => ({ name, signal, open, on: d.wifi === name, saved: d.saved.includes(name) })) : [] }),
     "wifi-power": a => { d.on = a.on; if (!a.on) d.wifi = null; },
     "wifi-join": a => { if (a.name === "Home" && a.password !== "right" && !d.saved.includes("Home")) throw Error("The password is not right."); d.wifi = a.name; d.saved.push(a.name); },

@@ -6,6 +6,8 @@ const [folder, ...only] = process.argv.slice(2);
 const wait = ms => new Promise(next => setTimeout(next, ms));
 const vm = (...args) => execFileSync(__dirname + "/vm.py", args, { cwd: folder, encoding: "utf8", timeout: 90000 }).trim();
 const sh = command => { try { return vm("sh", command); } catch (error) { return "FAILED " + (error.stdout ?? ""); } };
+// The computer that runs the emulator, seen from inside. Serve a folder with a page and film.mp4 on its port 8781.
+const host = () => sh("ip -4 route show default").split(" ")[2];
 let page, failed = 0;
 const ok = (name, value, more = "") => { console.log(value ? "ok  " : "FAIL", name, value ? "" : more); if (!value) failed++; };
 
@@ -149,7 +151,7 @@ const parts = {
     await pass.fill("right-password");
     await tap(panel.getByRole("button", { name: "Connect" }));
     ok("the right one connects", await panel.getByText("Connected").waitFor({ timeout: 60000 }).then(() => true, () => false), await panel.locator("[role=status]").allTextContents());
-    ok("with an address", sh("ip -4 addr show wlan0").includes("192.168.77."));
+    ok("with an address", sh("ip -4 addr show wlan0").includes("203.0.113."));
     await shot("wifi");
     sh("nmcli connection down 'Home: 5G'; nmcli connection modify 'Home: 5G' wifi-sec.psk another-password");
     await settings();
@@ -160,7 +162,7 @@ const parts = {
     ok("forget", !sh("nmcli -t -f NAME connection").includes("Home"));
   },
   async website() {
-    await page.evaluate(() => { location.href = "http://10.0.2.2:8781/"; });
+    await page.evaluate(host => { location.href = "http://" + host + ":8781/"; }, host());
     await wait(4000);
     await shot("website");
     ok("a website opens in the same window", page.url().includes("8781"));
@@ -168,7 +170,7 @@ const parts = {
     vm("tap", String(44 / 1280), String(756 / 800));
     await wait(4000);
     ok("the home button leads back", page.url().includes("127.0.0.1:8080"), page.url());
-    await page.evaluate(() => { location.href = "http://10.0.2.2:9/"; });
+    await page.evaluate(host => { location.href = "http://" + host + ":9/"; }, host());
     await wait(7000);
     ok("a site that does not open leads back too", page.url().includes("127.0.0.1:8080"), page.url());
     await shot("unreachable");
@@ -185,6 +187,35 @@ const parts = {
     await wait(4000);
     await connect();
     ok("the screen returns, with one browser", sh("pgrep -xc labwc; pgrep -cf 'chromium .*--app='").split("\n").join() === "1,1");
+  },
+  async film() { // a film on a USB drive, added as a library and played on the device
+    sh("mkdir -p /srv/media/Films && curl -so '/srv/media/Films/Test Film (2020).mp4' http://" + host() + ":8781/film.mp4; chown -R nerdflix: /srv/media/Films");
+    const api = (path, body) => page.evaluate(([path, body]) => fetch(path, { method: body ? "POST" : "GET", headers: { authorization: "Bearer " + localStorage.getItem("hmp_token"), "content-type": "application/json" }, body: body && JSON.stringify(body) }).then(r => r.json()), [path, body]);
+    const category = (await api("/api/categories")).find(c => c.type === "video");
+    const made = await api("/api/libraries", { path: "/srv/media/Films", categoryId: category?.id });
+    await wait(1000);
+    await api("/api/scan", {}).catch(() => {});
+    await page.evaluate(() => { location.hash = "#/movies"; });
+    for (let i = 0; i < 10 && !await page.getByText("Test Film").count(); i++) { await wait(3000); await page.reload(); await wait(3000); }
+    ok("a film on the device shows up", await page.getByText("Test Film").count() > 0, JSON.stringify(made));
+    await shot("films");
+    await page.getByText("Test Film").first().click();
+    await wait(3000);
+    await shot("film-page");
+    const play = page.getByRole("button", { name: /^(Play|Resume)/ }).or(page.getByRole("link", { name: /^(Play|Resume)/ })).filter({ visible: true });
+    if (await play.count()) await tap(play);
+    await wait(9000);
+    const at = await page.evaluate(() => { const v = document.querySelector("video"); return v && { time: v.currentTime, wide: v.videoWidth, frames: v.getVideoPlaybackQuality().totalVideoFrames, dropped: v.getVideoPlaybackQuality().droppedVideoFrames }; });
+    await shot("playing");
+    ok("and plays", at?.time > 1 && at.wide > 0, JSON.stringify(at));
+    console.log(JSON.stringify(at));
+  },
+  async reset() {
+    const code = (await os("about")).code;
+    await os("reset").catch(() => {});
+    await wait(25000);
+    await connect(100);
+    ok("starting over gives a new device", await page.locator(".os-welcome").count() === 1 && (await os("about")).code !== code);
   },
   async power() {
     const may = sh("for a in Suspend Reboot PowerOff; do runuser -u nerdflix-kiosk -- busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager Can$a; done");

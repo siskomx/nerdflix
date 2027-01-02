@@ -217,10 +217,10 @@ export function devicePanels() {
       const line = (name, value) => value && h("div", { class: "os-row" }, h("span", null, name), h("span", null, value));
       const code = h("span", null, "••••");
       return [line("Device", about.model), line("Processor", about.processor), line("Memory", about.memory && fmtBytes(about.memory)), line("Address", about.address), line("Based on", about.base),
-        about.local && toggle("Let other devices on this network use this library", about.sharing, on => os("sharing", { on })),
+        about.own && toggle("Let other devices on this network use this library", about.sharing, on => os("sharing", { on })),
         about.code && h("div", { class: "os-row" }, h("span", null, "Maintenance code", h("small", null, "Ctrl+Alt+F2, sign in as owner")), code, btn("Show", "pill", () => { code.textContent = about.code; })),
         h("div", { class: "actions" }, job("Sleep", () => os("sleep"), "", "moon"), job("Restart", () => os("restart"), "", "restart"), job("Switch off", () => os("off"), "", "power"),
-          about.local && job("Start over", sure("Start over as a new device? This removes the profiles, history, websites and Wi-Fi networks on it. Films stay.", () => os("reset")), "danger"))];
+          about.own && job("Start over", sure("Start over as a new device? This removes the profiles, history, websites and Wi-Fi networks on it. Films stay.", () => os("reset")), "danger"))];
     }),
   ];
 }

@@ -1,4 +1,4 @@
-//! The few jobs that need root. systemd starts them by name (nerdflix-admin@NAME.service); none takes any input.
+//! The few jobs that need root. systemd starts them by name (see nerdflix-admin@.service); none takes any input.
 
 use std::{
     fs::{self, File, OpenOptions},

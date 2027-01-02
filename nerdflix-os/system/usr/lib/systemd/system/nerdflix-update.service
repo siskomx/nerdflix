@@ -1,0 +1,6 @@
+[Unit]
+Description=Look for a new Nerdflix OS release
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/nerdflix-device admin update-check
