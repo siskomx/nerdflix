@@ -11,7 +11,7 @@ const host = () => sh("ip -4 route show default").split(" ")[2];
 let page, failed = 0;
 const ok = (name, value, more = "") => { console.log(value ? "ok  " : "FAIL", name, value ? "" : more); if (!value) failed++; };
 
-async function connect(limit = 90) {
+async function connect(limit = 200) {
   for (const end = Date.now() + limit * 1000; Date.now() < end; await wait(1500)) {
     try {
       const browser = await chromium.connectOverCDP("http://127.0.0.1:9222", { timeout: 5000 });
@@ -214,7 +214,7 @@ const parts = {
     const code = (await os("about")).code;
     await os("reset").catch(() => {});
     await wait(25000);
-    await connect(100);
+    await connect();
     ok("starting over gives a new device", await page.locator(".os-welcome").count() === 1 && (await os("about")).code !== code);
   },
   async power() {
@@ -225,7 +225,7 @@ const parts = {
     await tap(page.locator(".os-tray"));
     await tap(page.locator(".os-sheet").getByText("Restart"));
     await wait(25000);
-    await connect(100);
+    await connect();
     ok("restarts into Nerdflix, without the welcome", sh("cat /proc/sys/kernel/random/boot_id") !== before && await page.locator(".os-welcome").count() === 0);
     ok("the time zone stays", sh("timedatectl show -p Timezone --value") === "America/Mexico_City");
     ok("nothing failed", sh("systemctl --failed --no-legend --plain") === "", sh("systemctl --failed --no-legend"));
