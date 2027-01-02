@@ -1,1 +1,27 @@
-{ "PasswordManagerEnabled": false, "AutofillAddressEnabled": false, "AutofillCreditCardEnabled": false, "TranslateEnabled": false, "BrowserSignin": 0, "MetricsReportingEnabled": false }
+{
+  "PasswordManagerEnabled": false,
+  "AutofillAddressEnabled": false,
+  "AutofillCreditCardEnabled": false,
+  "TranslateEnabled": false,
+  "BrowserSignin": 0,
+  "MetricsReportingEnabled": false,
+  "URLBlocklist": ["chrome://*", "chrome-untrusted://*", "devtools://*", "view-source:*", "file://*", "chromewebstore.google.com", "chrome.google.com/webstore"],
+  "IncognitoModeAvailability": 1,
+  "BrowserGuestModeEnabled": false,
+  "BrowserAddPersonEnabled": false,
+  "TaskManagerEndProcessEnabled": false,
+  "PrintingEnabled": false,
+  "AllowFileSelectionDialogs": false,
+  "DownloadRestrictions": 3,
+  "BookmarkBarEnabled": false,
+  "EditBookmarksEnabled": false,
+  "VideoCaptureAllowed": false,
+  "AudioCaptureAllowed": false,
+  "ScreenCaptureAllowed": false,
+  "DefaultGeolocationSetting": 2,
+  "DefaultNotificationsSetting": 2,
+  "DefaultWebUsbGuardSetting": 2,
+  "DefaultWebBluetoothGuardSetting": 2,
+  "DefaultSerialGuardSetting": 2,
+  "DefaultWebHidGuardSetting": 2
+}

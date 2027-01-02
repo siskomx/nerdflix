@@ -26,15 +26,15 @@ chmod -R u=rwX,go=rX "$tree/usr" "$tree/etc"
 
 depends=(
   # screen
-  labwc squeekboard librsvg2-common chromium chromium-sandbox swayidle wlopm wlr-randr fonts-noto-core fonts-noto-color-emoji
+  labwc wob wlsunset wl-mirror squeekboard librsvg2-common chromium chromium-sandbox swayidle wlopm wlr-randr fonts-noto-core fonts-noto-color-emoji
   dconf-cli dconf-gsettings-backend libglib2.0-bin plymouth dbus-user-session libpam-systemd polkitd xkb-data
   # graphics and video
   mesa-va-drivers intel-media-va-driver i965-va-driver ffmpeg
   # sound and Bluetooth
   pipewire pipewire-pulse pipewire-bin wireplumber alsa-ucm-conf bluez libspa-0.2-bluetooth rfkill
   # network, drives, sensors, power
-  network-manager wpasupplicant wireless-regdb udisks2 exfatprogs ntfs-3g dosfstools iio-sensor-proxy brightnessctl
-  systemd-zram-generator procps hostname curl ca-certificates unattended-upgrades
+  network-manager network-manager-config-connectivity-debian nftables wpasupplicant wireless-regdb udisks2 exfatprogs ntfs-3g dosfstools iio-sensor-proxy brightnessctl
+  systemd-zram-generator rsync efibootmgr fdisk e2fsprogs procps hostname curl ca-certificates unattended-upgrades
 )
 cat > "$tree/DEBIAN/control" <<CONTROL
 Package: nerdflix-os
@@ -54,15 +54,16 @@ set -e
 id nerdflix >/dev/null 2>&1 || useradd --system --user-group --home-dir /var/lib/nerdflix --shell /usr/sbin/nologin nerdflix
 usermod -aG video,render nerdflix
 id nerdflix-kiosk >/dev/null 2>&1 || useradd --system --user-group --create-home --home-dir /var/lib/nerdflix-kiosk --shell /usr/sbin/nologin nerdflix-kiosk
-usermod -aG video,bluetooth nerdflix-kiosk
+usermod -aG video,bluetooth,nerdflix nerdflix-kiosk
 systemd-tmpfiles --create nerdflix-os.conf || true
 dconf update
-# The text login would otherwise take the first screen. Ctrl+Alt+F2 still has one.
+# The text login would otherwise take the first screen.
 systemctl mask getty@tty1 >/dev/null 2>&1
-systemctl enable nerdflix-setup nerdflix-server nerdflix-screen nerdflix-update.timer srv-media-Drives.mount >/dev/null 2>&1
+systemctl enable nerdflix-firewall nerdflix-setup nerdflix-server nerdflix-screen nerdflix-update.timer srv-media-Drives.mount >/dev/null 2>&1
 systemctl set-default graphical.target >/dev/null 2>&1
 if [ -d /run/systemd/system ]; then
   systemctl daemon-reload
+  systemctl restart nerdflix-firewall || true
   systemctl restart nerdflix-setup
   systemctl start srv-media-Drives.mount || true
   systemctl restart nerdflix-server
@@ -72,7 +73,7 @@ cat > "$tree/DEBIAN/prerm" <<'PRERM'
 #!/bin/sh
 set -e
 [ "$1" = remove ] || exit 0
-systemctl disable nerdflix-setup nerdflix-server nerdflix-screen nerdflix-update.timer srv-media-Drives.mount >/dev/null 2>&1 || true
+systemctl disable nerdflix-firewall nerdflix-setup nerdflix-server nerdflix-screen nerdflix-update.timer srv-media-Drives.mount >/dev/null 2>&1 || true
 systemctl unmask getty@tty1 >/dev/null 2>&1 || true
 PRERM
 chmod 755 "$tree/DEBIAN/postinst" "$tree/DEBIAN/prerm"

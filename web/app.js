@@ -4,7 +4,7 @@ import { canBrowse, dockPanel, loadNavigation, markDock, menuLayout, navigationP
 import { featured, homeItems, homeRows } from "./home.js";
 import { allLibraries, approveLibrary, libraryLinkAllowed, manageLinkedServers } from "./library-links.js";
 import { browserBatch } from "./library-engine.js";
-import { devicePanels, deviceToken, onDevice, startTray, welcome } from "./device-os.js";
+import { devicePanels, deviceToken, firstFilms, onDevice, startTray, welcome } from "./device-os.js";
 import { askLangs, browserPanel, languagesPanel, vpnPanel } from "./profile-tools.js";
 import { loadProfileLook, profileLook, updateProfileLook } from "./profile-state.js";
 import { copyServersPanel, webVideo, webSourcesPanel } from "./webvideo.js";
@@ -251,6 +251,7 @@ async function emptyLibrary(session, message, iconName) {
   const box = empty(message, null, iconName);
   const me = await session.api("/api/me").catch(() => null);
   if (!canManage(me) || me.profileKids !== false || me.locked !== false || !session.isCurrent()) return box;
+  if (onDevice()) { box.append(firstFilms()); return box; }
   const embedded = await session.api("/api/host").then(host => !!host?.capabilities, () => false);
   if (!session.isCurrent()) return box;
   const action = embedded
@@ -1433,6 +1434,13 @@ const views = {
   },
 
   async settings(arg, session, setLeave) {
+    // On Nerdflix OS the controls of the device show at once, without preparing every other tab first.
+    if (arg === "device" && onDevice()) {
+      const me = await session.api("/api/me");
+      return h("div", null, h("h1", null, "Settings"), h("div", { class: "settings-nav", role: "group", "aria-label": "Settings sections" },
+        h("button", { class: "btn on", type: "button", "aria-pressed": "true" }, "Device"), h("a", { class: "btn", href: "#/settings/account-profiles" }, "All other settings")),
+      h("div", { class: "settings-pane", dataset: { tab: "Device" } }, ...devicePanels(me.kind === "admin" && me.profileKids === false && me.locked === false)));
+    }
     const optional = load => Promise.resolve().then(load).catch(() => null);
     const soft = path => optional(() => session.api(path));
     const [me, devices, home, prefs, issues, profiles, host, pin] = await Promise.all([
@@ -1489,7 +1497,7 @@ const views = {
     tab("Appearance & playback", adult && dockPanel(session), adult && navigationPanel(session), adult && displayPanel(session), adult && await optional(() => languagesPanel(session)),
       adult && can("admin") && prefs && languagePanel(prefs), levelingPanel(admin && can("admin")), equalizerPanel(),
       admin && can("admin") ? await optional(async () => scrobblePanel(await session.api("/api/scrobble"))) : null),
-    admin && onDevice() ? tab("Device", ...devicePanels()) : null,
+    onDevice() ? tab("Device", ...devicePanels(admin && can("admin"))) : null,
     tab("My libraries",
       s && h("section", { class: "panel" }, secHead("Library"),
         h("p", { class: "note" }, `${s.items} items · ${s.movies} movies · ${s.shows} shows · ${s.music} tracks · ${fmtBytes(s.bytes)} · ${Math.round(s.durationSec / 3600)} h`),

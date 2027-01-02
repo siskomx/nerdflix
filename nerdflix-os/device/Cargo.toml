@@ -6,6 +6,12 @@ publish = false
 
 [dependencies]
 serde_json = "1"
+argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
+# The lock screen is a Wayland client of its own, drawn without a toolkit.
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+rustix = { version = "1", features = ["event", "fs"] }
+ab_glyph = "0.2"
 
 [profile.release]
 opt-level = "s"

@@ -5,12 +5,14 @@ use std::{fs, path::Path, thread, time::Duration};
 use serde_json::{Value, json};
 
 use crate::{
-    config, parse,
+    config, files, install, lock, parse, pin,
     run::{Result, read, run, run_until, run_with},
 };
 
 pub const ADMIN_TOKEN: &str = "/etc/nerdflix/admin_token";
-pub const OWNER_CODE: &str = "/etc/nerdflix/owner_code";
+pub const KIOSK_ENV: &str = "/etc/nerdflix/kiosk.env";
+/// The one place where the screen leaves a word for a root job. Every job checks it again.
+pub const WORD: &str = "/run/nerdflix-os-screen/word";
 pub const WIDEVINE: &str = "/usr/lib/chromium/WidevineCdm/manifest.json";
 // Without NAME, lsblk prints a flat list instead of partitions inside their drive.
 const LSBLK: [&str; 4] = [
@@ -52,12 +54,23 @@ const fn on_off(on: bool) -> &'static str {
 
 pub fn answer(ask: &Value) -> Result<Value> {
     let done = |_: String| Value::Null;
-    match ask["do"].as_str().unwrap_or_default() {
+    let job = ask["do"].as_str().unwrap_or_default();
+    // With a PIN on the device, these need it again: someone may have picked the device up while it was open.
+    let back_to_own = job == "server" && ask["address"] == "";
+    if ["sign-in", "sharing", "reset", "install", "server"].contains(&job) && !back_to_own {
+        pin::check(ask["pin"].as_str().unwrap_or_default())?;
+    }
+    match job {
         "status" => Ok(status()),
         "about" => Ok(about()),
         "sign-in" => read(ADMIN_TOKEN)
             .map(Value::from)
             .ok_or_else(|| "this device shows another server".into()),
+        "pin" => {
+            let word = |key: &str| ask[key].as_str().unwrap_or_default();
+            pin::set(word("old"), word("new")).map(|()| Value::Null)
+        }
+        "lock" => lock::lock().map(|()| Value::Null),
         "ready" => config::set("ready", json!(true)).map(|()| Value::Null),
 
         "wifi" => wifi(ask["scan"] == true),
@@ -106,7 +119,20 @@ pub fn answer(ask: &Value) -> Result<Value> {
             ],
         )
         .map(done),
-        "screen" => Ok(config::load()),
+        "screen" => {
+            let mut config = config::load();
+            config["tv"] = json!(screens().is_ok_and(|all| pair(&all).is_some()));
+            Ok(config)
+        }
+        "warm" => config::set("warm", json!(flag(ask, "on")?)).map(|()| Value::Null),
+        "show" => {
+            let show = text(ask, "to")?;
+            if !["own", "tv", "both"].contains(&show) {
+                return Err("unknown screen".into());
+            }
+            config::set("show", json!(show))?;
+            arrange()
+        }
         "idle" => config::set("idle", json!(number(ask, "minutes", 0, 240)?)).map(|()| Value::Null),
         "turn" => {
             let turn = text(ask, "to")?;
@@ -164,6 +190,15 @@ pub fn answer(ask: &Value) -> Result<Value> {
 
         "drives" => drives().map(Value::from),
         "eject" => eject(text(ask, "device")?),
+        "files" => files::list(ask["path"].as_str().unwrap_or_default()),
+        "space" => Ok(files::space()),
+        "copy" => files::copy(text(ask, "from")?, text(ask, "to")?).map(|()| Value::Null),
+        "copying" => Ok(files::copying()),
+        "copy-stop" => {
+            files::stop();
+            Ok(Value::Null)
+        }
+        "delete" => files::delete(text(ask, "path")?).map(|()| Value::Null),
 
         "clock" => {
             let zone = run("timedatectl", &["show", "--property=Timezone", "--value"])?;
@@ -201,15 +236,27 @@ pub fn answer(ask: &Value) -> Result<Value> {
         }),
         "update-check" => admin("update-check").map(|_| update()),
         "update" => admin("update"),
-        "reset" => admin("reset"),
+        "reset" => admin(if ask["films"] == true {
+            "reset-all"
+        } else {
+            "reset"
+        }),
+        "report" => report(),
+        "server" => tell_admin("server", ask["address"].as_str().unwrap_or_default()),
+        "install-choices" => install::choices(),
+        "install" => tell_admin("install", text(ask, "disk")?),
+        "install-state" => Ok(read(install::STATE)
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or(json!({}))),
         other => Err(format!("unknown request {other:?}")),
     }
 }
 
 /// Work that needs root is a fixed list of systemd units, so nothing typed on the screen ever reaches a root program.
-fn admin(job: &str) -> Result<Value> {
+pub fn admin(job: &str) -> Result<Value> {
     let unit = format!("nerdflix-admin@{job}.service");
-    let limit = Duration::from_secs(900);
+    // Copying a system to an old hard disk takes long.
+    let limit = Duration::from_secs(if job == "install" { 4 * 3600 } else { 900 });
     match run_with(
         "systemctl",
         &["--no-ask-password", "start", &unit],
@@ -219,6 +266,29 @@ fn admin(job: &str) -> Result<Value> {
         Ok(_) => Ok(Value::Null),
         Err(error) => Err(read("/run/nerdflix-os/error").unwrap_or(error)),
     }
+}
+
+fn tell_admin(job: &str, word: &str) -> Result<Value> {
+    if word.len() > 200 || word.chars().any(char::is_control) {
+        return Err("That cannot be used.".into());
+    }
+    fs::write(WORD, word).map_err(|error| error.to_string())?;
+    admin(job)
+}
+
+/// Puts what went on since the start into a file on the USB drive, for whoever helps.
+fn report() -> Result<Value> {
+    let drive = drives()?
+        .iter()
+        .find_map(|drive| drive["folder"].as_str().map(str::to_owned))
+        .ok_or("Plug in a USB drive first.")?;
+    admin("report")?;
+    let day = run("date", &["+%Y-%m-%d-%H%M"])?;
+    let name = format!("nerdflix-report-{}.txt", day.trim());
+    fs::copy("/run/nerdflix-os/report.txt", Path::new(&drive).join(&name))
+        .and_then(|_| fs::File::open(Path::new(&drive).join(&name))?.sync_all())
+        .map_err(|error| format!("Could not write to the drive: {error}"))?;
+    Ok(name.into())
 }
 
 fn parsed(text: &str) -> Result<Value> {
@@ -243,12 +313,23 @@ fn status() -> Value {
         "wifi": link("wifi"), "cable": link("ethernet").is_some(),
         "volume": sound.map(|(level, _)| level), "muted": sound.map(|(_, muted)| muted),
         "brightness": brightness(),
-        "drives": drives().unwrap_or_default().len(),
+        "drives": drives().unwrap_or_default().iter().filter(|drive| !drive["folder"].is_null()).count(),
         "update": update()["version"],
+        "portal": link("wifi").is_some() && run("nmcli", &["networking", "connectivity"]).is_ok_and(|text| text.trim() == "portal"),
+        "pin": pin::is_set(),
     })
 }
 
-fn battery() -> Option<(i64, bool)> {
+/// A new kernel or browser only counts after a restart.
+fn restart_needed() -> bool {
+    Path::new("/run/reboot-required").exists()
+        || run("pgrep", &["-o", "-x", "chromium"]).is_ok_and(|id| {
+            fs::read_link(format!("/proc/{}/exe", id.trim()))
+                .is_ok_and(|file| file.to_string_lossy().ends_with("(deleted)"))
+        })
+}
+
+pub fn battery() -> Option<(i64, bool)> {
     let supply = fs::read_dir("/sys/class/power_supply")
         .ok()?
         .flatten()
@@ -269,7 +350,7 @@ pub fn on_battery() -> bool {
     battery().is_some_and(|(_, charging)| !charging)
 }
 
-fn brightness() -> Option<i64> {
+pub fn brightness() -> Option<i64> {
     let light = fs::read_dir("/sys/class/backlight")
         .ok()?
         .flatten()
@@ -299,11 +380,12 @@ fn about() -> Value {
         "processor": field("/proc/cpuinfo", "model name"),
         "memory": field("/proc/meminfo", "MemTotal").and_then(|v| v.split(' ').next()?.parse::<i64>().ok()).map(|kb| kb * 1024),
         "address": run("hostname", &["-I"]).ok().and_then(|text| text.split_whitespace().next().map(str::to_owned)),
-        "code": read(OWNER_CODE),
+        "server": read(KIOSK_ENV).and_then(|text| text.lines().find_map(|line| line.strip_prefix("NERDFLIX_URL=").map(str::to_owned))),
         "own": Path::new(ADMIN_TOKEN).exists(),
         "sharing": fs::read_to_string("/etc/nerdflix/server.env").is_ok_and(|text| text.contains("BIND=0.0.0.0")),
         "streaming": Path::new(WIDEVINE).exists(),
         "update": update(),
+        "restart": restart_needed(),
     })
 }
 
@@ -474,27 +556,77 @@ fn eject(device: &str) -> Result<Value> {
     Ok(Value::Null)
 }
 
-fn displays() -> Result<Vec<String>> {
-    let text = run("wlr-randr", &[])?;
-    Ok(text
-        .lines()
-        .filter(|line| !line.starts_with(' '))
-        .filter_map(|line| line.split(' ').next())
-        .map(str::to_owned)
+fn screens() -> Result<Vec<Value>> {
+    let list = parsed(&run("wlr-randr", &["--json"])?)?;
+    Ok(list.as_array().cloned().unwrap_or_default())
+}
+
+/// Names of the screens that are on.
+pub fn displays() -> Result<Vec<String>> {
+    Ok(screens()?
+        .iter()
+        .filter(|screen| screen["enabled"] == true)
+        .filter_map(|screen| screen["name"].as_str().map(str::to_owned))
         .collect())
+}
+
+fn built_in(name: &str) -> bool {
+    // The last one is the screen of a virtual machine.
+    ["eDP", "LVDS", "DSI", "Virtual"]
+        .iter()
+        .any(|kind| name.starts_with(kind))
+}
+
+/// The laptop's own screen and the TV, if there are two.
+fn pair(screens: &[Value]) -> Option<(String, String)> {
+    let names: Vec<&str> = screens
+        .iter()
+        .filter_map(|screen| screen["name"].as_str())
+        .collect();
+    let own = names.iter().find(|name| built_in(name)).or(names.first())?;
+    let tv = names.iter().find(|name| *name != own)?;
+    Some(((*own).to_owned(), (*tv).to_owned()))
+}
+
+/// Shows Nerdflix on the chosen screen. Called on every change, so unplugging the TV brings the laptop's screen back.
+pub fn arrange() -> Result<Value> {
+    let _ = run("pkill", &["-x", "wl-mirror", "-u", "nerdflix-kiosk"]);
+    let all = screens()?;
+    let Some((own, tv)) = pair(&all) else {
+        for name in all.iter().filter_map(|screen| screen["name"].as_str()) {
+            run("wlr-randr", &["--output", name, "--on"])?;
+        }
+        return Ok(Value::Null);
+    };
+    match config::load()["show"].as_str() {
+        // First on, then off: with no screen at all the browser would lose its window.
+        Some("tv") => {
+            run("wlr-randr", &["--output", &tv, "--on"])?;
+            run("wlr-randr", &["--output", &own, "--off"])?;
+        }
+        show => {
+            run("wlr-randr", &["--output", &own, "--on", "--pos", "0,0"])?;
+            if show == Some("both") {
+                run("wlr-randr", &["--output", &tv, "--on"])?;
+                // Same picture on the TV. It ends by itself when the TV is unplugged.
+                std::process::Command::new("wl-mirror")
+                    .args(["--fullscreen-output", &tv, "--fullscreen", &own])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .spawn()
+                    .map_err(|error| error.to_string())?;
+            } else {
+                run("wlr-randr", &["--output", &tv, "--off"])?;
+            }
+        }
+    }
+    Ok(Value::Null)
 }
 
 /// Turns the laptop's own screen. A TV on HDMI stays as it is.
 pub fn rotate(turn: &str) -> Result<()> {
     let all = displays()?;
-    let own = all
-        .iter()
-        .find(|name| {
-            ["eDP", "LVDS", "DSI"]
-                .iter()
-                .any(|kind| name.starts_with(kind))
-        })
-        .or(all.first());
+    let own = all.iter().find(|name| built_in(name)).or(all.first());
     let own = own.ok_or("no screen")?;
     run("wlr-randr", &["--output", own, "--transform", turn]).map(|_| ())
 }
@@ -520,9 +652,25 @@ pub fn restore() {
         }
         thread::sleep(Duration::from_millis(250));
     }
+    if let Err(error) = arrange() {
+        eprintln!("could not arrange the screens: {error}");
+    }
     for (job, value) in [("turn", &config["turn"]), ("scale", &config["scale"])] {
         if *value != json!("auto") && *value != json!("normal") && *value != json!(1.0) {
             let _ = answer(&json!({ "do": job, "to": value }));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tells_the_tv_from_the_laptop() {
+        let tv_first = [json!({ "name": "HDMI-A-1" }), json!({ "name": "eDP-1" })];
+        assert_eq!(pair(&tv_first), Some(("eDP-1".into(), "HDMI-A-1".into())));
+        assert_eq!(pair(&tv_first[1..]), None);
+        assert_eq!(pair(&[]), None);
     }
 }

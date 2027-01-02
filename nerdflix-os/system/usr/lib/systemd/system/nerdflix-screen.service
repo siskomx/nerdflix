@@ -24,6 +24,19 @@ RuntimeDirectoryPreserve=yes
 ExecStartPre=+/usr/bin/nerdflix-device tidy
 ExecStart=/usr/bin/nerdflix-device screen
 ExecStopPost=+/usr/bin/nerdflix-device tidy
+# Websites run in here. Chromium has its own sandbox for each of them, and this is the wall behind that one.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=full
+InaccessiblePaths=-/var/lib/nerdflix -/var/lib/nerdflix-os/current.deb
+PrivateTmp=yes
+ProtectHostname=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+UMask=0022
 Restart=always
 RestartSec=1
 

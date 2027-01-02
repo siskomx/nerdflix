@@ -37,7 +37,20 @@ async function tap(target) {
 }
 const shot = async name => { await wait(900); vm("snap", name + ".png"); };
 const os = (what, more = {}) => page.evaluate(([what, more]) => import("/device-os.js").then(m => m.os(what, more)).catch(e => ({ error: e.message })), [what, more]);
-const settings = async () => { await page.evaluate(() => { location.hash = "#/movies"; }); await wait(800); await page.evaluate(() => { location.hash = "#/settings/device"; }); await page.getByRole("heading", { name: "About this device" }).waitFor(); await wait(1500); };
+const api = (path, body) => page.evaluate(([path, body]) => fetch(path, { method: body ? "POST" : "GET", headers: { authorization: "Bearer " + localStorage.getItem("hmp_token"), "content-type": "application/json" }, body: body && JSON.stringify(body) }).then(r => r.json()), [path, body]);
+const panel = name => page.locator(".os-panel").filter({ has: page.getByRole("heading", { name, exact: true }) });
+const keys = (...names) => { for (const name of names) vm("do", "sendkey " + name); };
+/** The lock screen is not part of the page, so this looks at the system and taps where its keys are (see plan() in lock.rs). */
+const locked = () => sh("cat /run/nerdflix-os-screen/locked 2>/dev/null").match(/^\d+$/) !== null;
+const pad = async pin => { for (const key of [...pin, "ok"]) { const at = key === "ok" ? 11 : key === "0" ? 10 : key - 1; vm("tap", String((640 + (at % 3 - 1) * 108) / 1280), String((20 + 330 + Math.floor(at / 3) * 96) / 800)); await wait(250); } await wait(1500); };
+/** The first touch brings the home button back, the second presses it. */
+const goHome = async (y = 756) => { vm("tap", "0.6", "0.3"); await wait(700); vm("tap", String(44 / 1280), String(y / 800)); };
+const settings = async () => { await page.evaluate(() => { location.hash = "#/movies"; }); await wait(800); await page.evaluate(() => { location.hash = "#/settings/device"; }); await page.getByRole("heading", { name: "About this device" }).waitFor(); await wait(800); await showAll(); };
+/** Panels load when they come into view, so look at each once. */
+const showAll = async () => {
+  for (const one of await page.locator(".os-panel:not([hidden])").all()) { await one.scrollIntoViewIfNeeded(); await one.getByText("One moment…").waitFor({ state: "detached" }).catch(() => {}); }
+  await wait(500);
+};
 
 const parts = {
   async welcome() {
@@ -49,6 +62,9 @@ const parts = {
     await wait(2500);
     ok("time zone reaches the system", sh("timedatectl show -p Timezone --value") === "America/Mexico_City");
     await tap("Next");
+    await page.getByRole("button", { name: "Set a PIN" }).waitFor();
+    await shot("welcome-pin");
+    await tap("Next");
     await shot("welcome-streaming");
     await tap("Start watching");
     await page.locator(".os-welcome").waitFor({ state: "detached" });
@@ -56,6 +72,7 @@ const parts = {
     if (await done.waitFor({ timeout: 8000 }).then(() => true, () => false)) { await shot("languages"); await tap(done); }
     await wait(1000);
     await shot("home");
+    ok("the first folders are libraries", (await api("/api/libraries")).length === 5);
     ok("signed in with a dock", await page.evaluate(() => document.body.classList.contains("dock") && !document.body.classList.contains("signed-out")));
   },
   async speed() {
@@ -167,9 +184,24 @@ const parts = {
     await shot("website");
     ok("a website opens in the same window", page.url().includes("8781"));
     ok("a website gets no device controls", await page.evaluate(() => new Promise(done => { addEventListener("message", e => { if (e.data?.nerdflixOsReply) done(false); }); postMessage({ nerdflixOs: 1, ask: { do: "sign-in" } }, location.origin); setTimeout(() => done(!document.documentElement.dataset.nerdflixOs), 2500); })));
-    vm("tap", String(44 / 1280), String(756 / 800));
+    await goHome();
     await wait(4000);
     ok("the home button leads back", page.url().includes("127.0.0.1:8080"), page.url());
+    await page.evaluate(host => { location.href = "http://" + host + ":8781/"; }, host());
+    await wait(4000);
+    await page.evaluate(() => { const v = document.querySelector("video") ?? document.body.appendChild(Object.assign(document.createElement("video"), { src: "film.mp4", muted: true })); addEventListener("pointerdown", () => v.requestFullscreen(), { once: true }); });
+    vm("tap", "0.6", "0.5"); await wait(2500);
+    await shot("fullscreen");
+    ok("a video goes full screen", await page.evaluate(() => !!document.fullscreenElement));
+    await goHome(400);
+    await wait(5000);
+    ok("the home button works above it", page.url().includes("127.0.0.1:8080"), page.url());
+    await page.evaluate(host => { location.href = "http://" + host + ":8781/"; }, host());
+    await wait(4000);
+    keys("meta_l"); await wait(4000);
+    ok("so does the home key", page.url().includes("127.0.0.1:8080"), page.url());
+    await page.evaluate(host => { window.open("http://" + host + ":8781/", "_blank", "noopener"); }, host());
+    await wait(5000);
     await page.evaluate(host => { location.href = "http://" + host + ":9/"; }, host());
     await wait(7000);
     ok("a site that does not open leads back too", page.url().includes("127.0.0.1:8080"), page.url());
@@ -190,7 +222,6 @@ const parts = {
   },
   async film() { // a film on a USB drive, added as a library and played on the device
     sh("mkdir -p /srv/media/Films && curl -so '/srv/media/Films/Test Film (2020).mp4' http://" + host() + ":8781/film.mp4; chown -R nerdflix: /srv/media/Films");
-    const api = (path, body) => page.evaluate(([path, body]) => fetch(path, { method: body ? "POST" : "GET", headers: { authorization: "Bearer " + localStorage.getItem("hmp_token"), "content-type": "application/json" }, body: body && JSON.stringify(body) }).then(r => r.json()), [path, body]);
     const category = (await api("/api/categories")).find(c => c.type === "video");
     const made = await api("/api/libraries", { path: "/srv/media/Films", categoryId: category?.id });
     await wait(1000);
@@ -210,12 +241,134 @@ const parts = {
     ok("and plays", at?.time > 1 && at.wide > 0, JSON.stringify(at));
     console.log(JSON.stringify(at));
   },
+  async keys() { // a keyboard must not lead out of Nerdflix
+    const pages = async () => (await (await fetch("http://127.0.0.1:9222/json")).json()).filter(t => t.type === "page").map(t => t.url);
+    for (const combo of ["ctrl-n", "ctrl-t", "ctrl-shift-n", "ctrl-shift-i", "f12", "ctrl-o", "ctrl-u", "ctrl-p", "ctrl-h", "ctrl-j", "ctrl-s", "ctrl-w", "alt-f4", "shift-esc", "alt-f", "f1"]) { keys(combo); await wait(600); }
+    await wait(2000);
+    const now = await pages();
+    ok("shortcuts open nothing", now.length === 1 && now[0].startsWith("http://127.0.0.1:8080"), now);
+    await shot("keys");
+    for (const url of ["chrome://settings/", "file:///etc/passwd", "view-source:http://127.0.0.1:8080/"]) await fetch("http://127.0.0.1:9222/json/new?" + url, { method: "PUT" }).catch(() => {});
+    await wait(4000);
+    ok("a browser window that opens anyway closes again", (await pages()).length === 1, await pages());
+    keys("ctrl-alt-f3"); await wait(1500);
+    ok("no way to a text screen", sh("cat /sys/class/tty/tty0/active") === "tty1");
+    const before = (await os("status")).volume;
+    vm("do", "sendkey volumeup"); await wait(500); vm("snap", "bar.png"); await wait(1200);
+    ok("the volume key works", (await os("status")).volume > before || before === 100, before);
+    ok("no text login", sh("systemctl list-units 'getty@*' --no-legend --plain; getent shadow | awk -F: '$2 !~ /^[!*]/'") === "");
+  },
+  async lock() {
+    await settings();
+    await tap(panel("Lock").getByRole("button", { name: "Set a PIN" }));
+    const box = page.locator(".os-dialog");
+    await box.getByLabel("New PIN", { exact: true }).fill("2580");
+    await box.getByLabel("New PIN once more").fill("2580");
+    await tap(box.getByRole("button", { name: "Save" }));
+    await panel("Lock").getByRole("button", { name: "Lock now" }).waitFor();
+    ok("the PIN itself is not stored", !sh("cat /var/lib/nerdflix-kiosk/pin.json").includes("2580"));
+    ok("the owner's sign-in needs it now", !!(await os("sign-in")).error && (await os("sign-in", { pin: "2580" })).length > 10);
+    await tap(panel("Lock").getByRole("button", { name: "Lock now" }));
+    await wait(2500);
+    await shot("locked");
+    ok("locks", locked());
+    await pad("1111");
+    ok("a wrong PIN does not open it", locked());
+    await shot("locked-wrong");
+    sh("pkill -KILL -f lock-screen"); await wait(5000);
+    ok("killing the lock screen does not open it", locked());
+    await shot("locked-again");
+    await pad("2580");
+    ok("the right one does", !locked());
+    sh("runuser -u nerdflix-kiosk -- env HOME=/var/lib/nerdflix-kiosk XDG_RUNTIME_DIR=/run/user/$(id -u nerdflix-kiosk) WAYLAND_DISPLAY=wayland-0 nerdflix-device lock"); await wait(1500);
+    keys("2", "5", "8", "0", "ret"); await wait(2000);
+    ok("the keyboard works there too", !locked());
+    sh("systemctl restart nerdflix-screen"); await wait(12000);
+    ok("locked from the start", locked());
+    await shot("locked-start");
+    await pad("2580");
+    await connect();
+    ok("then Nerdflix", !locked());
+    await os("pin", { old: "2580", new: "" });
+  },
+  async files() { // needs the drive part's stick
+    vm("do", "drive_add 0 if=none,id=stick2,format=raw,file=" + folder + "/stick.img");
+    vm("do", "device_add usb-storage,drive=stick2,id=stickdev2,removable=on,bus=usb.0");
+    await settings();
+    const files = panel("Files");
+    await tap(files.getByRole("button", { name: "Drives" }));
+    await files.getByRole("button", { name: "HOLIDAY" }).waitFor();
+    await tap(files.getByRole("button", { name: "HOLIDAY" }));
+    await tap(files.getByLabel("What to do with Beach"));
+    await files.getByText("Copy to Home videos").waitFor();
+    await shot("files");
+    await tap(files.getByText("Copy to Home videos"));
+    await page.getByText("Beach is copied.").waitFor({ timeout: 40000 });
+    ok("copies a folder from a drive", sh("ls '/srv/media/Home videos/Beach'").includes("film.mp4"));
+    ok("the server owns it too", sh("runuser -u nerdflix -- touch '/srv/media/Home videos/Beach/x' && rm '/srv/media/Home videos/Beach/x'; echo $?").endsWith("0"));
+    ok("only inside the media folder", !!(await os("files", { path: "../../etc" })).error && !!(await os("delete", { path: "Movies" })).error && !!(await os("copy", { from: "../../etc/passwd", to: "Movies" })).error);
+    const name = await os("report");
+    const report = sh("cat /media/HOLIDAY/nerdflix-report-*");
+    ok("a problem report lands on the drive", typeof name === "string" && report.length > 2000, JSON.stringify(name));
+    ok("without the codes", !report.includes(sh("cat /etc/nerdflix/admin_token")));
+    await settings();
+    await tap(files.getByRole("button", { name: "Home videos" }));
+    await tap(files.getByLabel("What to do with Beach"));
+    await tap(files.getByRole("button", { name: "Delete" }));
+    await tap(page.locator(".os-dialog").getByRole("button", { name: "Delete" }));
+    await wait(2000);
+    ok("delete", !sh("ls '/srv/media/Home videos'").includes("Beach"));
+    sh("umount /media/HOLIDAY"); vm("do", "device_del stickdev2");
+  },
+  async security() {
+    const open = sh("ss -ltnH | awk '{print $4}' | sort").split("\n");
+    ok("nothing listens to the network", open.every(at => at.startsWith("127.") || at.startsWith("[::1]") || at.includes(":9333")), open);
+    ok("the firewall drops the rest", sh("nft list chain inet nerdflix input").includes("policy drop"));
+    console.log(sh("for u in nerdflix-server nerdflix-screen; do systemd-analyze security --no-pager $u | tail -1; done"));
+    ok("the server cannot read the sign-ins on websites", sh("runuser -u nerdflix -- ls /var/lib/nerdflix-kiosk/browser 2>&1").includes("denied"));
+    ok("nor the screen the server's data", sh("runuser -u nerdflix-kiosk -- ls /var/lib/nerdflix 2>&1").includes("denied"));
+    ok("Chromium's own sandbox is on", sh("for p in $(pgrep -f type=renderer); do grep Seccomp: /proc/$p/status; done | sort -u").trim().endsWith("2"));
+  },
+  async tv() { // labwc adds a second screen the way a TV would appear
+    const rc = "/usr/share/nerdflix-os/labwc/rc.xml";
+    sh(`cp ${rc} /run/rc.xml; sed 's#<keyboard>#<keyboard><keybind key="W-F5"><action name="VirtualOutputAdd" output_name="TV"/></keybind><keybind key="W-F6"><action name="VirtualOutputRemove"/></keybind>#' ${rc} > /run/rc2.xml; mount --bind /run/rc2.xml ${rc}; pkill -HUP -x labwc`);
+    await wait(1500); keys("meta_l-f5"); await wait(3000);
+    ok("sees a TV", (await os("screen")).tv === true);
+    for (const [to, want] of [["both", "both"], ["tv", "TV"], ["own", "Virtual-1"]]) {
+      const reply = await os("show", { to }); await wait(4000);
+      const state = sh("runuser -u nerdflix-kiosk -- env XDG_RUNTIME_DIR=/run/user/$(id -u nerdflix-kiosk) WAYLAND_DISPLAY=wayland-0 wlr-randr | grep -E '^[^ ]|Enabled' | paste - - | grep 'yes' | cut -d' ' -f1; pgrep -xc wl-mirror").split("\n");
+      ok("shows on " + to, !reply?.error && (to === "both" ? state.length === 3 && state[2] === "1" : state.length === 2 && state[0] === want), JSON.stringify([reply, state]));
+    }
+    keys("meta_l-f6"); await wait(1500);
+    sh(`umount ${rc}; pkill -HUP -x labwc`);
+  },
+  async install() { // with INSIDE=8G
+    await settings();
+    const box = panel("Install on this computer"), ask = page.locator(".os-dialog");
+    await box.getByRole("button", { name: "Install" }).waitFor();
+    await tap(box.getByRole("button", { name: "Install" }));
+    await ask.getByLabel("I have no more use for what is on it").check();
+    await shot("install");
+    await tap(ask.getByRole("button", { name: "Erase and install" }));
+    await box.getByText(/Copying/).first().waitFor({ timeout: 60000 });
+    await shot("installing");
+    await box.getByText("Nerdflix OS is installed").waitFor({ timeout: 900000 });
+    ok("installs on the drive inside", true);
+    await shot("installed");
+  },
+  async inside() { // after install, started without the stick
+    ok("runs from the drive inside", /^\/dev\/sd|^\/dev\/nvme/.test(sh("findmnt -no SOURCE /")) && sh("lsblk -dno TRAN $(lsblk -no PKNAME $(findmnt -no SOURCE /) | sed 's#^#/dev/#')").trim() !== "usb", sh("findmnt -no SOURCE /"));
+    ok("with everything set up", await page.locator(".os-welcome").count() === 0 && sh("timedatectl show -p Timezone --value") === "America/Mexico_City");
+    ok("and no longer offers to install", !(await os("install-choices")).stick);
+    ok("nothing failed", sh("systemctl --failed --no-legend --plain") === "", sh("systemctl --failed --no-legend"));
+    await shot("inside");
+  },
   async reset() {
-    const code = (await os("about")).code;
+    const code = sh("cat /etc/nerdflix/admin_token");
     await os("reset").catch(() => {});
     await wait(25000);
     await connect();
-    ok("starting over gives a new device", await page.locator(".os-welcome").count() === 1 && (await os("about")).code !== code);
+    ok("starting over gives a new device", await page.locator(".os-welcome").count() === 1 && sh("cat /etc/nerdflix/admin_token") !== code);
   },
   async power() {
     const may = sh("for a in Suspend Reboot PowerOff; do runuser -u nerdflix-kiosk -- busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager Can$a; done");

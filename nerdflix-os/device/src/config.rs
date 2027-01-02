@@ -11,10 +11,10 @@ pub fn path() -> PathBuf {
         .join("device.json")
 }
 
-/// idle: minutes until the screen switches off, 0 for never. turn: auto, normal, 90, 180 or 270.
+/// idle: minutes until the screen switches off, 0 for never. turn: auto, normal, 90, 180 or 270. warm: softer colours in
+/// the evening. show: which screen to use when a TV is plugged in, own, tv or both.
 pub fn load() -> Value {
-    let mut config =
-        json!({ "idle": 10, "turn": "auto", "scale": 1.0, "keyboard": "us", "ready": false });
+    let mut config = json!({ "idle": 10, "turn": "auto", "scale": 1.0, "keyboard": "us", "ready": false, "warm": false, "show": "own" });
     if let Some(Value::Object(saved)) = std::fs::read(path())
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())

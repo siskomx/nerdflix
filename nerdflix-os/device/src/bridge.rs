@@ -3,6 +3,7 @@
 
 use std::{
     io::{Read, Write, stdin, stdout},
+    os::unix::net::UnixListener,
     thread,
 };
 
@@ -12,7 +13,24 @@ use crate::{control, run::Result};
 
 const MAX: usize = 64 * 1024;
 
+/// Keys on the keyboard reach the browser through this socket, which only the kiosk user can open.
+pub const KEYS: &str = "/run/nerdflix-os-screen/keys";
+
+fn listen() {
+    let _ = std::fs::remove_file(KEYS);
+    let Ok(keys) = UnixListener::bind(KEYS) else {
+        return;
+    };
+    for mut key in keys.incoming().flatten() {
+        let mut name = String::new();
+        if key.read_to_string(&mut name).is_ok() && name == "home" {
+            send(&json!({ "event": name }));
+        }
+    }
+}
+
 pub fn serve() -> Result<()> {
+    thread::spawn(listen);
     let mut input = stdin().lock();
     loop {
         let mut size = [0; 4];

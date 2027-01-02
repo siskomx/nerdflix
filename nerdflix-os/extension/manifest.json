@@ -3,8 +3,8 @@
   "name": "Nerdflix OS",
   "version": "1",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAzT6pfHEHMbyUpDRWqt6IFTZLrg93HqEyA4vqjPLwTCzQs7os5UVPzZsitAYiJeYUnHssu+PE6GYj4XzMza2Ax1qM21DQ3ihkxKRaNZpDwbQC0Q4o61pD8n89++La6cbRkuUYITylzftUY+qFdqPv4KigNd//jxPfVtd8zYgWunkhyQoayN8qnqcq59THrxUO/KeX/LrwOfI3v8NuLRJ3Bb3X2CIkhVbw6Etu+Q8w//mcYlVR9ODrESJsPBSmWrYayEq2ugtvhpiSyfRVse3tEaIvzZbo/1AItkLRg7LQ3Tcw+J0sGZmhhfVN9D7kf6Xok1Goe5RkWCBbYsiOW8hbswIDAQAB",
-  "permissions": ["nativeMessaging", "webNavigation"],
+  "permissions": ["nativeMessaging", "webNavigation", "scripting"],
   "host_permissions": ["http://*/*", "https://*/*"],
   "background": { "service_worker": "background.js" },
-  "content_scripts": [{ "matches": ["http://*/*", "https://*/*"], "js": ["address.js", "page.js"], "run_at": "document_start" }]
+  "content_scripts": [{ "matches": ["http://*/*", "https://*/*"], "js": ["address.js", "page.js"], "run_at": "document_start", "all_frames": true }]
 }

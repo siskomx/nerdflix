@@ -16,7 +16,8 @@ use std::{
 use serde_json::{Value, json};
 
 use crate::{
-    control::{ADMIN_TOKEN, OWNER_CODE},
+    control::{ADMIN_TOKEN, KIOSK_ENV, WORD},
+    files, install,
     run::{Result, read, run, run_with},
 };
 
@@ -66,46 +67,150 @@ fn secret(path: &str, value: &str) -> Result<()> {
     chown(path, Some(0), Some(group)).map_err(text)
 }
 
+/// What the screen asked for, which a root job must check before using it.
+fn word() -> Result<String> {
+    use rustix::fs::{Mode, OFlags, open};
+    let file = open(
+        WORD,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(text)?;
+    let mut word = String::new();
+    File::from(file)
+        .take(300)
+        .read_to_string(&mut word)
+        .map_err(text)?;
+    let _ = fs::remove_file(WORD);
+    Ok(word)
+}
+
+/// The address of a server elsewhere, when this device shows one.
+fn elsewhere() -> Option<String> {
+    let env = fs::read_to_string(KIOSK_ENV).ok()?;
+    let line = env
+        .lines()
+        .find_map(|line| line.strip_prefix("NERDFLIX_URL="))?;
+    Some(line.to_owned())
+}
+
+/// http://name:port without anything that has a meaning in the files it goes into.
+fn address(typed: &str) -> Result<String> {
+    let typed = typed.trim().trim_end_matches('/');
+    let (scheme, host) = typed.split_once("://").unwrap_or(("http", typed));
+    let plain = |c: char| c.is_ascii_alphanumeric() || ".-:[]".contains(c);
+    if !["http", "https"].contains(&scheme) || host.is_empty() || !host.chars().all(plain) {
+        return Err("That is not an address. It looks like nerdflix.local:8080.".into());
+    }
+    let port = if scheme == "http"
+        && !host
+            .trim_end_matches(|c: char| c.is_ascii_digit())
+            .ends_with(':')
+    {
+        ":8080"
+    } else {
+        ""
+    };
+    Ok(format!("{scheme}://{host}{port}"))
+}
+
+/// Shows the library of another computer, or with nothing typed the one on this device again.
+fn server() -> Result<()> {
+    let typed = word()?;
+    let mut lines: Vec<String> = fs::read_to_string(KIOSK_ENV)
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| !line.starts_with("NERDFLIX_URL="))
+        .map(str::to_owned)
+        .collect();
+    if !typed.trim().is_empty() {
+        let address = address(&typed)?;
+        run(
+            "curl",
+            &[
+                "-fsS",
+                "-m",
+                "8",
+                "-o",
+                "/dev/null",
+                &format!("{address}/api/health"),
+            ],
+        )
+        .map_err(|_| format!("No Nerdflix answers at {address}."))?;
+        lines.push(format!("NERDFLIX_URL={address}"));
+        run("systemctl", &["stop", "nerdflix-server.service"])?;
+        let _ = fs::remove_file(ADMIN_TOKEN);
+    }
+    fs::write(KIOSK_ENV, lines.join("\n") + "\n").map_err(text)?;
+    setup()?;
+    if typed.trim().is_empty() {
+        run("systemctl", &["restart", "nerdflix-server.service"])?;
+    }
+    restart_screen()
+}
+
+/// What went on since the start, without the codes of this device.
+fn report() -> Result<()> {
+    let limit = Duration::from_secs(60);
+    let mut all = String::new();
+    for (program, args) in [
+        (
+            "cat",
+            &["/usr/share/nerdflix-os/version", "/proc/cmdline"][..],
+        ),
+        ("lsblk", &["-o", "NAME,TRAN,SIZE,FSTYPE,LABEL,MODEL"]),
+        ("free", &["-m"]),
+        ("df", &["-h"]),
+        ("systemctl", &["--failed", "--no-pager"]),
+        (
+            "journalctl",
+            &["-b", "--no-pager", "-n", "20000", "-o", "short-iso"],
+        ),
+    ] {
+        all += &format!("\n== {program} {}\n", args.join(" "));
+        all += &run_with(program, args, "", limit).unwrap_or_else(|error| error);
+    }
+    if let Some(token) = read(ADMIN_TOKEN) {
+        all = all.replace(&token, "(removed)");
+    }
+    let path = "/run/nerdflix-os/report.txt";
+    secret(path, &all)
+}
+
 /// Before the server starts: gives a new device its own secrets, so one published image is safe for everyone.
 pub fn setup() -> Result<()> {
     fs::create_dir_all("/etc/nerdflix").map_err(text)?;
     fs::create_dir_all(STATE).map_err(text)?;
-    let elsewhere = fs::read_to_string("/etc/nerdflix/kiosk.env")
-        .is_ok_and(|env| env.contains("NERDFLIX_URL="));
+    let other = elsewhere();
+    let elsewhere = other.is_some();
+    for folder in files::FOLDERS {
+        let path = format!("{}/{folder}", files::ROOT);
+        if !Path::new(&path).exists() {
+            run(
+                "install",
+                &[
+                    "-d", "-m", "2775", "-o", "nerdflix", "-g", "nerdflix", &path,
+                ],
+            )?;
+        }
+    }
     if !elsewhere && read(ADMIN_TOKEN).is_none() {
         secret(ADMIN_TOKEN, &code()?)?;
-    }
-    if read(OWNER_CODE).is_none() && run("id", &["owner"]).is_ok() {
-        let code = code()?;
-        run_with(
-            "chpasswd",
-            &[],
-            &format!("owner:{code}\n"),
-            Duration::from_secs(20),
-        )?;
-        secret(OWNER_CODE, &code)?;
     }
     if let Some(token) = read(ADMIN_TOKEN) {
         let shared = fs::read_to_string(SERVER_ENV).is_ok_and(|text| text.contains("BIND=0.0.0.0"));
         let bind = if shared { "0.0.0.0" } else { "127.0.0.1" };
         secret(SERVER_ENV, &format!("ADMIN_TOKEN={token}\nBIND={bind}"))?;
     }
-    if elsewhere {
-        let env = fs::read_to_string("/etc/nerdflix/kiosk.env").map_err(text)?;
-        let url = env
-            .lines()
-            .find_map(|line| line.strip_prefix("NERDFLIX_URL="))
-            .unwrap_or_default();
-        if !url.starts_with("http") || url.chars().any(|c| c.is_control() || "\"\\ <>".contains(c))
-        {
-            return Err("NERDFLIX_URL in /etc/nerdflix/kiosk.env is not an address".into());
-        }
-        fs::write(
-            "/usr/lib/nerdflix-os/extension/address.js",
-            format!("const NERDFLIX = \"{}\";\n", url.trim_end_matches('/')),
-        )
-        .map_err(text)?;
-    }
+    let url = match other {
+        Some(typed) => address(&typed)?,
+        None => "http://127.0.0.1:8080".into(),
+    };
+    fs::write(
+        "/usr/lib/nerdflix-os/extension/address.js",
+        format!("const NERDFLIX = \"{url}\";\n"),
+    )
+    .map_err(text)?;
     // A Chromium update may replace its folder, so put the link back at every start.
     if Path::new(CDM).exists() {
         link_cdm()?;
@@ -128,7 +233,11 @@ pub fn act(job: &str) -> Result<()> {
             restart_screen()
         }
         "restart-screen" => restart_screen(),
-        "reset" => reset(),
+        "reset" => reset(false),
+        "reset-all" => reset(true),
+        "report" => report(),
+        "server" => server(),
+        "install" => word().and_then(|disk| install::install(&disk)),
         other => Err(format!("unknown job {other:?}")),
     };
     if let Err(error) = &result {
@@ -331,13 +440,24 @@ fn healthy() -> Result<()> {
     Err("the server did not start".into())
 }
 
-/// Back to a new device: profiles, history, sign-ins and Wi-Fi go. Films in /srv/media stay.
-fn reset() -> Result<()> {
+/// Back to a new device: profiles, history, sign-ins, PIN and Wi-Fi go. Films only go when asked for, such as before
+/// giving the device away.
+fn reset(films: bool) -> Result<()> {
     run(
         "systemctl",
         &["stop", "nerdflix-screen.service", "nerdflix-server.service"],
     )?;
+    if films {
+        run("umount", &["-R", "/srv/media/Drives"])?; // or the files on a plugged in drive would go too
+    }
+    let media = if films {
+        files::ROOT
+    } else {
+        "/var/cache/nerdflix"
+    };
     for folder in [
+        media,
+        "/var/lib/bluetooth",
         "/var/lib/nerdflix",
         "/var/cache/nerdflix",
         "/var/lib/nerdflix-kiosk",
@@ -353,7 +473,8 @@ fn reset() -> Result<()> {
             gone.map_err(|error| format!("{}: {error}", path.display()))?;
         }
     }
-    for file in [ADMIN_TOKEN, OWNER_CODE, SERVER_ENV] {
+    let _ = run("timedatectl", &["set-timezone", "Etc/UTC"]);
+    for file in [ADMIN_TOKEN, SERVER_ENV] {
         let _ = fs::remove_file(file);
     }
     Err(Command::new("systemctl").arg("reboot").exec().to_string())
@@ -369,6 +490,27 @@ mod tests {
         assert_ne!(a, b);
         assert_eq!(a.split('-').map(str::len).collect::<Vec<_>>(), [4; 4]);
         assert!(!a.contains(['i', 'l', 'o', '0', '1']));
+    }
+
+    #[test]
+    fn addresses_of_other_servers() {
+        for (typed, real) in [
+            ("nerdflix.local", "http://nerdflix.local:8080"),
+            ("192.0.2.7:8081/", "http://192.0.2.7:8081"),
+            (" https://films.example.org ", "https://films.example.org"),
+        ] {
+            assert_eq!(address(typed).as_deref(), Ok(real));
+        }
+        for bad in [
+            "",
+            "ftp://a",
+            "a\";alert(1)//",
+            "http://a b",
+            "http://a/b",
+            "user@host",
+        ] {
+            assert!(address(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

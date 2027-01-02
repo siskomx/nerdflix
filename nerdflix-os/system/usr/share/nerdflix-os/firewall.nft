@@ -1,0 +1,19 @@
+# What other computers may reach on this device. Everything it asks for itself still gets its answer.
+destroy table inet nerdflix
+table inet nerdflix {
+  chain input {
+    type filter hook input priority filter; policy drop;
+    iif lo accept
+    ct state established,related accept
+    ct state invalid drop
+    meta l4proto { icmp, ipv6-icmp } accept
+    udp sport 67 udp dport 68 accept
+    udp sport 547 udp dport 546 accept
+    udp dport 5353 accept comment "finding nerdflix.local"
+    udp sport { 1900, 65001 } udp dport 1024-65535 accept comment "answers from TVs and tuners"
+    # The server itself only listens here when other devices may use the library.
+    tcp dport { 8080, 8443 } accept
+    include "/etc/nerdflix/firewall.d/*.nft"
+  }
+  chain forward { type filter hook forward priority filter; policy drop; }
+}

@@ -4,41 +4,45 @@ Turns an old laptop or tablet into a Nerdflix device. It starts to the Nerdflix 
 
 Underneath is Debian 13 with the [labwc](https://labwc.github.io) window manager and Chromium. What makes it Nerdflix OS is one package, `nerdflix-os`, and one small Rust program in it, `nerdflix-device`.
 
-It needs a 64-bit Intel or AMD computer that starts with UEFI, with 2 GB of memory or more.
+It needs a 64-bit Intel or AMD computer with 2 GB of memory or more. Both UEFI and older BIOS computers work.
+
+Nobody has to type a command, at any point. Everything below is done by touch.
 
 ## Install it
 
-1. Get `nerdflix-os.img.xz` from the [releases](https://github.com/siskomx/nerdflix/releases), or build it yourself (below).
+1. Get `nerdflix-os.img.xz` from the [releases](https://github.com/siskomx/nerdflix/releases).
 2. Write it to a USB stick of 8 GB or more with [balenaEtcher](https://etcher.balena.io). **This erases the stick.**
-3. Start the laptop from the stick. Its own drive is not touched.
-
-To install on the laptop's own drive, write the same image to that drive. **That erases everything on it.**
-
-Already running Debian 13 without a desktop? Install only the package: `sudo apt install ./nerdflix-os_VERSION_amd64.deb`.
-
-There is nothing to type at the first start. The device makes its own codes, signs itself in and asks for your Wi-Fi.
+3. Start the laptop from the stick. It asks for your Wi-Fi, where you are, and whether you want a PIN. The laptop's own drive is not touched.
+4. Like it? **Settings > Device > Install on this computer** moves it to the laptop's own drive, with everything you set up. **This erases that drive, Windows included.**
 
 ## Use it
 
-- **Corner button** (clock, Wi-Fi, battery): volume, brightness, sleep, restart and off.
-- **Settings > Device**: Wi-Fi, Bluetooth, speakers, screen size and direction, drives, time zone, keyboard, updates, and starting over.
-- **Dock**: change it in **Settings > Appearance & playback > Dock**. Websites you add open full screen, with a home button at the bottom left. It fades while you watch; touch the screen to bring it back.
-- **Netflix, Disney+, Prime Video**: first turn on **Settings > Device > Paid streaming**. They need Google's Widevine module, and its licence does not let us include it, so the device downloads it from Google. Without a hardware-protected picture path, expect these services to limit the quality, often to 720p or lower.
-- **USB drives** open by themselves, inside the media folder under `Drives`. Add the folder to a library to play from it, and eject it before unplugging.
-- **Other devices** can use this library after you turn that on under **About this device**.
+- **Corner button** (clock, Wi-Fi, battery): volume, brightness, lock, sleep, restart and off.
+- **Settings > Device** has the rest: Wi-Fi, Bluetooth, sound, screen, lock, files, drives, clock, keyboard, updates and help.
+- **Films**: plug in a USB drive and it opens by itself. Under **Files**, tap the three dots next to a film or folder to copy it to this device. Movies, TV Shows, Home videos, Music and Books are libraries from the start. Eject a drive before unplugging it.
+- **Dock**: change it in **Settings > Appearance & playback > Dock**. Websites you add open full screen, with buttons to go home and back. They fade while you watch. The first touch brings them back. The Windows key or Home key also leads home.
+- **Netflix, Disney+, Prime Video**: first turn on **Paid streaming**. They need Google's Widevine module, and its licence does not let us include it, so the device downloads it from Google. Without a hardware-protected picture path, expect these services to limit the quality, often to 720p or lower.
+- **Lock**: with a PIN, the device asks for it when it starts, wakes up, or after the screen switched itself off. Forgot it? Hold **Forgot the PIN?** to start over. That removes your accounts, but not your films.
+- **TV**: with a TV plugged in, choose **This screen**, **The TV** or **Both** under **Screen**. Unplug it and the laptop's own screen comes back.
+- **Hotel Wi-Fi** that wants you to sign in: tap the corner button, then **Sign in to this Wi-Fi**.
+- **Library**: let other devices use this library, or show the Nerdflix of another computer at home instead.
+- **Posters and descriptions** need a free TMDB key: **Settings > Advanced**.
 - **Updates**: Debian security updates install by themselves. Nerdflix OS updates wait for your tap, and the device goes back to the previous version if the new one does not start.
 - **Power button**: sleeps. Hold it to switch off.
+- **Help**: saves a report on a USB drive for whoever helps you, or starts over as a new device. Giving it away? Tick the box to delete the films too.
 
-Anyone holding the device has the rights of whoever signed in on it. For children, sign out and choose **Pair this device**, then approve it for a Kids profile.
+For children, sign out and choose **Pair this device**, then approve it for a Kids profile. They can change the sound, screen and Wi-Fi, but not the device itself. Set a PIN first, or they can sign in as the owner again.
 
-## For the curious
+## How it is protected
 
-Press Ctrl+Alt+F2 and sign in as `owner`. The code is under **Settings > Device > About this device**. Ctrl+Alt+F1 goes back.
+- No passwords come with it. Each device makes its own code, and nobody can log in to a text screen or from outside.
+- A firewall drops everything from the network except what Nerdflix needs. The library only answers other devices after you turn that on.
+- Keyboard shortcuts that would open browser windows, developer tools or files do nothing.
+- The server and the browser run as separate users with few rights, and cannot read each other's data. Websites get no camera, microphone, location or device controls.
+- The PIN is kept as a slow hash, and after five wrong guesses each next one has to wait longer.
+- Work that needs full rights is a fixed list of jobs, and each checks what it is asked.
 
-- Films on the device itself go in `/srv/media`.
-- Server settings such as `TMDB_API_KEY=...` go in `/etc/nerdflix/local.env`.
-- To show a server elsewhere instead of the one on this device, put `NERDFLIX_URL=http://nerdflix.local:8080` in `/etc/nerdflix/kiosk.env`, delete `/etc/nerdflix/admin_token` and restart.
-- `sudo journalctl -b` shows the log.
+What it does **not** do: the drive is not encrypted. The PIN keeps people out of a running device, but someone who takes the drive out, or starts the computer from another stick, can read it. Updates are checked against the checksum GitHub publishes, not against a separate signature, so they are as safe as the GitHub account behind them.
 
 ## Build it
 
@@ -65,25 +69,26 @@ sudo nerdflix-os/image.sh out/nerdflix-os_*_amd64.deb       # the USB image, out
 | `package.sh`, `image.sh` | Build the package and the USB image |
 | `../web/device-os.js` | The controls you see |
 
-The browser talks to `nerdflix-device` through Chromium's native messaging, so there is no network port to protect. Only the Nerdflix page itself can ask, never a website. Jobs that need root are a fixed list of services without any input.
+The browser talks to `nerdflix-device` through Chromium's native messaging, so there is no network port to protect. Only the Nerdflix page itself can ask, never a website. Jobs that need root are a fixed list of services. Two of them read one word from the screen (an address or a drive) and only accept it after checking it themselves.
 
 ## Goals
 
 Works in the emulator:
 
-- [x] First start without typing codes; Wi-Fi, time zone and streaming by touch
-- [x] Sound, screen size and direction, keyboard on the screen, drives, sleep, restart, off
-- [x] Comes back by itself when the browser, the window manager or the server crashes
+- [x] Set up, used, repaired and installed without typing a command
+- [x] Wi-Fi, sound, screen size and direction, a second screen, drives, files, lock, sleep, restart, off
+- [x] Comes back by itself when the browser, the window manager, the lock screen or the server crashes
 - [x] Runs in 2 GB of memory
+- [x] Installs on the computer's own drive
 
 Needs a try on real hardware:
 
-- [ ] Wi-Fi cards, Bluetooth, battery, brightness, waking from sleep, turning with the sensor
+- [ ] Wi-Fi cards, Bluetooth, battery, brightness, warmer colours, waking from sleep, turning with the sensor
+- [ ] A real TV on HDMI
 - [ ] Video decoding by the graphics chip
-- [ ] Secure Boot, and tablets that only start 32-bit UEFI files
 
 Not there yet:
 
-- [ ] An installer that copies the stick to the laptop's own drive
-- [ ] The home button while a site shows its video in full screen. Leave full screen first.
-- [ ] Computers that only start the old BIOS way
+- [ ] An encrypted drive
+- [ ] Signed updates
+- [ ] Languages other than English, and a screen reader

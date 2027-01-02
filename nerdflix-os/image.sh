@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds the USB image out of Debian and the nerdflix-os package. Needs root on Debian or Ubuntu, and these packages:
-#   mmdebstrap dosfstools mtools gdisk e2fsprogs grub-common grub-efi-ia32-bin curl xz-utils
+#   mmdebstrap dosfstools mtools gdisk e2fsprogs grub-common grub-efi-ia32-bin grub-pc-bin python3 curl xz-utils
 #   sudo nerdflix-os/image.sh out/nerdflix-os_VERSION_amd64.deb [OUTPUT FOLDER]
 # The image holds no secrets: each device makes its own on first start.
 set -euo pipefail
@@ -18,7 +18,7 @@ dpkg-deb -x "$work/keys.deb" "$work/keys"
 keys=$work/keys/usr/share/keyrings/debian-archive-keyring.gpg
 
 extra=(
-  linux-image-amd64 initramfs-tools zstd systemd-sysv systemd-repart systemd-timesyncd udev dbus kmod iproute2 sudo nano tzdata debian-archive-keyring
+  linux-image-amd64 initramfs-tools zstd systemd-sysv systemd-repart systemd-timesyncd udev dbus kmod iproute2 tzdata debian-archive-keyring
   # Laptops need firmware from outside Debian main for Wi-Fi, graphics and sound.
   intel-microcode amd64-microcode firmware-iwlwifi firmware-realtek firmware-atheros firmware-brcm80211 firmware-mediatek
   firmware-intel-graphics firmware-amd-graphics firmware-intel-sound firmware-sof-signed firmware-misc-nonfree
@@ -30,8 +30,6 @@ cat > "$work/finish" <<'FINISH'
 # Runs inside the new system.
 set -eu
 export DEBIAN_FRONTEND=noninteractive
-useradd --create-home --shell /bin/bash --groups sudo owner   # the maintenance login; its code is in Settings > Device > About
-passwd -l owner >/dev/null
 cat > /etc/apt/sources.list <<'SOURCES'
 deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://deb.debian.org/debian trixie main contrib non-free non-free-firmware
 deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://deb.debian.org/debian trixie-updates main contrib non-free non-free-firmware
@@ -79,13 +77,18 @@ linux /vmlinuz root=LABEL=nerdflix ro rootwait quiet splash loglevel=3 systemd.s
 initrd /initrd.img
 boot
 CFG
+cp "$efi/debian/grub.cfg" "$efi/BOOT/grub.cfg"
 # Debian's signed files, so Secure Boot can stay on.
 cp "$work/boot/usr/lib/shim/shimx64.efi.signed" "$efi/BOOT/BOOTX64.EFI"
 cp "$work/boot/usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed" "$efi/BOOT/grubx64.efi"
 cp "$work"/boot/usr/lib/shim/mmx64.efi* "$efi/BOOT/mmx64.efi"
+# shellcheck disable=SC2016 # GRUB fills this in
+echo 'configfile $cmdpath/grub.cfg' > "$work/ia32.cfg"
 # Some older tablets with a 64-bit processor only start 32-bit files. This one is not signed.
 grub-mkstandalone -O i386-efi -o "$efi/BOOT/BOOTIA32.EFI" \
-  --modules="part_gpt ext2 search search_label linux normal" "boot/grub/grub.cfg=$efi/debian/grub.cfg"
+  --modules="part_gpt fat ext2 search search_label search_fs_uuid linux normal configfile" "boot/grub/grub.cfg=$work/ia32.cfg"
+# Computers from before UEFI start with the first sector, which loads the rest from a small partition of its own.
+grub-mkimage -O i386-pc -p '(,gpt1)/EFI/BOOT' -o "$work/bios.img" biosdisk part_gpt fat ext2 search search_label search_fs_uuid linux normal configfile echo
 
 # ---- the disk ----
 start=2048 esp=$((128 * 2048))
@@ -99,6 +102,20 @@ dd if="$work/esp.img" of="$img" bs=1M seek=$((start / 2048)) conv=notrunc,sparse
 mke2fs -q -t ext4 -L nerdflix -d "$system" -E offset=$(((start + esp) * 512)) "$img" $((root / 2))k
 # No end given for the second partition: it takes the rest, so rounding can never make it smaller than its file system.
 sgdisk "$img" -n "1:$start:$((start + esp - 1))" -t 1:ef00 -c 1:EFI -n "2:$((start + esp)):0" -t 2:8304 -c 2:nerdflix >/dev/null
+sgdisk "$img" -a 1 -n 3:34:2047 -t 3:ef02 -c 3:BIOS >/dev/null
+python3 - "$img" /usr/lib/grub/i386-pc/boot.img "$work/bios.img" <<'BIOS'
+# What grub-bios-setup does, without needing a real drive: tells each part where the next one lies.
+import struct, sys
+first, rest = bytearray(open(sys.argv[2], "rb").read()), bytearray(open(sys.argv[3], "rb").read())
+assert len(rest) <= 2014 * 512
+struct.pack_into("<Q", first, 0x5C, 34)
+first[0x66:0x68] = b"\x90\x90"  # some BIOSes name the wrong drive
+struct.pack_into("<Q", rest, 500, 35)
+with open(sys.argv[1], "r+b") as image:
+    image.write(first[:440])
+    image.seek(34 * 512)
+    image.write(rest)
+BIOS
 sgdisk -i 2 "$img" | grep -q "'nerdflix'"
 [ -z "${COMPRESS:-}" ] || { rm -f "$img.xz"; xz -T0 -6 "$img"; }
 ls -lh "$out"

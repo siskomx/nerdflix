@@ -130,7 +130,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable && rustup default stable
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mmdebstrap dosfstools mtools gdisk e2fsprogs grub-common grub-efi-ia32-bin curl xz-utils
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mmdebstrap dosfstools mtools gdisk e2fsprogs grub-common grub-efi-ia32-bin grub-pc-bin curl xz-utils
       - run: nerdflix-os/package.sh out
       - run: sudo COMPRESS=1 nerdflix-os/image.sh out/nerdflix-os_*_amd64.deb
       - uses: actions/upload-artifact@v4

@@ -18,9 +18,33 @@ Restart=always
 RestartSec=2
 # The screen stays smooth while the server converts a film.
 Nice=5
+UMask=0002
+# It reads files from everywhere and talks to the internet, so it gets nothing beyond the library and the graphics chip.
 NoNewPrivileges=yes
-ProtectSystem=full
+CapabilityBoundingSet=
+ProtectSystem=strict
+ReadWritePaths=/srv/media
+ProtectHome=yes
+InaccessiblePaths=-/var/lib/nerdflix-kiosk -/var/lib/nerdflix-os
 PrivateTmp=yes
+DevicePolicy=closed
+DeviceAllow=char-drm rw
+DeviceAllow=block-sr r
+ProtectProc=invisible
+ProtectClock=yes
+ProtectHostname=yes
+ProtectControlGroups=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
 
 [Install]
 WantedBy=multi-user.target

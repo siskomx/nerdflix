@@ -1,0 +1,15 @@
+[Unit]
+Description=Nerdflix OS firewall
+DefaultDependencies=no
+After=local-fs.target systemd-modules-load.service
+Before=network-pre.target
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /usr/share/nerdflix-os/firewall.nft
+ExecReload=/usr/sbin/nft -f /usr/share/nerdflix-os/firewall.nft
+
+[Install]
+WantedBy=multi-user.target

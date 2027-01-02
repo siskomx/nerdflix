@@ -3,11 +3,52 @@
 <labwc_config>
   <core><decoration>server</decoration></core>
   <keyboard>
-    <keybind key="XF86AudioRaiseVolume"><action name="Execute" command="wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+"/></keybind>
-    <keybind key="XF86AudioLowerVolume"><action name="Execute" command="wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"/></keybind>
-    <keybind key="XF86AudioMute"><action name="Execute" command="wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"/></keybind>
-    <keybind key="XF86MonBrightnessUp"><action name="Execute" command="brightnessctl --class=backlight set 10%+"/></keybind>
-    <keybind key="XF86MonBrightnessDown"><action name="Execute" command="brightnessctl --class=backlight --min-value=1 set 10%-"/></keybind>
+    <keybind key="XF86AudioRaiseVolume" allowWhenLocked="yes"><action name="Execute" command="nerdflix-device key louder"/></keybind>
+    <keybind key="XF86AudioLowerVolume" allowWhenLocked="yes"><action name="Execute" command="nerdflix-device key quieter"/></keybind>
+    <keybind key="XF86AudioMute" allowWhenLocked="yes"><action name="Execute" command="nerdflix-device key mute"/></keybind>
+    <keybind key="XF86MonBrightnessUp" allowWhenLocked="yes"><action name="Execute" command="nerdflix-device key brighter"/></keybind>
+    <keybind key="XF86MonBrightnessDown" allowWhenLocked="yes"><action name="Execute" command="nerdflix-device key darker"/></keybind>
+    <keybind key="XF86HomePage"><action name="Execute" command="nerdflix-device key home"/></keybind>
+    <keybind key="A-Home"><action name="Execute" command="nerdflix-device key home"/></keybind>
+    <keybind key="Super_L" onRelease="yes"><action name="Execute" command="nerdflix-device key home"/></keybind>
+    <!-- These would open browser windows, files or tools that have no place here and no way back by touch. ("None" would only remove the binding here.) -->
+    <keybind key="C-n"><action name="Execute" command="true"/></keybind>
+    <keybind key="C-t"><action name="Execute" command="true"/></keybind>
+    <keybind key="C-S-n"><action name="Execute" command="true"/></keybind>
+    <keybind key="C-S-t"><action name="Execute" command="true"/></keybind>
+    <keybind key="C-w"><action name="Execute" command="true"/></keybind>
+    <keybind key="C-S-w"><action name="Execute" command="true"/></keybind>
+    <keybind key="C-o"><action name="Execute" command="true"/></keybind>
+    <keybind key="C-s"><action name="Execute" command="true"/></keybind>
+    <keybind key="C-p"><action name="Execute" command="true"/></keybind>
+    <keybind key="C-S-p"><action name="Execute" command="true"/></keybind>
+    <keybind key="C-u"><action name="Execute" command="true"/></keybind>
+    <keybind key="C-h"><action name="Execute" command="true"/></keybind>
+    <keybind key="C-j"><action name="Execute" command="true"/></keybind>
+    <keybind key="C-d"><action name="Execute" command="true"/></keybind>
+    <keybind key="C-S-d"><action name="Execute" command="true"/></keybind>
+    <keybind key="C-S-o"><action name="Execute" command="true"/></keybind>
+    <keybind key="C-S-b"><action name="Execute" command="true"/></keybind>
+    <keybind key="C-S-i"><action name="Execute" command="true"/></keybind>
+    <keybind key="C-S-j"><action name="Execute" command="true"/></keybind>
+    <keybind key="C-S-c"><action name="Execute" command="true"/></keybind>
+    <keybind key="C-S-a"><action name="Execute" command="true"/></keybind>
+    <keybind key="C-S-m"><action name="Execute" command="true"/></keybind>
+    <keybind key="C-S-Delete"><action name="Execute" command="true"/></keybind>
+    <keybind key="C-k"><action name="Execute" command="true"/></keybind>
+    <keybind key="C-e"><action name="Execute" command="true"/></keybind>
+    <keybind key="C-l"><action name="Execute" command="true"/></keybind>
+    <keybind key="F1"><action name="Execute" command="true"/></keybind>
+    <keybind key="F6"><action name="Execute" command="true"/></keybind>
+    <keybind key="F10"><action name="Execute" command="true"/></keybind>
+    <keybind key="F11"><action name="Execute" command="true"/></keybind>
+    <keybind key="F12"><action name="Execute" command="true"/></keybind>
+    <keybind key="S-Escape"><action name="Execute" command="true"/></keybind>
+    <keybind key="A-F4"><action name="Execute" command="true"/></keybind>
+    <keybind key="A-e"><action name="Execute" command="true"/></keybind>
+    <keybind key="A-f"><action name="Execute" command="true"/></keybind>
+    <keybind key="A-d"><action name="Execute" command="true"/></keybind>
+    <keybind key="A-space"><action name="Execute" command="true"/></keybind>
   </keyboard>
   <mouse><context name="Client"><mousebind button="Left" action="Press"><action name="Focus"/><action name="Raise"/></mousebind></context></mouse>
   <windowRules><windowRule identifier="*" serverDecoration="no"><action name="Maximize"/></windowRule></windowRules>
