@@ -1,0 +1,6 @@
+[Unit]
+Description=Nerdflix OS job: %i
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/nerdflix-device admin %i

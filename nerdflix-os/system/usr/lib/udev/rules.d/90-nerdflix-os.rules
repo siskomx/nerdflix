@@ -1,0 +1,2 @@
+# Open USB drives where the server can read them too, under /media instead of a folder private to one user.
+SUBSYSTEM=="block", ENV{ID_FS_USAGE}=="filesystem", ENV{UDISKS_FILESYSTEM_SHARED}="1"

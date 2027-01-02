@@ -4,6 +4,7 @@ import { canBrowse, dockPanel, loadNavigation, markDock, menuLayout, navigationP
 import { featured, homeItems, homeRows } from "./home.js";
 import { allLibraries, approveLibrary, libraryLinkAllowed, manageLinkedServers } from "./library-links.js";
 import { browserBatch } from "./library-engine.js";
+import { devicePanels, deviceToken, onDevice, startTray, welcome } from "./device-os.js";
 import { askLangs, browserPanel, languagesPanel, vpnPanel } from "./profile-tools.js";
 import { loadProfileLook, profileLook, updateProfileLook } from "./profile-state.js";
 import { copyServersPanel, webVideo, webSourcesPanel } from "./webvideo.js";
@@ -153,6 +154,7 @@ async function signIn() {
   root.replaceChildren(h("div", { class: "login-card" }, h("h1", null, "Nerdflix"),
     h("p", null, "Use a signed-in device to approve this browser."),
     pairButton, codeBox, msg,
+    onDevice() && btn("Sign in as the owner of this device", "", async () => { const token = await deviceToken(true); if (token) { setToken(token); location.reload(); } else toast("This device shows another server. Pair it instead."); }),
     h("section", { class: "login-admin" }, h("h2", null, "Admin sign-in"),
       h("p", { class: "note" }, "Setting up your server? Use the admin token from the server log."),
       tokenIn, btn("Sign in", "", submit), adminStatus)));
@@ -1487,6 +1489,7 @@ const views = {
     tab("Appearance & playback", adult && dockPanel(session), adult && navigationPanel(session), adult && displayPanel(session), adult && await optional(() => languagesPanel(session)),
       adult && can("admin") && prefs && languagePanel(prefs), levelingPanel(admin && can("admin")), equalizerPanel(),
       admin && can("admin") ? await optional(async () => scrobblePanel(await session.api("/api/scrobble"))) : null),
+    admin && onDevice() ? tab("Device", ...devicePanels()) : null,
     tab("My libraries",
       s && h("section", { class: "panel" }, secHead("Library"),
         h("p", { class: "note" }, `${s.items} items · ${s.movies} movies · ${s.shows} shows · ${s.music} tracks · ${fmtBytes(s.bytes)} · ${Math.round(s.durationSec / 3600)} h`),
@@ -2521,7 +2524,8 @@ function showSignedIn(me) {
   if (!location.hash && menuLayout()?.start && menuLayout().start !== "home") history.replaceState(null, "", "#/" + menuLayout().start);
   route();
   diskWarning(me);
-  askLangs(captureSession()).catch(() => {});
+  startTray();
+  welcome().then(() => askLangs(captureSession())).catch(() => {});
 }
 
 async function boot() {
@@ -2535,6 +2539,7 @@ async function boot() {
   let searchTimer = 0; // search as you type: from two letters on, after a short pause
   searchBox.addEventListener("input", () => { clearTimeout(searchTimer); const v = searchBox.value.trim(); if (v.length >= 2) searchTimer = setTimeout(() => { location.hash = "#/search/" + encodeURIComponent(v); }, 350); });
   window.addEventListener("hashchange", route);
+  if (!getToken()) { const token = await deviceToken(); if (token) setToken(token); }
   if (getToken()) {
     try {
       const session = captureSession(), me = await session.api("/api/me");

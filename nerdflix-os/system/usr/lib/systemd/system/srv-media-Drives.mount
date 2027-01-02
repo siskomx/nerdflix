@@ -1,0 +1,11 @@
+[Unit]
+Description=USB drives inside the media folder
+
+[Mount]
+What=/media
+Where=/srv/media/Drives
+Type=none
+Options=rbind
+
+[Install]
+WantedBy=multi-user.target

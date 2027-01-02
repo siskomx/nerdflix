@@ -351,3 +351,62 @@ body { --r: var(--design-radius, 10px); }
   body.dock #browse-shell nav a.dock-item:is(:hover + *, :has(+ :hover)) > :first-child { transform: scale(1.1); }
   body.dock #browse-shell nav a.dock-item:active > :first-child { transform: scale(.86); transition-duration: .08s; }
 }
+
+/* Nerdflix OS device controls (device-os.js) */
+dialog.panel { margin: auto; }
+.os-tray { display: inline-flex; align-items: center; gap: 9px; flex: none; min-height: 44px; padding: 0 14px; margin-right: 8px; border: 1px solid var(--bd); border-radius: 99px; background: var(--panel); color: var(--fg); font: 600 14px/1 inherit; font-family: inherit; cursor: pointer; }
+.os-battery { padding: 4px 7px; border: 1px solid var(--bd); border-radius: 6px; background: linear-gradient(90deg, var(--panel2) var(--level), transparent 0); }
+.os-battery.low { color: var(--acc); border-color: var(--acc); }
+.os-sheet { position: absolute; z-index: 80; right: var(--browse-gutter, 16px); top: 76px; width: min(360px, calc(100vw - 32px)); padding: 16px; display: grid; gap: 14px; border: 1px solid var(--bd); border-radius: 22px; background: var(--panel); box-shadow: 0 18px 50px #000b; transform-origin: top right; }
+.os-tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.os-tile { display: grid; justify-items: start; align-content: start; gap: 4px; min-height: 92px; min-width: 0; padding: 12px; border: 0; border-radius: 16px; background: var(--panel2); color: var(--fg); font: 600 13px/1.25 inherit; font-family: inherit; text-align: left; cursor: pointer; }
+.os-tile small { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; opacity: .8; }
+.os-tile.on { background: var(--acc); color: #fff; }
+.os-power { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.os-power .btn { justify-content: center; min-height: 46px; padding: 0 6px; }
+.os-slider { display: flex; align-items: center; gap: 12px; min-height: 48px; }
+.os-slider input { flex: 1; min-width: 0; height: 44px; accent-color: var(--acc); }
+.os-panel { max-width: 820px; }
+.os-panel > div, .os-list { display: grid; gap: 8px; }
+.os-row, .os-switch { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 48px; }
+.os-row > :first-child, .os-switch > :first-child { flex: 1; }
+.os-row select { min-height: 44px; max-width: 60%; }
+.os-row small, .os-item small { display: block; color: var(--mut); font-weight: 400; }
+.os-switch input { appearance: none; flex: none; width: 52px; height: 30px; margin: 0; border-radius: 99px; background: var(--bd); position: relative; cursor: pointer; transition: background .2s; }
+.os-switch input::after { content: ""; position: absolute; left: 3px; top: 3px; width: 24px; height: 24px; border-radius: 50%; background: #fff; transition: translate .25s cubic-bezier(.3,1.5,.5,1); }
+.os-switch input:checked { background: var(--acc); }
+.os-switch input:checked::after { translate: 22px 0; }
+.os-switch input:disabled { opacity: .5; }
+.os-item { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 54px; padding: 8px 14px; border: 1px solid transparent; border-radius: 14px; background: var(--panel2); color: var(--fg); font: 600 15px/1.3 inherit; font-family: inherit; text-align: left; }
+button.os-item { cursor: pointer; }
+.os-item > span:not(.os-signal) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.os-item.on { border-color: var(--acc); }
+.os-item.busy { opacity: .55; }
+.os-signal { display: flex; }
+.os-signal[data-bars="1"] { opacity: .35; }
+.os-signal[data-bars="2"] { opacity: .65; }
+.os-form { display: grid; gap: 10px; padding: 12px 4px; }
+.os-form input:is([type=text], [type=password]) { min-height: 46px; padding: 0 14px; border: 1px solid var(--bd); border-radius: 12px; background: var(--panel2); color: var(--fg); font: inherit; }
+.os-welcome { width: min(560px, 94vw); max-height: 88vh; padding: 28px; border: 1px solid var(--bd); border-radius: 26px; background: var(--panel); }
+.os-welcome::backdrop { background: var(--bg); }
+.os-step { display: grid; gap: 14px; }
+.os-step h1 { margin: 0; }
+.os-steps { align-items: center; justify-content: flex-end; }
+.os-dots { display: flex; gap: 7px; margin-right: auto; }
+.os-dots i { width: 8px; height: 8px; border-radius: 99px; background: var(--bd); transition: width .25s; }
+.os-dots i.on { width: 24px; background: var(--acc); }
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes os-open { from { opacity: 0; transform: scale(.92) translateY(-8px); } }
+  @keyframes os-step { from { opacity: 0; transform: translateX(24px); } }
+  .os-sheet { animation: os-open .22s cubic-bezier(.2,1.1,.3,1); }
+  .os-step > * { animation: os-step .3s cubic-bezier(.2,.9,.3,1) backwards; }
+}
+.os-panel .btn, .os-welcome .btn { min-height: 44px; }
+.os-form .btn { justify-content: center; }
+.os-welcome:focus { outline: none; }
+.setsearch { min-height: 44px; padding: 0 16px; border: 1px solid var(--bd); border-radius: 99px; background: var(--panel2); color: var(--fg); font: inherit; }
+/* Without a good graphics chip, scrolling under a blurred dock drops from about 60 to 4 frames a second. */
+[data-nerdflix-os] :is(*, *::before, *::after), [data-nerdflix-os] ::backdrop { backdrop-filter: none !important; }
+[data-nerdflix-os] body.dock #browse-shell nav { background: var(--panel); }
+/* Until the app has started, a device with a dock would briefly show the sidebar. */
+[data-nerdflix-os] body:not([data-route]) #browse-shell nav { visibility: hidden; }

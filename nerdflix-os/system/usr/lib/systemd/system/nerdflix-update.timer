@@ -1,0 +1,11 @@
+[Unit]
+Description=Look for a new Nerdflix OS release once a day
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=1d
+RandomizedDelaySec=1h
+Unit=nerdflix-admin@update-check.service
+
+[Install]
+WantedBy=timers.target

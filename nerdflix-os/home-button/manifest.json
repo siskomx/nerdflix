@@ -1,9 +1,0 @@
-{
-  "manifest_version": 3,
-  "name": "Nerdflix home button",
-  "version": "1",
-  "permissions": ["webNavigation"],
-  "host_permissions": ["http://*/*", "https://*/*"],
-  "background": { "service_worker": "unreachable.js" },
-  "content_scripts": [{ "matches": ["http://*/*", "https://*/*"], "js": ["home.js"], "run_at": "document_start" }]
-}

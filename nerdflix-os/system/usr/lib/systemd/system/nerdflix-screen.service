@@ -1,0 +1,31 @@
+[Unit]
+Description=Nerdflix on the screen
+After=systemd-user-sessions.service dbus.service systemd-logind.service nerdflix-setup.service plymouth-quit.service
+StartLimitIntervalSec=0
+
+[Service]
+User=nerdflix-kiosk
+PAMName=login
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+StandardInput=tty-fail
+StandardOutput=journal
+StandardError=journal
+UtmpIdentifier=tty1
+UtmpMode=user
+EnvironmentFile=-/etc/nerdflix/kiosk.env
+Environment=XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=labwc:wlroots DCONF_PROFILE=nerdflix
+WorkingDirectory=~
+# Kept between restarts, gone at the next start of the device.
+RuntimeDirectory=nerdflix-os-screen
+RuntimeDirectoryPreserve=yes
+ExecStartPre=+/usr/bin/nerdflix-device tidy
+ExecStart=/usr/bin/nerdflix-device screen
+ExecStopPost=+/usr/bin/nerdflix-device tidy
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=graphical.target

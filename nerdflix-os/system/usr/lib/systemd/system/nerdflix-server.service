@@ -1,0 +1,26 @@
+[Unit]
+Description=Nerdflix server
+Requires=nerdflix-setup.service
+After=nerdflix-setup.service srv-media-Drives.mount
+# No admin token means that this device shows another server.
+ConditionPathExists=/etc/nerdflix/admin_token
+
+[Service]
+User=nerdflix
+Environment=PORT=8080 DB_PATH=/var/lib/nerdflix/library.db DATA_DIR=/var/lib/nerdflix HLS_DIR=/var/cache/nerdflix WEB_DIR=/usr/share/nerdflix-os/web MEDIA_ROOT=/srv/media
+EnvironmentFile=/etc/nerdflix/server.env
+EnvironmentFile=-/etc/nerdflix/local.env
+ExecStart=/usr/lib/nerdflix-os/nerdflix-server
+StateDirectory=nerdflix
+StateDirectoryMode=0700
+CacheDirectory=nerdflix
+Restart=always
+RestartSec=2
+# The screen stays smooth while the server converts a film.
+Nice=5
+NoNewPrivileges=yes
+ProtectSystem=full
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

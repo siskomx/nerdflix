@@ -1,0 +1,1 @@
+{ "name": "org.nerdflix.os", "description": "Nerdflix OS device controls", "path": "/usr/lib/nerdflix-os/bridge", "type": "stdio", "allowed_origins": ["chrome-extension://djicpchdmafbfbboenccaijggjbjennn/"] }

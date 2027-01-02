@@ -1,0 +1,12 @@
+[Unit]
+Description=Prepare this Nerdflix OS device
+After=local-fs.target systemd-sysusers.service
+Before=nerdflix-server.service nerdflix-screen.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/nerdflix-device setup
+
+[Install]
+WantedBy=multi-user.target
