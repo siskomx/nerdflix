@@ -201,9 +201,11 @@ fn quiet(program: &str, args: &[&str]) -> Option<Child> {
         .ok()
 }
 
+/// Long enough for the server on this device to start. After that, the extension's wait page says what is going on.
 fn wait_for(url: &str) {
     let health = format!("{url}/api/health");
-    for _ in 0..120 {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(10) {
         if run("curl", &["-fsS", "-m", "2", "-o", "/dev/null", &health]).is_ok() {
             return;
         }

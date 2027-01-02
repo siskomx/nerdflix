@@ -19,6 +19,11 @@ install -m 755 "$repo/server-rust/target/release/nerdflix-server" "$tree/usr/lib
 printf '#!/bin/sh\nexec /usr/bin/nerdflix-device bridge\n' > "$tree/usr/lib/nerdflix-os/bridge"
 chmod 755 "$tree/usr/lib/nerdflix-os/bridge"
 cp -r "$here/extension" "$tree/usr/lib/nerdflix-os/extension"
+# The browser keeps running the background.js it knows, even after an update. Only another version and file name make it
+# take the new one (see test/update.js).
+(cd "$tree/usr/lib/nerdflix-os/extension"
+  name=background-$(sha256sum background.js | cut -c1-12).js; mv background.js "$name"
+  sed -i "s/background\.js/$name/; s/\"version\": \"1\"/\"version\": \"${version%%[!0-9.]*}\"/" manifest.json)
 cp -r "$repo/web" "$tree/usr/share/nerdflix-os/web"
 cp "$repo/web/icon-512.png" "$tree/usr/share/plymouth/themes/nerdflix/mark.png"
 echo "$version" > "$tree/usr/share/nerdflix-os/version"

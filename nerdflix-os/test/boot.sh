@@ -3,7 +3,7 @@
 #   nerdflix-os/test/boot.sh out/nerdflix-os.img WORK_FOLDER     (needs qemu-system-x86 and ovmf)
 # The processor is a 2008 one. Newer ones (CPU=max) make drawing programs crash in the emulator itself.
 # INSIDE=8G adds an empty drive inside the computer. START says how it starts: uefi, secure (Secure Boot), uefi32 or bios.
-# STICK= starts without the stick, from the drive inside.
+# STICK= starts without the stick, from the drive inside. PORT lets several run next to each other.
 # Only the copy is changed: a root shell on the serial port (WORK_FOLDER/serial) and the browser's test port on 127.0.0.1:9222.
 # shellcheck disable=SC2054 # the commas belong to QEMU
 set -euo pipefail
@@ -52,7 +52,7 @@ qemu-system-x86_64 -machine "$machine" "${accel[@]}" -smp "${CPUS:-2}" -m "${MEM
   "${firmware[@]}" -device qemu-xhci,id=usb "${drives[@]}" \
   -device virtio-vga -device virtio-multitouch-pci -device virtio-keyboard-pci \
   -audiodev none,id=mute -device intel-hda -device hda-output,audiodev=mute \
-  -nic user,model=virtio,hostfwd=tcp:127.0.0.1:9222-:9333 \
+  -nic "user,model=virtio,hostfwd=tcp:127.0.0.1:${PORT:-9222}-:9333" \
   -display none -monitor unix:monitor,server,nowait -qmp unix:qmp,server,nowait -serial unix:serial,server,nowait \
   -pidfile vm.pid -daemonize
 echo "started, process $(cat vm.pid)"

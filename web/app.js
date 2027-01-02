@@ -4,7 +4,7 @@ import { canBrowse, dockPanel, loadNavigation, markDock, menuLayout, navigationP
 import { featured, homeItems, homeRows } from "./home.js";
 import { allLibraries, approveLibrary, libraryLinkAllowed, manageLinkedServers } from "./library-links.js";
 import { browserBatch } from "./library-engine.js";
-import { devicePanels, deviceToken, firstFilms, onDevice, startTray, welcome } from "./device-os.js";
+import { devicePanels, deviceToken, firstFilms, onDevice, ownerButtons, startTray, welcome } from "./device-os.js";
 import { askLangs, browserPanel, languagesPanel, vpnPanel } from "./profile-tools.js";
 import { loadProfileLook, profileLook, updateProfileLook } from "./profile-state.js";
 import { copyServersPanel, webVideo, webSourcesPanel } from "./webvideo.js";
@@ -154,7 +154,7 @@ async function signIn() {
   root.replaceChildren(h("div", { class: "login-card" }, h("h1", null, "Nerdflix"),
     h("p", null, "Use a signed-in device to approve this browser."),
     pairButton, codeBox, msg,
-    onDevice() && btn("Sign in as the owner of this device", "", async () => { const token = await deviceToken(true); if (token) { setToken(token); location.reload(); } else toast("This device shows another server. Pair it instead."); }),
+    onDevice() && ownerButtons(),
     h("section", { class: "login-admin" }, h("h2", null, "Admin sign-in"),
       h("p", { class: "note" }, "Setting up your server? Use the admin token from the server log."),
       tokenIn, btn("Sign in", "", submit), adminStatus)));

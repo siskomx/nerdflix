@@ -432,3 +432,5 @@ button.os-item { cursor: pointer; }
   [data-nerdflix-os] body.dock:has(:is(textarea, input:not([type=checkbox], [type=range], [type=radio])):focus) #browse-shell nav { visibility: hidden; }
 }
 [data-nerdflix-os] body.dock .settings-pane { padding-bottom: 110px; }
+.os-owner { display: grid; } .os-owner > div { display: grid; gap: 10px; } .os-owner .btn { width: 100%; }
+.os-owner.own ~ .login-admin { display: none; }

@@ -356,6 +356,40 @@ const parts = {
     ok("installs on the drive inside", true);
     await shot("installed");
   },
+  async elsewhere() { // needs a second Nerdflix on port 8790 of the computer that runs the emulator
+    const there = `http://${host()}:8790`, library = async () => { await settings(); return panel("Library"); };
+    let box = await library();
+    await tap(box.getByRole("button", { name: /^Show another/ }));
+    await page.getByLabel("Address, such as").fill(there.replace("http://", ""));
+    await wait(3000); // the on-screen keyboard moves the box
+    await tap(page.getByRole("button", { name: "Connect" }));
+    await wait(15000);
+    for (const end = Date.now() + 90000; Date.now() < end; await wait(1500)) {
+      page = await chromium.connectOverCDP("http://127.0.0.1:9222", { timeout: 5000 }).then(b => b.contexts()[0].pages().find(p => p.url().startsWith(there)), () => null);
+      if (page) break;
+    }
+    ok("shows the other Nerdflix", !!page);
+    ok("its own server rests", sh("systemctl is-active nerdflix-server") !== "active");
+    await page?.locator("body").waitFor(); await wait(12000);
+    await shot("elsewhere");
+    ok("and keeps the device controls", (await os("status")).clock !== undefined || !(await os("status")).error, JSON.stringify(await os("status")));
+    await tap(page.getByRole("button", { name: /own library/ }));
+    await wait(15000);
+    for (const end = Date.now() + 90000; Date.now() < end; await wait(1500)) {
+      page = await chromium.connectOverCDP("http://127.0.0.1:9222", { timeout: 5000 }).then(b => b.contexts()[0].pages().find(p => p.url().startsWith("http://127.0.0.1:8080")), () => null);
+      if (page) break;
+    }
+    await wait(9000);
+    await tap("Sign in as the owner of this device");
+    await connect();
+    ok("goes back to its own library", page.url().startsWith("http://127.0.0.1:8080") && sh("systemctl is-active nerdflix-server") === "active");
+  },
+  async portal() { // a Wi-Fi that answers every website with its own page, as hotels do
+    sh("printf '[connectivity]\nuri=http://" + host() + ":8781/\nresponse=something else\n' > /etc/NetworkManager/conf.d/99-test.conf; systemctl reload NetworkManager; sleep 2; nmcli networking connectivity check");
+    const state = sh("nmcli networking connectivity");
+    ok("notices a sign-in page", state === "portal", state);
+    sh("rm /etc/NetworkManager/conf.d/99-test.conf; systemctl reload NetworkManager");
+  },
   async inside() { // after install, started without the stick
     ok("runs from the drive inside", /^\/dev\/sd|^\/dev\/nvme/.test(sh("findmnt -no SOURCE /")) && sh("lsblk -dno TRAN $(lsblk -no PKNAME $(findmnt -no SOURCE /) | sed 's#^#/dev/#')").trim() !== "usb", sh("findmnt -no SOURCE /"));
     ok("with everything set up", await page.locator(".os-welcome").count() === 0 && sh("timedatectl show -p Timezone --value") === "America/Mexico_City");

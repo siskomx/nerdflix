@@ -1,7 +1,7 @@
 // Device controls on Nerdflix OS (nerdflix-os/README.md): Wi-Fi, sound, screen, files, lock, updates and power.
 // The browser extension of Nerdflix OS answers the questions. Everywhere else none of this shows.
 import { h, btn, icon, toast } from "./ui.js";
-import { fmtBytes, getToken } from "./api.js";
+import { fmtBytes, getToken, setToken } from "./api.js";
 
 export const onDevice = () => document.documentElement.dataset.nerdflixOs === "1";
 
@@ -462,6 +462,15 @@ export async function deviceToken(again) {
   const token = await os("sign-in").catch(() => null);
   if (token) try { localStorage.setItem("nf.device.signed", "1"); } catch {}
   return token;
+}
+
+/** On the sign-in page: the owner of this device needs no code, and whoever chose another computer's Nerdflix can go back. */
+export function ownerButtons() {
+  const place = h("div", { class: "os-owner" });
+  os("about").then(about => { place.classList.toggle("own", !about.server); place.append(about.server
+    ? h("div", null, h("p", { class: "note" }, `This is the Nerdflix at ${about.server.replace(/^https?:\/\//, "")}.`), job("Use this device’s own library", "", () => os("server", { address: "" })))
+    : btn("Sign in as the owner of this device", "", async () => { const token = await deviceToken(true); if (token) { setToken(token); location.reload(); } })); }, () => {});
+  return place;
 }
 
 /** The folders every device starts with become libraries, so that copied films show up without setting anything up. */

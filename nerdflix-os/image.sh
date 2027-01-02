@@ -86,7 +86,7 @@ cp "$work"/boot/usr/lib/shim/mmx64.efi* "$efi/BOOT/mmx64.efi"
 echo 'configfile $cmdpath/grub.cfg' > "$work/ia32.cfg"
 # Some older tablets with a 64-bit processor only start 32-bit files. This one is not signed.
 grub-mkstandalone -O i386-efi -o "$efi/BOOT/BOOTIA32.EFI" \
-  --modules="part_gpt fat ext2 search search_label search_fs_uuid linux normal configfile" "boot/grub/grub.cfg=$work/ia32.cfg"
+  --modules="part_gpt fat ext2 search search_label search_fs_uuid linux normal configfile efi_gop efi_uga" "boot/grub/grub.cfg=$work/ia32.cfg"
 # Computers from before UEFI start with the first sector, which loads the rest from a small partition of its own.
 grub-mkimage -O i386-pc -p '(,gpt1)/EFI/BOOT' -o "$work/bios.img" biosdisk part_gpt fat ext2 search search_label search_fs_uuid linux normal configfile echo
 
