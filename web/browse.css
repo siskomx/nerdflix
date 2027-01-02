@@ -303,3 +303,51 @@ body { --r: var(--design-radius, 10px); }
 .nf-receivers .btn[aria-pressed=true] { box-shadow: inset 0 0 0 2px var(--acc); }
 .nf-receivers small { margin-left: auto; color: var(--mut); }
 .nf-controls strong { overflow-wrap: anywhere; }
+
+/* Dock: the menu as a row of icons at the bottom (Settings > Appearance & playback). navigation.js sets it only on wide screens. */
+.dock-site { position: relative; display: grid; place-items: center; flex: none; width: 28px; height: 28px; border-radius: 8px; overflow: hidden; background: var(--panel2); color: var(--fg); font-weight: 800; }
+.dock-site img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: var(--panel2); }
+.dock-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.dock-name small { display: block; color: var(--mut); }
+.dock-add { display: flex; flex-wrap: wrap; gap: 8px; }
+.dock-add input { flex: 1 1 180px; min-height: 44px; padding: 0 12px; border: 1px solid var(--bd); border-radius: var(--r); background: var(--panel2); color: var(--fg); font: inherit; }
+.dock-open { position: fixed; inset: 0; z-index: 300; display: grid; place-content: center; justify-items: center; gap: 18px; background: var(--panel); font-size: 22px; overflow: hidden; }
+.dock-open .dock-site { width: 96px; height: 96px; border-radius: 24px; font-size: 44px; }
+@media (min-width: 701px) {
+  body.dock { --browse-sidebar: 0px; }
+  body.dock > #browse-shell, body.dock.home > #browse-shell { position: absolute; inset: 0 0 auto; width: auto; height: 82px; padding: 0 var(--browse-gutter); flex-direction: row; align-items: center; justify-content: space-between; background: none; }
+  body.dock #browse-shell .browse-tools { position: static; flex: 1; min-height: 0; padding: 0; justify-content: center; }
+  body.dock #browse-shell .logo { padding: 0; }
+  body.dock #browse-shell .logo img { width: 34px; }
+  body.dock #browse-shell .pmenu { left: auto; right: 0; top: calc(100% + 10px); bottom: auto; }
+  body.dock #browse-shell nav {
+    position: fixed; z-index: 60; left: 50%; bottom: calc(14px + env(safe-area-inset-bottom)); translate: -50%;
+    flex: none; flex-flow: row; gap: 4px; max-width: calc(100vw - 24px); padding: 8px; overflow: auto hidden; scrollbar-width: none;
+    background: color-mix(in srgb, var(--panel) 88%, transparent); border: 1px solid var(--bd); border-radius: 22px;
+    box-shadow: 0 14px 40px #000a; backdrop-filter: blur(18px);
+  }
+  body.dock #browse-shell nav a.dock-item { flex: 0 0 auto; flex-direction: column; justify-content: center; gap: 5px; width: 82px; min-height: 64px; padding: 6px 4px; border-radius: 15px; font-size: 12px; font-weight: 600; }
+  body.dock #browse-shell nav a.dock-item > span:last-child { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+  body.dock #browse-shell nav a.dock-item > svg { width: 28px; height: 28px; }
+  body.dock #browse-shell nav a.dock-item[hidden] { display: none; }
+  body.dock #browse-shell nav a.dock-item { position: relative; background: none; }
+  body.dock #browse-shell nav::before { content: ""; position: absolute; left: 0; top: 8px; bottom: 8px; width: 82px; border-radius: 15px; background: var(--panel2); transform: translateX(var(--mark, 0)); opacity: 0; }
+  body.dock #browse-shell nav:not(:has(> .dock-item)) { display: none; }
+  body.dock #browse-shell nav.marked::before { opacity: 1; }
+  body.dock #toasts { bottom: 116px; }
+  body.dock #connect-tv:not([hidden]) ~ #profile-slot { margin-right: 56px; }
+  body.dock > #view, body.dock:has(#view .nf-browse) > #view { padding-top: 90px; padding-bottom: 130px; }
+  body.dock.home:has(#view .spotlight) > #view { padding-top: 0; }
+  body.dock.reading #browse-shell { display: none; }
+}
+@media (min-width: 701px) and (prefers-reduced-motion: no-preference) {
+  @keyframes dock-in { from { transform: translateY(calc(100% + 30px)); } }
+  @keyframes dock-item-in { from { transform: translateY(26px) scale(.6); opacity: 0; } }
+  body.dock #browse-shell nav { animation: dock-in .5s cubic-bezier(.2,1.1,.3,1) both; }
+  body.dock #browse-shell nav::before { transition: transform .38s cubic-bezier(.3,1.35,.5,1), opacity .2s; }
+  body.dock #browse-shell nav a.dock-item > :first-child { transition: transform .28s cubic-bezier(.3,1.6,.5,1); animation: dock-item-in .45s cubic-bezier(.3,1.5,.5,1) calc(var(--i, 0) * 35ms + 120ms) backwards; }
+  /* The icon under the pointer grows, and its neighbours lean in. */
+  body.dock #browse-shell nav a.dock-item:is(:hover, :focus-visible) > :first-child { transform: translateY(-3px) scale(1.24); }
+  body.dock #browse-shell nav a.dock-item:is(:hover + *, :has(+ :hover)) > :first-child { transform: scale(1.1); }
+  body.dock #browse-shell nav a.dock-item:active > :first-child { transform: scale(.86); transition-duration: .08s; }
+}

@@ -1,5 +1,5 @@
-# Builds Nerdflix OS, a USB image that boots straight into Nerdflix. See docs/kiosk.md. From the repository root:
-#   docker build --platform linux/amd64 -f deploy/kiosk/Dockerfile -o out .
+# Builds Nerdflix OS, a USB image that boots straight into Nerdflix. See nerdflix-os/README.md. From the repository root:
+#   docker build --platform linux/amd64 -f nerdflix-os/Dockerfile -o out .
 # The image is personal: out/admin-code.txt is also inside it. Do not publish it.
 ARG BASE=debian:trixie
 FROM $BASE AS system
@@ -13,10 +13,14 @@ RUN sed -i 's/^Components: .*/Components: main contrib non-free non-free-firmwar
       plymouth plymouth-label network-manager wpasupplicant wireless-regdb iproute2 sudo nano tzdata ca-certificates unattended-upgrades \
       intel-microcode amd64-microcode alsa-ucm-conf firmware-iwlwifi firmware-realtek firmware-atheros firmware-brcm80211 firmware-mediatek \
       firmware-intel-graphics firmware-amd-graphics firmware-intel-sound firmware-sof-signed firmware-misc-nonfree
-COPY deploy/kiosk/install.sh /usr/local/sbin/nerdflix-install
+COPY nerdflix-os/install.sh /usr/local/share/nerdflix-os/
+COPY nerdflix-os/home-button/ /usr/local/share/nerdflix-os/home-button/
+# The web files come from this checkout, so what you change here is what the image shows.
+COPY web/ /tmp/web/
 # shellcheck disable=SC2086
-RUN bash /usr/local/sbin/nerdflix-install $OPTIONS
-COPY deploy/kiosk/splash/ /usr/share/plymouth/themes/nerdflix/
+RUN bash /usr/local/share/nerdflix-os/install.sh --web /tmp/web $OPTIONS && rm -rf /tmp/web \
+    && printf '#!/bin/sh\nexec bash /usr/local/share/nerdflix-os/install.sh "$@"\n' > /usr/local/sbin/nerdflix-install && chmod 755 /usr/local/sbin/nerdflix-install
+COPY nerdflix-os/splash/ /usr/share/plymouth/themes/nerdflix/
 COPY web/icon-512.png /usr/share/plymouth/themes/nerdflix/mark.png
 RUN set -eu; umask 022; \
     ln -sf "/usr/share/zoneinfo/$TIMEZONE" /etc/localtime; test -e /etc/localtime; \
@@ -38,7 +42,7 @@ RUN set -eu; umask 022; \
 FROM $BASE AS pack
 RUN apt-get update -q && apt-get install -qy --no-install-recommends e2fsprogs dosfstools mtools gdisk shim-signed grub-efi-amd64-signed grub-efi-ia32-bin grub-common
 COPY --from=system / /system
-COPY deploy/kiosk/pack.sh /pack.sh
+COPY nerdflix-os/pack.sh /pack.sh
 RUN bash /pack.sh
 
 FROM scratch

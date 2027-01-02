@@ -1,29 +1,32 @@
 #!/bin/bash
-# Turn a fresh Debian 13 (no desktop) into a Nerdflix device: power on, see Nerdflix full screen. See docs/kiosk.md.
-#   sudo bash deploy/kiosk/install.sh                       library and screen on this machine
-#   sudo bash deploy/kiosk/install.sh --server http://IP:PORT   screen only, for a server you already have
+# Turn a fresh Debian 13 (no desktop) into a Nerdflix device: power on, see Nerdflix full screen. See nerdflix-os/README.md.
+#   sudo bash nerdflix-os/install.sh                       library and screen on this machine
+#   sudo bash nerdflix-os/install.sh --server http://IP:PORT   screen only, for a server you already have
 # Safe to re-run: that is the upgrade path. The library, the admin code and the browser sign-in survive.
 set -euo pipefail
 umask 022
 
 usage() {
   cat <<'USAGE'
-Usage: install.sh [--server URL] [--media DIR] [--share] [--image REF]
+Usage: install.sh [--server URL] [--media DIR] [--share] [--image REF] [--web DIR]
   --server URL  only show an existing Nerdflix server; do not run one here
   --media DIR   folder with movies, shows and music (default /srv/media)
   --share       let other devices on your network use the server on this machine
   --image REF   server image to take the program from
+  --web DIR     use these web files instead of the ones in the image
 USAGE
 }
 die() { echo "error: $*" >&2; exit 1; }
 
-URL='' MEDIA=/srv/media BIND=127.0.0.1 IMAGE=ghcr.io/siskomx/nerdflix-server:latest
+URL='' MEDIA=/srv/media BIND=127.0.0.1 IMAGE=ghcr.io/siskomx/nerdflix-server:latest WEB=''
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 while [ $# -gt 0 ]; do
   case $1 in
-    --server|--media|--image) [ $# -ge 2 ] || die "$1 needs a value" ;;&
+    --server|--media|--image|--web) [ $# -ge 2 ] || die "$1 needs a value" ;;&
     --server) URL=$2; shift 2 ;;
     --media) MEDIA=$2; shift 2 ;;
     --image) IMAGE=$2; shift 2 ;;
+    --web) WEB=$2; shift 2 ;;
     --share) BIND=0.0.0.0; shift ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; die "unknown option: $1" ;;
@@ -32,6 +35,8 @@ done
 # These values end up in files that systemd reads, so keep them to plain characters.
 [ -z "$URL" ] || [[ $URL =~ ^https?://[][A-Za-z0-9.:-]+/?$ ]] || die "--server must look like http://nerdflix.local:8080"
 [[ $MEDIA =~ ^/[^\"\\%\$[:cntrl:]]*$ ]] || die "--media must be a full path without quotes, \$, % or backslashes"
+[ -z "$WEB" ] || [ -f "$WEB/index.html" ] || die "--web $WEB holds no index.html"
+[ -f "$HERE/home-button/home.js" ] || die "home-button is missing next to this script"
 [ "$(id -u)" = 0 ] || die "run this with sudo"
 # shellcheck disable=SC1091
 . /etc/os-release
@@ -76,7 +81,7 @@ if [ -n "$LOCAL" ]; then
   rm -rf /opt/nerdflix.new /opt/nerdflix.old
   install -d /opt/nerdflix.new
   install -m 755 "$work/root/usr/local/bin/nerdflix-server" /opt/nerdflix.new/
-  cp -r "$work/root/web" /opt/nerdflix.new/web
+  cp -r "${WEB:-$work/root/web}" /opt/nerdflix.new/web
   chmod -R u=rwX,go=rX /opt/nerdflix.new
   [ ! -e /opt/nerdflix ] || mv /opt/nerdflix /opt/nerdflix.old
   mv /opt/nerdflix.new /opt/nerdflix
@@ -149,11 +154,15 @@ for _ in $(seq 60); do
 done
 rm -f "$HOME"/browser/Singleton*   # left behind by a power cut
 # A borderless app window, not --kiosk: a full-screen window would cover the on-screen keyboard.
-exec chromium --app="$NERDFLIX_URL" --start-maximized --ozone-platform=wayland --enable-wayland-ime --wayland-text-input-version=3 \
+exec chromium --app="$NERDFLIX_URL/?device" --load-extension=/usr/local/lib/nerdflix/home-button --start-maximized --ozone-platform=wayland --enable-wayland-ime --wayland-text-input-version=3 \
   --touch-events=enabled --user-data-dir="$HOME/browser" --password-store=basic \
   --no-first-run --no-default-browser-check --hide-crash-restore-bubble --noerrdialogs \
   --disable-features=Translate --autoplay-policy=no-user-gesture-required
 KIOSK
+rm -rf /usr/local/lib/nerdflix/home-button
+cp -r "$HERE/home-button" /usr/local/lib/nerdflix/home-button
+sed -i "s|@NERDFLIX_URL@|$URL|" /usr/local/lib/nerdflix/home-button/*.js
+chmod -R u=rwX,go=rX /usr/local/lib/nerdflix/home-button
 cat > /usr/local/lib/nerdflix/session <<'SESSION'
 #!/bin/bash
 # Starts the screen. Some old graphics drivers crash at once; then draw without the graphics chip instead of leaving the screen black.

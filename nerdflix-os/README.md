@@ -9,7 +9,7 @@ It needs a 64-bit Intel or AMD computer that starts with UEFI. Plan for 4 GB of 
 You need Docker, on Linux, Windows or a Mac, and about 15 GB free. From the repository root:
 
 ```sh
-docker build --platform linux/amd64 -f deploy/kiosk/Dockerfile --build-arg TIMEZONE=America/Chicago -o out .
+docker build --platform linux/amd64 -f nerdflix-os/Dockerfile --build-arg TIMEZONE=America/Chicago -o out .
 ```
 
 | Build argument | Default | Use |
@@ -29,18 +29,19 @@ To install on the laptop's drive, write the same image to that drive. **That era
 On a fresh Debian 13 with no desktop selected:
 
 ```sh
-sudo bash deploy/kiosk/install.sh                  # library and screen on this machine
-sudo bash deploy/kiosk/install.sh --server http://nerdflix.local:8080   # screen only
+sudo bash nerdflix-os/install.sh                  # library and screen on this machine
+sudo bash nerdflix-os/install.sh --server http://nerdflix.local:8080   # screen only
 ```
 
-`--media DIR` sets the media folder, which is `/srv/media` by default. Run the script again to update Nerdflix. Your library and sign-in stay.
+`--media DIR` sets the media folder, which is `/srv/media` by default. Run the script again to update Nerdflix. Your library and sign-in stay. The dock needs a server release newer than 0.2.15; until then add `--web web` to use the web files from this checkout.
 
 ## Everyday use
 
+- **Dock:** the row of icons at the bottom. Change it in **Settings > Appearance & playback > Dock**: move or remove icons, and add websites. A website opens full screen with a home button at the bottom left. The button fades while you watch; touch the screen to bring it back.
 - **Wi-Fi:** press Ctrl+Alt+F2, sign in as `owner` with the admin code, and run `sudo nmtui`. Ctrl+Alt+F1 goes back. This is for the USB image; the Debian installer sets up its own network.
 - **Media:** copy files to `/srv/media`, then add the folder in **Settings > Libraries**.
 - **Power button:** sleeps. Hold it to turn off.
-- **Update the image's server:** as `owner`, run `sudo nerdflix-install` with the same options as in `OPTIONS`. Debian security updates install by themselves.
+- **Update the image's server:** as `owner`, run `sudo nerdflix-install` with the same options as in `OPTIONS`, once a release newer than 0.2.15 is out. Debian security updates install by themselves.
 - **Own server settings:** put lines such as `TMDB_API_KEY=...` in `/etc/nerdflix/local.env` and restart.
 - **Something is wrong:** `sudo journalctl -b` shows the log.
 
@@ -50,5 +51,17 @@ Anyone holding the device has the rights of whoever signed in on it. For childre
 
 - Turning the picture when the tablet turns, and switching the screen off when idle.
 - Wi-Fi, sound and power controls by touch.
-- Paid services such as Netflix. Their sites need the Widevine module, which Debian's Chromium does not include.
+- Playing paid services such as Netflix. You can add and open their sites, but playback needs the Widevine module, which Debian's Chromium does not include.
+- The home button while a site shows its bare video in full screen. Leave full screen first.
 - Bluetooth sound, and computers that only start the old BIOS way.
+
+## Files
+
+| File | Does |
+|---|---|
+| `install.sh` | Sets up the server, the screen and the keyboard on Debian |
+| `Dockerfile`, `pack.sh` | Build the USB image: the system first, then the bootable disk |
+| `splash/` | The logo while it starts |
+| `home-button/` | Browser extension with the way back from websites |
+
+The dock is part of the web app: `web/navigation.js`, with its styles at the end of `web/browse.css`.

@@ -1,6 +1,6 @@
 // Views + router. Hash routes: #/ #/movies #/shows #/show/:key #/music #/album/:key #/title/:id #/search/:q #/watchlist #/settings
 import { setupConnect } from "./connect.js";
-import { canBrowse, loadNavigation, menuLayout, navigationPanel } from "./navigation.js";
+import { canBrowse, dockPanel, loadNavigation, markDock, menuLayout, navigationPanel } from "./navigation.js";
 import { featured, homeItems, homeRows } from "./home.js";
 import { allLibraries, approveLibrary, libraryLinkAllowed, manageLinkedServers } from "./library-links.js";
 import { browserBatch } from "./library-engine.js";
@@ -1484,7 +1484,7 @@ const views = {
     tab("Account & profiles",
       admin && can("admin") && profilesPanel(profiles), admin && can("admin") && pin && pinPanel(pin.set),
       h("section", { class: "panel" }, secHead("This browser"), btn("Sign out this browser", "", () => { setToken(null); location.reload(); }))),
-    tab("Appearance & playback", adult && navigationPanel(session), adult && displayPanel(session), adult && await optional(() => languagesPanel(session)),
+    tab("Appearance & playback", adult && dockPanel(session), adult && navigationPanel(session), adult && displayPanel(session), adult && await optional(() => languagesPanel(session)),
       adult && can("admin") && prefs && languagePanel(prefs), levelingPanel(admin && can("admin")), equalizerPanel(),
       admin && can("admin") ? await optional(async () => scrobblePanel(await session.api("/api/scrobble"))) : null),
     tab("My libraries",
@@ -2409,6 +2409,7 @@ async function route() {
     if (current) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
   });
+  markDock();
   // Keep the old page (and its clicked poster) on screen for fast loads so the shared "hero" View Transition has something to morph from; slow loads get the skeleton.
   const wait = setTimeout(() => {
     if (revision === routeRevision && session.isCurrent()) view.replaceChildren(skeleton(8));
