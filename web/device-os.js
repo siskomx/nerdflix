@@ -75,21 +75,29 @@ export function wifiBox(onJoined) {
     return h("div", { class: "os-form" }, ssid, pass,
       h("label", { class: "chk" }, h("input", { type: "checkbox", onchange: event => { pass.type = event.target.checked ? "text" : "password"; } }), "Show password"), go, say);
   };
+  const forget = net => job("Forget", async () => { await os("wifi-forget", { name: net.name }); open = null; await draw(); });
   const bars = signal => h("span", { class: "os-signal", dataset: { bars: signal > 70 ? 3 : signal > 40 ? 2 : 1 }, title: signal + "%" }, icon("wifi", 22));
   async function draw(scan) {
     let state;
     try { state = await os("wifi", { scan }); } catch (error) { box.replaceChildren(h("p", { class: "note" }, error.message), job("Try again", () => draw(true))); return; }
-    if (!state.card) { box.replaceChildren(h("p", { class: "note" }, "This device has no Wi-Fi that works with Nerdflix OS. A network cable or a phone on USB works too.")); return; }
+    if (!state.card) { box.replaceChildren(h("p", { class: "note" }, "This device has no Wi-Fi that works with Nerdflix OS. A network cable, a phone on USB or a USB Wi-Fi stick works too."), h("div", { class: "actions" }, job("Look again", () => draw(true), "", "restart"))); return; }
+    // A search that ends while someone types must not throw the password away.
+    if (scan && open !== null && box.querySelector(".os-form")) return;
     const row = net => {
       const main = h("button", { type: "button", class: "os-item" + (net.on ? " on" : ""), onclick: async () => {
         if (net.on || open === net.name) { open = open === net.name ? null : net.name; return draw(); }
         if (!net.saved && !net.open) { open = net.name; await draw(); box.querySelector("input[type=password]")?.focus(); return; }
         main.classList.add("busy");
-        try { await join(net.name, ""); } catch (error) { fail(error); main.classList.remove("busy"); }
+        try { await join(net.name, ""); } catch (error) {
+          // The router may have a new password by now.
+          fail(error);
+          if (!net.open) open = net.name;
+          await draw();
+        }
       } }, bars(net.signal), h("span", null, net.name), h("small", null, net.on ? "Connected" : net.saved ? "Saved" : net.open ? "No password" : ""));
       const more = open === net.name && (net.on
-        ? h("div", { class: "actions" }, job("Disconnect", async () => { await os("wifi-leave", { name: net.name }); await draw(); }), job("Forget", async () => { await os("wifi-forget", { name: net.name }); open = null; await draw(); }))
-        : form(net.name, false));
+        ? h("div", { class: "actions" }, job("Disconnect", async () => { await os("wifi-leave", { name: net.name }); await draw(); }), forget(net))
+        : h("div", null, form(net.name, false), net.saved && h("div", { class: "actions" }, forget(net))));
       return h("div", null, main, more);
     };
     box.replaceChildren(...[
@@ -185,6 +193,8 @@ export function devicePanels() {
           h("div", { class: "actions" }, drives.length ? h("a", { class: "btn primary", href: "#/settings/add-library" }, "Add to a library") : null, job("Look again", draw)));
       };
       await draw();
+      const follow = () => box.isConnected ? void draw().catch(fail) : removeEventListener("nf-drives", follow);
+      addEventListener("nf-drives", follow);
       return box;
     }),
     later("Clock and keyboard", async () => {
@@ -228,6 +238,7 @@ async function refresh() {
     h("span", { class: "os-clock" }, clock())].filter(Boolean));
   tray.setAttribute("aria-label", ["Device", seen.wifi ? "on Wi-Fi " + seen.wifi : seen.cable ? "on a network cable" : "offline", seen.battery != null && `battery ${seen.battery}%`, clock()].filter(Boolean).join(", "));
   if (low && !(was.battery <= 15)) toast(`Battery ${seen.battery}%. Plug in the charger.`, 8000);
+  if (was.drives != null && seen.drives !== was.drives) dispatchEvent(new Event("nf-drives"));
   if (was.drives != null && seen.drives > was.drives) toast("USB drive opened. Find it in Settings > Device > Drives.", 6000);
   sheet?.show?.(seen);
 }

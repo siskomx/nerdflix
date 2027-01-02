@@ -46,11 +46,11 @@ if what == "sh":
     s = connect("serial")
     s.sendall(b"\n")
     until(s, r"# $", 20)
-    s.sendall((args[0] + '; echo "E""ND $?"\n').encode())
+    s.sendall((args[0] + '; printf "\\nE""ND %d\\n" $?\n').encode())
     out = until(s, r"\nEND \d+", float(args[1]) if len(args) > 1 else 50)
     lines = re.sub(r"\x1b\[[?0-9;]*[a-zA-Z]", "", out).replace("\r", "").split("\n")
     end = next((i for i, line in enumerate(lines) if line.startswith("END ")), None)
-    print("\n".join(lines[1:end]))
+    print("\n".join(lines[1:end]).rstrip("\n"))
     sys.exit("no answer in time" if end is None else int(lines[end].split()[1]))
 elif what == "tap":
     x, y = map(float, args)

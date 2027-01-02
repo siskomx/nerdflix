@@ -27,7 +27,7 @@ function device(token) {
   addEventListener("message", async event => {
     const { nerdflixOs: id, ask } = event.data ?? {};
     if (!id) return;
-    await new Promise(next => setTimeout(next, 30));
+    await new Promise(next => setTimeout(next, ask.scan ? 1000 : 30));
     let reply;
     try { if (!does[ask.do]) throw Error("not in the stand-in: " + ask.do); reply = { value: does[ask.do](ask) }; } catch (error) { reply = { error: error.message }; }
     if (!["status", "screen", "about"].includes(ask.do)) d.asks.push(ask);
@@ -60,6 +60,8 @@ function device(token) {
   await shot("welcome-wifi");
   await welcome.getByRole("button", { name: /^Home/ }).click();
   await welcome.getByLabel("Wi-Fi password").fill("wrong");
+  await page.waitForTimeout(1200);
+  ok("a search in the background keeps what was typed", await welcome.getByLabel("Wi-Fi password").inputValue() === "wrong");
   await welcome.getByRole("button", { name: "Connect" }).click();
   ok("a wrong password is explained", await welcome.getByText("The password is not right.").isVisible().catch(() => false) || await welcome.getByText("The password is not right.").waitFor().then(() => true, () => false));
   await shot("welcome-wrong");

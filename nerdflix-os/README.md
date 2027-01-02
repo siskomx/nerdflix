@@ -1,67 +1,89 @@
 # Nerdflix OS
 
-Turns an old laptop or tablet into a Nerdflix device. It starts to the Nerdflix logo, then opens Nerdflix with no desktop. Tap a text field and an on-screen keyboard appears. Underneath is Debian 13 with the [labwc](https://labwc.github.io) window manager, Chromium, and the published Rust server.
+Turns an old laptop or tablet into a Nerdflix device. It starts to the Nerdflix logo and opens straight into Nerdflix, with no desktop. Wi-Fi, sound, drives, power and updates are all set by touch.
 
-It needs a 64-bit Intel or AMD computer that starts with UEFI. Plan for 4 GB of memory if the server runs on it too, or 2 GB as a screen for another server.
+Underneath is Debian 13 with the [labwc](https://labwc.github.io) window manager and Chromium. What makes it Nerdflix OS is one package, `nerdflix-os`, and one small Rust program in it, `nerdflix-device`.
 
-## Make the USB stick
+It needs a 64-bit Intel or AMD computer that starts with UEFI, with 2 GB of memory or more.
 
-You need Docker, on Linux, Windows or a Mac, and about 15 GB free. From the repository root:
+## Install it
+
+1. Get `nerdflix-os.img.xz` from the [releases](https://github.com/siskomx/nerdflix/releases), or build it yourself (below).
+2. Write it to a USB stick of 8 GB or more with [balenaEtcher](https://etcher.balena.io). **This erases the stick.**
+3. Start the laptop from the stick. Its own drive is not touched.
+
+To install on the laptop's own drive, write the same image to that drive. **That erases everything on it.**
+
+Already running Debian 13 without a desktop? Install only the package: `sudo apt install ./nerdflix-os_VERSION_amd64.deb`.
+
+There is nothing to type at the first start. The device makes its own codes, signs itself in and asks for your Wi-Fi.
+
+## Use it
+
+- **Corner button** (clock, Wi-Fi, battery): volume, brightness, sleep, restart and off.
+- **Settings > Device**: Wi-Fi, Bluetooth, speakers, screen size and direction, drives, time zone, keyboard, updates, and starting over.
+- **Dock**: change it in **Settings > Appearance & playback > Dock**. Websites you add open full screen, with a home button at the bottom left. It fades while you watch; touch the screen to bring it back.
+- **Netflix, Disney+, Prime Video**: first turn on **Settings > Device > Paid streaming**. They need Google's Widevine module, and its licence does not let us include it, so the device downloads it from Google. Without a hardware-protected picture path, expect these services to limit the quality, often to 720p or lower.
+- **USB drives** open by themselves, inside the media folder under `Drives`. Add the folder to a library to play from it, and eject it before unplugging.
+- **Other devices** can use this library after you turn that on under **About this device**.
+- **Updates**: Debian security updates install by themselves. Nerdflix OS updates wait for your tap, and the device goes back to the previous version if the new one does not start.
+- **Power button**: sleeps. Hold it to switch off.
+
+Anyone holding the device has the rights of whoever signed in on it. For children, sign out and choose **Pair this device**, then approve it for a Kids profile.
+
+## For the curious
+
+Press Ctrl+Alt+F2 and sign in as `owner`. The code is under **Settings > Device > About this device**. Ctrl+Alt+F1 goes back.
+
+- Films on the device itself go in `/srv/media`.
+- Server settings such as `TMDB_API_KEY=...` go in `/etc/nerdflix/local.env`.
+- To show a server elsewhere instead of the one on this device, put `NERDFLIX_URL=http://nerdflix.local:8080` in `/etc/nerdflix/kiosk.env`, delete `/etc/nerdflix/admin_token` and restart.
+- `sudo journalctl -b` shows the log.
+
+## Build it
+
+On Debian or Ubuntu, with Rust:
 
 ```sh
-docker build --platform linux/amd64 -f nerdflix-os/Dockerfile --build-arg TIMEZONE=America/Chicago -o out .
+nerdflix-os/package.sh out                                  # the package
+sudo nerdflix-os/image.sh out/nerdflix-os_*_amd64.deb       # the USB image, out/nerdflix-os.img
 ```
 
-| Build argument | Default | Use |
-|---|---|---|
-| `TIMEZONE` | `UTC` | Your time zone, for the TV guide |
-| `KEYBOARD` | `us` | Layout of the physical keyboard |
-| `OPTIONS` | none | `--server http://nerdflix.local:8080` to show a server you already have. `--share` to let other devices on your network use this one |
+`image.sh` lists the packages it needs at the top. Set `COMPRESS=1` to get `nerdflix-os.img.xz`.
 
-Write `out/nerdflix-os.img` to a USB stick of 8 GB or more with [balenaEtcher](https://etcher.balena.io) or Rufus (DD mode). **This erases the stick.** Start the laptop from it. The laptop's own drive is not touched, and the system grows to fill the stick.
+## Test it
 
-`out/admin-code.txt` holds the admin code. Type it once under **Admin sign-in**. The code is also inside the image, so keep the image to yourself. Docker may reuse the code when you build again; add `--no-cache` for a new one and for the newest server.
-
-To install on the laptop's drive, write the same image to that drive. **That erases everything on it.**
-
-## Or install on Debian
-
-On a fresh Debian 13 with no desktop selected:
-
-```sh
-sudo bash nerdflix-os/install.sh                  # library and screen on this machine
-sudo bash nerdflix-os/install.sh --server http://nerdflix.local:8080   # screen only
-```
-
-`--media DIR` sets the media folder, which is `/srv/media` by default. Run the script again to update Nerdflix. Your library and sign-in stay. The dock needs a server release newer than 0.2.15; until then add `--web web` to use the web files from this checkout.
-
-## Everyday use
-
-- **Dock:** the row of icons at the bottom. Change it in **Settings > Appearance & playback > Dock**: move or remove icons, and add websites. A website opens full screen with a home button at the bottom left. The button fades while you watch; touch the screen to bring it back.
-- **Wi-Fi:** press Ctrl+Alt+F2, sign in as `owner` with the admin code, and run `sudo nmtui`. Ctrl+Alt+F1 goes back. This is for the USB image; the Debian installer sets up its own network.
-- **Media:** copy files to `/srv/media`, then add the folder in **Settings > Libraries**.
-- **Power button:** sleeps. Hold it to turn off.
-- **Update the image's server:** as `owner`, run `sudo nerdflix-install` with the same options as in `OPTIONS`, once a release newer than 0.2.15 is out. Debian security updates install by themselves.
-- **Own server settings:** put lines such as `TMDB_API_KEY=...` in `/etc/nerdflix/local.env` and restart.
-- **Something is wrong:** `sudo journalctl -b` shows the log.
-
-Anyone holding the device has the rights of whoever signed in on it. For children, choose **Pair this device** and approve it for a Kids profile instead of typing the admin code.
-
-## Not there yet
-
-- Turning the picture when the tablet turns, and switching the screen off when idle.
-- Wi-Fi, sound and power controls by touch.
-- Playing paid services such as Netflix. You can add and open their sites, but playback needs the Widevine module, which Debian's Chromium does not include.
-- The home button while a site shows its bare video in full screen. Leave full screen first.
-- Bluetooth sound, and computers that only start the old BIOS way.
+`test/boot.sh` starts a copy of the image in an emulator, as a laptop with 2 GB of memory and a processor from 2008. `test/walk.js` then uses it like a person would, with real touches. `test/controls.js` checks the controls in a plain browser in a few seconds.
 
 ## Files
 
-| File | Does |
+| Path | What it is |
 |---|---|
-| `install.sh` | Sets up the server, the screen and the keyboard on Debian |
-| `Dockerfile`, `pack.sh` | Build the USB image: the system first, then the bootable disk |
-| `splash/` | The logo while it starts |
-| `home-button/` | Browser extension with the way back from websites |
+| `device/` | `nerdflix-device`, in Rust: keeps the screen running, answers the controls and does the few jobs that need root |
+| `extension/` | The link between Nerdflix in the browser and `nerdflix-device`, and the home button on websites |
+| `system/` | Files that go onto the system as they are: services, permissions, start-up logo |
+| `package.sh`, `image.sh` | Build the package and the USB image |
+| `../web/device-os.js` | The controls you see |
 
-The dock is part of the web app: `web/navigation.js`, with its styles at the end of `web/browse.css`.
+The browser talks to `nerdflix-device` through Chromium's native messaging, so there is no network port to protect. Only the Nerdflix page itself can ask, never a website. Jobs that need root are a fixed list of services without any input.
+
+## Goals
+
+Works in the emulator:
+
+- [x] First start without typing codes; Wi-Fi, time zone and streaming by touch
+- [x] Sound, screen size and direction, keyboard on the screen, drives, sleep, restart, off
+- [x] Comes back by itself when the browser, the window manager or the server crashes
+- [x] Runs in 2 GB of memory
+
+Needs a try on real hardware:
+
+- [ ] Wi-Fi cards, Bluetooth, battery, brightness, waking from sleep, turning with the sensor
+- [ ] Video decoding by the graphics chip
+- [ ] Secure Boot, and tablets that only start 32-bit UEFI files
+
+Not there yet:
+
+- [ ] An installer that copies the stick to the laptop's own drive
+- [ ] The home button while a site shows its video in full screen. Leave full screen first.
+- [ ] Computers that only start the old BIOS way

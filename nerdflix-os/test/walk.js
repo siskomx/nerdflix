@@ -26,15 +26,16 @@ async function connect(limit = 90) {
 /** A real finger on the emulated screen, in the middle of an element. */
 async function tap(target) {
   const item = typeof target === "string" ? page.getByRole("button", { name: target }).filter({ visible: true }).first() : target.first();
-  await item.scrollIntoViewIfNeeded();
-  await wait(250);
-  const box = await item.boundingBox(), [w, h] = await page.evaluate(() => [innerWidth, innerHeight]);
+  // A list may be redrawn at just this moment. A person would simply tap again.
+  await item.scrollIntoViewIfNeeded().catch(() => wait(1000)).then(() => item.scrollIntoViewIfNeeded());
+  await wait(700);
+  const box = await item.boundingBox(), [w, h] = await page.evaluate(() => [screen.width, screen.height]);
   vm("tap", String((box.x + box.width / 2) / w), String((box.y + box.height / 2) / h));
   await wait(400);
 }
 const shot = async name => { await wait(900); vm("snap", name + ".png"); };
 const os = (what, more = {}) => page.evaluate(([what, more]) => import("/device-os.js").then(m => m.os(what, more)).catch(e => ({ error: e.message })), [what, more]);
-const settings = async () => { await page.evaluate(() => { location.hash = "#/settings/device"; }); await page.getByRole("heading", { name: "About this device" }).waitFor(); await wait(1500); };
+const settings = async () => { await page.evaluate(() => { location.hash = "#/movies"; }); await wait(800); await page.evaluate(() => { location.hash = "#/settings/device"; }); await page.getByRole("heading", { name: "About this device" }).waitFor(); await wait(1500); };
 
 const parts = {
   async welcome() {
@@ -123,14 +124,40 @@ const parts = {
     ok("the server may read it", sh("runuser -u nerdflix -- ls /srv/media/Drives/HOLIDAY").includes("Beach"));
     const browse = await page.evaluate(() => fetch("/api/libraries/browse?path=/srv/media/Drives/HOLIDAY", { headers: { authorization: "Bearer " + localStorage.getItem("hmp_token") } }).then(r => r.text()));
     ok("and it can become a library", browse.includes("Beach"), browse);
-    await page.evaluate(() => { location.hash = "#/"; }); await wait(800); await settings();
-    await page.getByText("HOLIDAY").first().waitFor();
+    await page.getByText("HOLIDAY").first().waitFor(); // without opening the page again
     await page.getByRole("button", { name: "Eject" }).scrollIntoViewIfNeeded();
     await shot("drive");
     await tap("Eject");
     await wait(3000);
     ok("eject", !sh("grep HOLIDAY /proc/mounts").includes("HOLIDAY"));
     try { vm("do", "device_del stickdev"); } catch { /* powered off already */ }
+  },
+  async wifi() { // after running wifi.sh inside
+    await settings();
+    const panel = page.locator(".os-panel").filter({ has: page.getByRole("heading", { name: "Wi-Fi" }) });
+    const home = panel.getByRole("button", { name: /Home: 5G/ });
+    await home.waitFor();
+    await wait(6000); // the search for more networks ends
+    await tap(home);
+    const pass = panel.getByLabel("Wi-Fi password");
+    await pass.fill("wrong-password");
+    await tap(panel.getByRole("button", { name: "Connect" }));
+    const told = await panel.getByText("The password is not right.").waitFor({ timeout: 60000 }).then(() => true, () => false);
+    ok("a wrong password is explained", told, await panel.locator("[role=status]").allTextContents());
+    await shot("wifi-wrong");
+    ok("and not kept", !sh("nmcli -t -f NAME connection").includes("Home"));
+    await pass.fill("right-password");
+    await tap(panel.getByRole("button", { name: "Connect" }));
+    ok("the right one connects", await panel.getByText("Connected").waitFor({ timeout: 60000 }).then(() => true, () => false), await panel.locator("[role=status]").allTextContents());
+    ok("with an address", sh("ip -4 addr show wlan0").includes("192.168.77."));
+    await shot("wifi");
+    sh("nmcli connection down 'Home: 5G'; nmcli connection modify 'Home: 5G' wifi-sec.psk another-password");
+    await settings();
+    await tap(home);
+    ok("a saved network with a new password asks for it", await pass.waitFor({ timeout: 60000 }).then(() => true, () => false));
+    await tap(panel.getByRole("button", { name: "Forget" }));
+    await wait(3000);
+    ok("forget", !sh("nmcli -t -f NAME connection").includes("Home"));
   },
   async website() {
     await page.evaluate(() => { location.href = "http://10.0.2.2:8781/"; });

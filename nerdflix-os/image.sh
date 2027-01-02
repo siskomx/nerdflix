@@ -48,6 +48,8 @@ ln -sf /usr/share/zoneinfo/Etc/UTC /etc/localtime
 systemctl disable NetworkManager-wait-online.service e2scrub_reap.service >/dev/null 2>&1 || true
 # Checks the disk after a power cut; Debian cannot see the file system from inside the image.
 printf 'FSTYPE=ext4\nCOMPRESS=zstd\nCOMPRESSLEVEL=10\n' > /etc/initramfs-tools/conf.d/nerdflix-os
+# The way back if the first update does not work.
+install -D -m 644 /root/nerdflix-os.deb /var/lib/nerdflix-os/current.deb
 plymouth-set-default-theme nerdflix
 update-initramfs -u
 FINISH

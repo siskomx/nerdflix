@@ -410,3 +410,7 @@ button.os-item { cursor: pointer; }
 [data-nerdflix-os] body.dock #browse-shell nav { background: var(--panel); }
 /* Until the app has started, a device with a dock would briefly show the sidebar. */
 [data-nerdflix-os] body:not([data-route]) #browse-shell nav { visibility: hidden; }
+/* With the on-screen keyboard open there is no room for the dock. */
+@media (max-height: 600px) {
+  [data-nerdflix-os] body.dock:has(:is(textarea, input:not([type=checkbox], [type=range], [type=radio])):focus) #browse-shell nav { visibility: hidden; }
+}

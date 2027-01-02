@@ -1,5 +1,5 @@
 # Push a tag like v0.1.0 to publish ghcr.io/<owner>/<repo>-server:0.1.0 and :latest (amd64 + arm64),
-# and a GitHub release with the Windows installer and the signed TV + phone APKs attached.
+# and a GitHub release with the Windows installer, the signed TV + phone APKs and Nerdflix OS attached.
 # APK signing needs repo secrets ANDROID_KEYSTORE_B64 (base64 of release.keystore) and ANDROID_KEYSTORE_PASSWORD.
 name: release
 on:
@@ -124,8 +124,19 @@ jobs:
           done
       - uses: actions/upload-artifact@v4
         with: { name: android, path: out/*.apk }
+  nerdflix-os:
+    needs: test
+    runs-on: ubuntu-24.04 # its C library must not be newer than Debian 13's
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mmdebstrap dosfstools mtools gdisk e2fsprogs grub-common grub-efi-ia32-bin curl xz-utils
+      - run: nerdflix-os/package.sh out
+      - run: sudo COMPRESS=1 nerdflix-os/image.sh out/nerdflix-os_*_amd64.deb
+      - uses: actions/upload-artifact@v4
+        with: { name: nerdflix-os, path: "out/nerdflix-os*", compression-level: 0 }
   release:
-    needs: [image, desktop, android]
+    needs: [image, desktop, android, nerdflix-os]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -134,6 +145,8 @@ jobs:
         with: { name: desktop, path: dist }
       - uses: actions/download-artifact@v4
         with: { name: android, path: dist }
+      - uses: actions/download-artifact@v4
+        with: { name: nerdflix-os, path: dist }
       # Servers copy these to offer the update to installed apps.
       - run: |
           version="${GITHUB_REF_NAME#v}"

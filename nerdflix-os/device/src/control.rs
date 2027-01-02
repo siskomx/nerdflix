@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use crate::{
     config, parse,
-    run::{Result, read, run, run_with},
+    run::{Result, read, run, run_until, run_with},
 };
 
 pub const ADMIN_TOKEN: &str = "/etc/nerdflix/admin_token";
@@ -375,7 +375,11 @@ fn join(name: &str, password: &str, hidden: bool) -> Result<Value> {
             "hidden",
             if hidden { "yes" } else { "no" },
         ];
-        run_with("nmcli", &args, &format!("{password}\n"), limit)
+        // Asked twice means that the first answer was wrong. Waiting longer only repeats the question.
+        let asked_twice = |text: &str| {
+            (text.matches("are required to access").count() > 1).then(|| "wrong password".into())
+        };
+        run_until("nmcli", &args, &format!("{password}\n"), limit, asked_twice)
     };
     result.map(|_| Value::Null).map_err(|error| {
         if !known {
