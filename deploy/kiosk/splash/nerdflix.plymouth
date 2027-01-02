@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=Nerdflix
+Description=The Nerdflix mark on black
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/nerdflix
+ScriptFile=/usr/share/plymouth/themes/nerdflix/nerdflix.script

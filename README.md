@@ -11,6 +11,7 @@ Nerdflix is a self-hosted media library for the web, Windows, Android phones and
 - **One server** — run Docker below or [run Rust directly](server-rust/README.md). FFmpeg handles playback conversion.
 - **Multiple servers** — pair each server separately, then choose the libraries you want to browse together. Each server keeps its own credentials and media.
 - **Local playback** — open the device library on a supported client for files on the device. See [shared clients](docs/shared-clients.md) and [hybrid hosting](docs/hybrid-server.md) for platform coverage.
+- **A device of its own** — turn an old laptop or tablet into a Nerdflix device that starts straight into the app. See [Nerdflix OS](docs/kiosk.md).
 
 ## Run (Docker)
 
